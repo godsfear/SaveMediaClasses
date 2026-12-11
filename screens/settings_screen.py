@@ -98,12 +98,10 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self.cookies_browser_dropdown.value    = p.cookies.browser
         self.yt_api_input.value          = s.ytdlp.version_url
         self.yt_download_input.value     = s.ytdlp.download_url
-        self.deno_version_input.value    = s.deno.version_url
-        self.deno_download_input.value   = s.deno.download_url
+        self.deno_release_input.value    = s.deno.release_url
         self.ffmpeg_version_input.value  = s.ffmpeg.version_url
         self.ffmpeg_download_input.value = s.ffmpeg.download_url
-        self.aria2_version_input.value   = s.aria2c.version_url
-        self.aria2_download_input.value  = s.aria2c.download_url
+        self.aria2_release_input.value   = s.aria2c.release_url
         self.language_dropdown.value           = s.language
 
     def _validate_proxy_field(self, show_error: bool = True) -> str | None:
@@ -144,12 +142,10 @@ class SettingsScreen(ThemeTarget, I18nTarget):
             (self.notify_switch,         lambda v: setattr(s, "notify_on_complete", bool(v))),
             (self.yt_api_input,          lambda v: setattr(s.ytdlp, "version_url", safe_str(v))),
             (self.yt_download_input,     lambda v: setattr(s.ytdlp, "download_url", safe_str(v))),
-            (self.deno_version_input,    lambda v: setattr(s.deno, "version_url", safe_str(v))),
-            (self.deno_download_input,   lambda v: setattr(s.deno, "download_url", safe_str(v))),
+            (self.deno_release_input,    lambda v: setattr(s.deno, "release_url", safe_str(v))),
             (self.ffmpeg_version_input,  lambda v: setattr(s.ffmpeg, "version_url", safe_str(v))),
             (self.ffmpeg_download_input, lambda v: setattr(s.ffmpeg, "download_url", safe_str(v))),
-            (self.aria2_version_input,   lambda v: setattr(s.aria2c, "version_url", safe_str(v))),
-            (self.aria2_download_input,  lambda v: setattr(s.aria2c, "download_url", safe_str(v))),
+            (self.aria2_release_input,   lambda v: setattr(s.aria2c, "release_url", safe_str(v))),
         ):
             bind_field(control, commit, emit)
 
@@ -274,20 +270,16 @@ class SettingsScreen(ThemeTarget, I18nTarget):
 
         self.yt_api_input          = self.register_accents(ft.TextField(label=s.url_yt_api,          border_radius=8, focused_border_color=ft.Colors.BLUE))
         self.yt_download_input     = self.register_accents(ft.TextField(label=s.url_yt_download,     border_radius=8, focused_border_color=ft.Colors.BLUE))
-        self.deno_version_input    = self.register_accents(ft.TextField(label=s.url_deno_version,    border_radius=8, focused_border_color=ft.Colors.BLUE))
-        self.deno_download_input   = self.register_accents(ft.TextField(label=s.url_deno_download,   border_radius=8, focused_border_color=ft.Colors.BLUE))
+        self.deno_release_input    = self.register_accents(ft.TextField(label=s.url_deno_release,    border_radius=8, focused_border_color=ft.Colors.BLUE))
         self.ffmpeg_version_input  = self.register_accents(ft.TextField(label=s.url_ffmpeg_version,  border_radius=8, focused_border_color=ft.Colors.BLUE))
         self.ffmpeg_download_input = self.register_accents(ft.TextField(label=s.url_ffmpeg_download, border_radius=8, focused_border_color=ft.Colors.BLUE))
-        self.aria2_version_input   = self.register_accents(ft.TextField(label=s.url_aria2_version,   border_radius=8, focused_border_color=ft.Colors.BLUE))
-        self.aria2_download_input  = self.register_accents(ft.TextField(label=s.url_aria2_download,  border_radius=8, focused_border_color=ft.Colors.BLUE))
+        self.aria2_release_input   = self.register_accents(ft.TextField(label=s.url_aria2_release,   border_radius=8, focused_border_color=ft.Colors.BLUE))
         self.register_i18n(self.yt_api_input,          label="url_yt_api")
         self.register_i18n(self.yt_download_input,     label="url_yt_download")
-        self.register_i18n(self.deno_version_input,    label="url_deno_version")
-        self.register_i18n(self.deno_download_input,   label="url_deno_download")
+        self.register_i18n(self.deno_release_input,    label="url_deno_release")
         self.register_i18n(self.ffmpeg_version_input,  label="url_ffmpeg_version")
         self.register_i18n(self.ffmpeg_download_input, label="url_ffmpeg_download")
-        self.register_i18n(self.aria2_version_input,   label="url_aria2_version")
-        self.register_i18n(self.aria2_download_input,  label="url_aria2_download")
+        self.register_i18n(self.aria2_release_input,   label="url_aria2_release")
         # Ручная очистка временных .part-папок aria2c (см. _clean_temp).
         self.aria2_clean_btn = self.register_buttons(ft.Button(
             content=ft.Row([
@@ -709,7 +701,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
                     title=self.header_aria2_urls,
                     controls=[ft.Container(
                         content=ft.Column([
-                            self.aria2_version_input, self.aria2_download_input,
+                            self.aria2_release_input,
                         ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
                         padding=ft.Padding.only(left=8, right=8, bottom=8),
                     )],
@@ -746,7 +738,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
                     title=self.header_deps_urls,
                     controls=[ft.Container(
                         content=ft.Column([
-                            self.deno_version_input, self.deno_download_input,
+                            self.deno_release_input,
                             self.ffmpeg_version_input, self.ffmpeg_download_input,
                         ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
                         padding=ft.Padding.only(left=8, right=8, bottom=8),

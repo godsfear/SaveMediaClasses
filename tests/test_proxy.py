@@ -129,17 +129,19 @@ def test_orchestrator_refuses_aria2c_with_socks_proxy():
 
 def test_tools_check_failure_releases_button():
     from controllers.tools_controller import ToolsController
+    from managers.tools_manager import ToolsStatus
 
     class BrokenTools:
         is_checking = False
+        managed_overrides: list = []
+        status = ToolsStatus()
 
         async def check_all(self, *args, **kwargs):
             raise ImportError("Using SOCKS proxy, but the 'socksio' package is not installed")
 
     bus, panels = EventBus(), []
     bus.on(ToolsPanelStateEvent, lambda e: panels.append(e.state))
-    svc = SimpleNamespace(tools=BrokenTools(), tool_resolver=SimpleNamespace(managed_overrides=[]),
-                          state=AppState(), cache=RuntimeCache(), bus=bus, downloads=None)
+    svc = SimpleNamespace(tools=BrokenTools(), state=AppState(), cache=RuntimeCache(), bus=bus, downloads=None)
     ctrl = ToolsController(svc, task_runner=lambda *a: None)
 
     asyncio.run(ctrl.check_tools())

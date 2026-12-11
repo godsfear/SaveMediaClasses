@@ -166,12 +166,10 @@ class Strings:
     # URL поля
     url_yt_api:          str = ""
     url_yt_download:     str = ""
-    url_deno_version:    str = ""
-    url_deno_download:   str = ""
+    url_deno_release:    str = ""
     url_ffmpeg_version:  str = ""
     url_ffmpeg_download: str = ""
-    url_aria2_version:   str = ""
-    url_aria2_download:  str = ""
+    url_aria2_release:   str = ""
 
     # Выбор загрузчика на главном экране (yt-dlp / aria2c)
     downloader_label:    str = ""

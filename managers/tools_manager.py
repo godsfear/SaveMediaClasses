@@ -1,7 +1,7 @@
 """
 managers/tools_manager.py — generic-движок проверки и обновления инструментов.
 
-Движок НЕ знает про конкретные инструменты. Он итерирует список ToolSpec
+Движок НЕ знает про конкретные инструменты. Он итерирует список BaseTool
 (из tool_registry) и единообразно выполняет три операции:
 
     check_all()  — локальные версии бинарников + удалённые версии инструментов
@@ -42,14 +42,17 @@ import asyncio
 import os
 from typing import TYPE_CHECKING, Callable, Optional
 
+from dataclasses import dataclass, field
+
 import httpx
 
 from app_logging import get_logger
 from config import (
-    PACKAGE_CHECK_TIMEOUT, PACKAGE_UPGRADE_TIMEOUT, Version, VersionError,
+    PACKAGE_CHECK_TIMEOUT, PACKAGE_UPGRADE_TIMEOUT, BinaryDef, Version, VersionError,
+    VersionState,
 )
 from managers.tool_specs import (
-    ToolBinary, ToolSpec, InstallContext, ManualInstallRequired,
+    BaseTool, InstallContext, ManualInstallRequired,
     STATUS_OK, STATUS_OUTDATED, classify_version, status_needs_update,
 )
 from managers.infra.process import run_process
@@ -68,6 +71,19 @@ OnRemoteDone   = Callable[[str, str, str, str], None]    # (binary_name, local, 
 OnToolStatus = Callable[[str, str, str], None]           # (tool_name, code, detail)
 OnProgress   = Callable[[Optional[float]], None]         # pct 0..1, или None = индетерминированный
 OnDone       = Callable[..., None]                       # (had_errors: bool, critical_err: str = "")
+
+
+@dataclass
+class ToolsStatus:
+    """Итог последней проверки В ЭТОЙ СЕССИИ — у него один владелец (ToolsManager).
+    RuntimeCache сохраняет из него версии, ToolsController строит панель."""
+    versions:     dict[str, VersionState] = field(default_factory=dict)   # по бинарникам
+    needs_update: dict[str, bool]         = field(default_factory=dict)   # по инструментам
+    remote:       dict[str, Version]      = field(default_factory=dict)   # по инструментам
+    locations:    dict[str, ToolLocation] = field(default_factory=dict)   # по бинарникам
+    # Проверка завершилась (после перезапуска «нужно обновить» известно только
+    # из кэша — ставить по нему нечего, сначала проверка).
+    complete:     bool = False
 
 
 def prefer_managed_copy(system_ver: Version, managed_ver: Version) -> bool:
@@ -93,13 +109,7 @@ class ToolsManager:
         # Гард повторного запуска. Устанавливается СИНХРОННО в начале check_all()
         # до первого await — поэтому два конкурентных вызова не могут оба пройти.
         self._checking = False
-        # Карта результата последней проверки: {tool_name: needs_update}
-        self._needs_update: dict[str, bool] = {}
-        self._locations: dict[str, ToolLocation] = {}
-        self._remote_versions: dict[str, str] = {}
-        # Есть результат проверки в ЭТОЙ сессии (после перезапуска «нужно
-        # обновить» известно только из кэша — ставить по нему нечего).
-        self._has_results = False
+        self._status = ToolsStatus()
 
     # ── Состояние ─────────────────────────────────────────────────────────────
 
@@ -109,20 +119,26 @@ class ToolsManager:
         return self._checking
 
     @property
+    def status(self) -> ToolsStatus:
+        return self._status
+
+    @property
     def has_results(self) -> bool:
-        return self._has_results
+        return self._status.complete
 
     @property
     def needs_update(self) -> bool:
         """True если хотя бы один инструмент по итогам проверки подлежит обновлению."""
-        return any(self._needs_update.values())
+        return any(self._status.needs_update.values())
 
-    def tool_needs_update(self, tool_name: str) -> bool:
-        return self._needs_update.get(tool_name, False)
+    @property
+    def managed_overrides(self) -> list[str]:
+        """Бинарники, для которых выбрана управляемая копия (переживает перезапуск)."""
+        return self._resolver.managed_overrides
 
     # ── Пути ──────────────────────────────────────────────────────────────────
 
-    def _binary_location(self, binary: ToolBinary) -> ToolLocation:
+    def _binary_location(self, binary: BinaryDef) -> ToolLocation:
         """Системный инструмент первым, затем управляемая приложением копия."""
         return self._resolver.resolve(binary.filename)
 
@@ -130,7 +146,7 @@ class ToolsManager:
 
     async def check_all(
         self,
-        specs: list[ToolSpec],
+        specs: list[BaseTool],
         state: "AppState",
         proxy_url: str | None,
         on_local_version: OnLocalVersion,
@@ -145,8 +161,7 @@ class ToolsManager:
         self._checking = True
         try:
             self._resolver.configure(state.tooling.detectors)
-            self._needs_update = {}
-            self._remote_versions = {}
+            self._status = status = ToolsStatus()
 
             # 1. Локальные версии — по каждому бинарнику каждого инструмента.
             local: dict[str, str] = {}
@@ -177,8 +192,7 @@ class ToolsManager:
             )
             async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout) as client:
                 for spec in specs:
-                    binaries = spec.binaries(state)
-                    primary = next((b for b in binaries if b.is_primary), binaries[0])
+                    primary = spec.primary_binary(state)
                     primary_location = locations.get(primary.name, ToolLocation())
                     package_key = (
                         primary_location.manager, primary_location.package_id)
@@ -191,19 +205,19 @@ class ToolsManager:
                             primary.name, VersionError.MISSING)
                     else:
                         remote = await self._fetch_remote(spec, state, client)
-                    self._remote_versions[spec.name] = remote
+                    status.remote[spec.name] = remote
 
                     # 3. Классификация — по каждому бинарнику; needs_update — агрегат по инструменту.
                     tool_needs = False
                     for b in spec.binaries(state):
                         loc    = local.get(b.name, VersionError.MISSING)
-                        status = classify_version(loc, remote)
+                        verdict = classify_version(loc, remote)
                         location = locations.get(b.name, ToolLocation())
 
                         # Системная копия не актуальна — управляемая может быть рабочим
                         # fallback. Решает сравнение ДВУХ ЛОКАЛЬНЫХ версий, а не с
                         # удалённой: без сети выбор не должен «прыгать» на систему.
-                        if location.origin == ToolOrigin.SYSTEM and status != STATUS_OK:
+                        if location.origin == ToolOrigin.SYSTEM and verdict != STATUS_OK:
                             managed = self._resolver.managed(b.filename)
                             use_managed = False
                             if managed.found:
@@ -214,22 +228,23 @@ class ToolsManager:
                             self._resolver.prefer_managed(b.filename, use_managed)
                             if use_managed:
                                 loc, location = managed_ver, managed
-                                status = classify_version(loc, remote)
+                                verdict = classify_version(loc, remote)
                         elif location.origin == ToolOrigin.SYSTEM:
                             self._resolver.prefer_managed(b.filename, False)
 
                         local[b.name] = loc
                         locations[b.name] = location
-                        on_remote_done(b.name, loc, remote, status)
-                        if status_needs_update(status, remote, loc):
+                        status.versions[b.name] = VersionState(loc, remote, verdict)
+                        on_remote_done(b.name, loc, remote, verdict)
+                        if status_needs_update(verdict, remote, loc):
                             tool_needs = True
-                    self._needs_update[spec.name] = tool_needs
-            self._locations = locations
-            self._has_results = True
+                    status.needs_update[spec.name] = tool_needs
+            status.locations = locations
+            status.complete = True
         finally:
             self._checking = False
 
-    async def _probe_local_version(self, spec: ToolSpec, binary: ToolBinary,
+    async def _probe_local_version(self, spec: BaseTool, binary: BinaryDef,
                                    timeout: float,
                                    location: ToolLocation | None = None) -> str:
         """timeout — лимит локального вызова version_probe (timeouts.version_probe)."""
@@ -258,7 +273,7 @@ class ToolsManager:
             self._log.exception("Failed to get local version for %s", binary.name)
             return VersionError.CALL_ERROR
 
-    async def _fetch_remote(self, spec: ToolSpec, state: "AppState",
+    async def _fetch_remote(self, spec: BaseTool, state: "AppState",
                             client: httpx.AsyncClient) -> str:
         # Общий лимит запроса = timeouts.read (httpx-клиент стережёт фазы
         # соединения/чтения, wait_for — весь вызов целиком).
@@ -287,7 +302,7 @@ class ToolsManager:
                 continue
             command = adapter.check_command(proxy_url)
             # Некоторые менеджеры умеют обновлять пакет, но не имеют безопасной
-            # команды проверки обновлений (uv tool). Для них ToolSpec сам
+            # команды проверки обновлений (uv tool). Для них BaseTool сам
             # получает remote version через свой HTTP endpoint.
             if not command:
                 continue
@@ -310,7 +325,7 @@ class ToolsManager:
 
     async def update_all(
         self,
-        specs: list[ToolSpec],
+        specs: list[BaseTool],
         state: "AppState",
         proxy_url: str | None,
         on_status:   OnToolStatus,
@@ -327,7 +342,7 @@ class ToolsManager:
             async with httpx.AsyncClient(proxy=proxy_url, timeout=state.timeouts.tool_download,
                                          follow_redirects=True) as client:
                 for spec in specs:
-                    if not self._needs_update.get(spec.name):
+                    if not self._status.needs_update.get(spec.name):
                         continue
 
                     on_status(spec.name, "downloading", "")
@@ -338,12 +353,10 @@ class ToolsManager:
                         download_url=spec.download_url(state),
                         on_progress=on_progress,
                         state=state,
-                        chunk_size=spec.chunk_size(state),
                     )
                     try:
-                        binaries = spec.binaries(state)
-                        primary = next((b for b in binaries if b.is_primary), binaries[0])
-                        location = self._locations.get(
+                        primary = spec.primary_binary(state)
+                        location = self._status.locations.get(
                             primary.name, self._binary_location(primary))
 
                         upgraded = False
@@ -359,13 +372,13 @@ class ToolsManager:
                                 )
                                 upgraded = classify_version(
                                     refreshed,
-                                    self._remote_versions.get(
+                                    self._status.remote.get(
                                         spec.name, VersionError.UNKNOWN),
                                 ) == STATUS_OK
 
                         if not upgraded:
                             await spec.install(ctx)
-                            for binary in binaries:
+                            for binary in spec.binaries(state):
                                 self._resolver.prefer_managed(binary.filename)
                         on_status(spec.name, "ok", "")
                     except ManualInstallRequired as manual:
@@ -383,7 +396,7 @@ class ToolsManager:
 
     # ── Утилиты ───────────────────────────────────────────────────────────────
 
-    async def _try_system_upgrade(self, spec: ToolSpec, state: "AppState",
+    async def _try_system_upgrade(self, spec: BaseTool, state: "AppState",
                                   executable: str,
                                   timeout: float, proxy_url: str | None,
                                   manager: str = "", package_id: str = "") -> bool:

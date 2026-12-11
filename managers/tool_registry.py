@@ -25,17 +25,15 @@ from typing import TYPE_CHECKING, Dict
 from app_logging import get_logger
 from config import (
     safe_str,
-    YT_DLP_CHUNK_SIZE, FFMPEG_CHUNK_SIZE, ARIA2_CHUNK_SIZE, DENO_CHUNK_SIZE,
     DEFAULT_YT_API_URL, DEFAULT_YT_DOWNLOAD_URL,
     DEFAULT_FFMPEG_VERSION_URL, DEFAULT_FFMPEG_DOWNLOAD_URL,
-    DEFAULT_ARIA2_VERSION_URL, DEFAULT_ARIA2_DOWNLOAD_URL,
-    DEFAULT_DENO_VERSION_URL, DEFAULT_DENO_DOWNLOAD_URL,
+    DEFAULT_ARIA2_RELEASE_URL, DEFAULT_DENO_RELEASE_URL,
     ToolConfig, YtDlpConfig, Aria2cConfig, BinaryDef, CommandSpec,
     YtDlpParameters, VersionError,
 )
 from managers.infra.http import get_ok
 from managers.tool_specs import (
-    BaseTool, InstallContext, ManualInstallRequired, ToolBinary,
+    BaseTool, InstallContext, ManualInstallRequired,
     stream_to_file, install_zip, GitHubReleaseTool,
 )
 
@@ -58,7 +56,6 @@ class YtDlpTool(GitHubReleaseTool):
         return YtDlpConfig(
             version_url  = DEFAULT_YT_API_URL,
             download_url = DEFAULT_YT_DOWNLOAD_URL,
-            chunk_size   = YT_DLP_CHUNK_SIZE,
             binaries     = {
                 self.name: BinaryDef(filename="yt-dlp",
                                      version_probe=CommandSpec(("--version",)),
@@ -79,7 +76,7 @@ class YtDlpTool(GitHubReleaseTool):
             return False
         return not (shutil.which("python3") or shutil.which("python"))
 
-    def parse_version(self, binary: ToolBinary, output: str) -> str:
+    def parse_version(self, binary: BinaryDef, output: str) -> str:
         lines = output.splitlines()
         if not lines:
             return ""
@@ -91,7 +88,7 @@ class YtDlpTool(GitHubReleaseTool):
     async def install(self, ctx: InstallContext) -> None:
         primary = self.primary_binary(ctx.state)
         dest = os.path.join(ctx.tools_dir, f"{primary.filename}{ctx.ext}")
-        await stream_to_file(ctx.client, ctx.download_url, dest, ctx.on_progress, ctx.chunk_size)
+        await stream_to_file(ctx.client, ctx.download_url, dest, ctx.on_progress)
         if os.name != "nt":
             os.chmod(dest, 0o755)
 
@@ -105,9 +102,7 @@ class DenoTool(GitHubReleaseTool):
 
     def default_config(self) -> ToolConfig:
         return ToolConfig(
-            version_url=DEFAULT_DENO_VERSION_URL,
-            download_url=DEFAULT_DENO_DOWNLOAD_URL,
-            chunk_size=DENO_CHUNK_SIZE,
+            release_url=DEFAULT_DENO_RELEASE_URL,
             binaries={
                 self.name: BinaryDef(filename="deno",
                                      version_probe=CommandSpec(("--version",)),
@@ -116,7 +111,7 @@ class DenoTool(GitHubReleaseTool):
             self_update=CommandSpec(args=("upgrade",)),
         )
 
-    def parse_version(self, binary: ToolBinary, output: str) -> str:
+    def parse_version(self, binary: BinaryDef, output: str) -> str:
         first = safe_str(output.splitlines()[0]) if output.splitlines() else ""
         match = self._VERSION_RE.search(first)
         return safe_str(match.group(1)) if match else ""
@@ -165,7 +160,6 @@ class FfmpegTool(BaseTool):
         return ToolConfig(
             version_url  = DEFAULT_FFMPEG_VERSION_URL,
             download_url = DEFAULT_FFMPEG_DOWNLOAD_URL,
-            chunk_size   = FFMPEG_CHUNK_SIZE,
             binaries     = {
                 self.name: BinaryDef(filename="ffmpeg",
                                      version_probe=CommandSpec(("-version",)),
@@ -175,7 +169,7 @@ class FfmpegTool(BaseTool):
             },
         )
 
-    def parse_version(self, binary: ToolBinary, output: str) -> str:
+    def parse_version(self, binary: BinaryDef, output: str) -> str:
         lines = output.splitlines()
         if not lines:
             return ""
@@ -228,9 +222,7 @@ class Aria2cTool(GitHubReleaseTool):
 
     def default_config(self) -> ToolConfig:
         return Aria2cConfig(
-            version_url  = DEFAULT_ARIA2_VERSION_URL,
-            download_url = DEFAULT_ARIA2_DOWNLOAD_URL,
-            chunk_size   = ARIA2_CHUNK_SIZE,
+            release_url  = DEFAULT_ARIA2_RELEASE_URL,
             binaries     = {
                 self.name: BinaryDef(filename="aria2c",
                                      version_probe=CommandSpec(("--version",)),
@@ -238,7 +230,7 @@ class Aria2cTool(GitHubReleaseTool):
             },
         )
 
-    def parse_version(self, binary: ToolBinary, output: str) -> str:
+    def parse_version(self, binary: BinaryDef, output: str) -> str:
         # Первая строка вида "aria2 version 1.37.0".
         lines = output.splitlines()
         if not lines:

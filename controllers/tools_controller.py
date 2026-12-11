@@ -21,7 +21,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from app_logging import get_logger
-from config import SEVERITY_TOKENS, TOOL_STATUS_TOKENS, Version, VersionState
+from config import SEVERITY_TOKENS, TOOL_STATUS_TOKENS, Version
 from events import (
     Msg, ToolRow, ToolsActionRequestedEvent, ToolsCheckedEvent, ToolsPanelState,
     ToolsPanelStateEvent, ToolsRestoredEvent,
@@ -47,7 +47,6 @@ class ToolsController:
         """task_runner — планировщик coroutine (в app.py: page.run_task);
         нужен, чтобы запускать async-проверку из синхронного обработчика шины."""
         self._tools       = svc.tools
-        self._resolver    = svc.tool_resolver
         self._state       = svc.state
         self._cache       = svc.cache
         self._bus         = svc.bus
@@ -136,8 +135,6 @@ class ToolsController:
             self._set_row(binary, Msg.of("tool_querying", name=binary, loc=local), _MUTED)
 
         def on_remote(binary: str, loc: Version, rem: Version, status: str) -> None:
-            # Runtime-версии живут отдельно от конфига, ключ — имя бинарника.
-            self._cache.tool_versions[binary] = VersionState(current=loc, latest=rem, status=status)
             self._set_row(binary, *self._versions_row(binary, loc, rem, status))
 
         try:
@@ -149,18 +146,20 @@ class ToolsController:
         except Exception as err:
             # Без этого кнопка навсегда оставалась бы в «Проверка…».
             self._log.exception("Tools check failed")
-            # Выбор управляемых копий (в т.ч. только что поставленных) — в
-            # состояние даже при сбое проверки: на диск его запишет flush.
-            self._cache.managed_overrides = self._resolver.managed_overrides
+            # Проверенное до сбоя и выбор управляемых копий (в т.ч. только что
+            # поставленных) — в кэш и при сбое: на диск его запишет flush.
+            self._cache.tool_versions.update(self._tools.status.versions)
+            self._cache.managed_overrides = self._tools.managed_overrides
             self._idle(False, Msg.of("status_critical", "error", err=str(err)))
             return
 
         needs = self._tools.needs_update
         self._idle(needs, Msg.of("status_updates", "warning") if needs
                    else Msg.of("status_ok", "ok"))
-        # Выбор fallback-копий переживает перезапуск (на диск его запишет
-        # SettingsChangedEvent из обработчика ToolsCheckedEvent в app.py).
-        self._cache.managed_overrides = self._resolver.managed_overrides
+        # Кэш = итог проверки целиком (бинарники, которых больше нет, уходят);
+        # на диск его запишет SettingsChangedEvent из обработчика в app.py.
+        self._cache.tool_versions = dict(self._tools.status.versions)
+        self._cache.managed_overrides = self._tools.managed_overrides
         self._bus.emit(ToolsCheckedEvent(needs_update=needs))
 
     # ── Обновление ────────────────────────────────────────────────────────────

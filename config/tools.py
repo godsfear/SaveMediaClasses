@@ -104,11 +104,14 @@ class BinaryDef:
     is_primary помечает бинарник, версия которого представляет инструмент целиком
     (его имя совпадает с именем инструмента). У каждого инструмента ровно один primary.
     """
-    filename:      str         = ""
+    filename:      str         = ""   # базовое имя файла без .exe ('' = имя бинарника)
     version_probe: CommandSpec = field(
         default_factory=lambda: CommandSpec(args=("--version",))
     )
     is_primary:    bool        = False
+    # Имя бинарника (ключ в ToolConfig.binaries, ключ версии и строки в UI) —
+    # заполняет BaseTool.binaries(); в конфиг не пишется (оно и есть ключ).
+    name:          str         = ""
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -436,7 +439,9 @@ class ToolConfig:
     """
     version_url:  str = ""
     download_url: str = ""
-    chunk_size:   int = 8_192
+    # releases/latest API: из одного ответа и версия, и ассет (deno, aria2c).
+    # Задан — заменяет оба URL выше (в настройках одно поле).
+    release_url:  str = ""
     binaries:     Dict[str, BinaryDef] = field(default_factory=dict)
     self_update:  CommandSpec = field(default_factory=CommandSpec)
 
@@ -444,7 +449,7 @@ class ToolConfig:
         return {
             "version_url":  self.version_url,
             "download_url": self.download_url,
-            "chunk_size":   self.chunk_size,
+            "release_url":  self.release_url,
             "binaries":     {k: v.to_dict() for k, v in self.binaries.items()},
             "self_update":  self.self_update.to_dict(),
         }
@@ -468,10 +473,21 @@ class ToolConfig:
     @staticmethod
     def _base_kwargs(d: Dict[str, Any], def_: "ToolConfig") -> Dict[str, Any]:
         """Общие поля базового ToolConfig — переиспользуется from_dict подклассов."""
+        if def_.release_url:
+            # Инструмент с одним URL. Конфиг ≤ 1.2.x хранил его дважды: берём
+            # тот из двух, что пользователь изменил (download_url — приоритетнее).
+            legacy = next((u for u in (safe_str(d.get("download_url")),
+                                       safe_str(d.get("version_url")))
+                           if u and u != def_.release_url), "")
+            urls = dict(version_url=def_.version_url, download_url=def_.download_url,
+                        release_url=safe_str(d.get("release_url")) or legacy
+                                    or def_.release_url)
+        else:
+            urls = dict(version_url  = safe_str(d.get("version_url"))  or def_.version_url,
+                        download_url = safe_str(d.get("download_url")) or def_.download_url,
+                        release_url  = safe_str(d.get("release_url")))
         return dict(
-            version_url  = safe_str(d.get("version_url"))  or def_.version_url,
-            download_url = safe_str(d.get("download_url")) or def_.download_url,
-            chunk_size   = safe_int(d.get("chunk_size"), def_.chunk_size),
+            **urls,
             binaries     = ToolConfig._merge_binaries(d, def_),
             self_update  = CommandSpec.from_dict(
                 d.get("self_update", {})

@@ -93,6 +93,9 @@ def test_same_version_is_ok(tmp_path):
     assert local == {"fake": "1.2.3"}
     assert remote == {"fake": ("1.2.3", "1.2.3", STATUS_OK)}
     assert manager.needs_update is False
+    # Итог проверки — у менеджера (ToolsStatus): из него кэш и панель.
+    assert manager.has_results
+    assert manager.status.versions["fake"].status == STATUS_OK
 
 
 def test_newer_remote_needs_update(tmp_path):
@@ -199,3 +202,33 @@ def test_parser_crash_is_one_binarys_call_error_not_whole_check(tmp_path):
     manager, local, remote = _check(CrashingParser(), tmp_path=tmp_path)
     assert local == {"fake": VersionError.CALL_ERROR}
     assert "fake" in remote                          # проверка дошла до конца
+
+
+def test_update_installs_missing_tool_and_prefers_its_managed_copies(tmp_path):
+    """Установленный приложением инструмент запускается из tools (а не
+    отсутствующей системной копией) — для каждого его бинарника."""
+    installed = []
+
+    class TwoBinaryTool(FakeTool):
+        def default_config(self) -> ToolConfig:
+            cfg = super().default_config()
+            cfg.binaries["fake-probe"] = BinaryDef(filename="fake-probe")
+            return cfg
+
+        async def install(self, ctx) -> None:
+            installed.append(ctx.download_url)
+
+    tool = TwoBinaryTool(remote="1.2.3")
+    resolver = StubResolver("")                       # в системе нет
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), resolver)
+    asyncio.run(manager.check_all([tool], AppState(), None,
+                                  on_local_version=lambda *a: None,
+                                  on_remote_done=lambda *a: None))
+    assert manager.needs_update
+    statuses, done = [], []
+    asyncio.run(manager.update_all([tool], AppState(), None,
+                                   on_status=lambda *a: statuses.append(a[1]),
+                                   on_progress=lambda pct: None,
+                                   on_done=lambda *a, **kw: done.append(a)))
+    assert installed == [""] and statuses == ["downloading", "ok"]
+    assert resolver.overrides == {"fake", "fake-probe"}

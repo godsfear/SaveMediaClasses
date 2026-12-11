@@ -3,13 +3,13 @@ managers/tool_specs.py — единая абстракция внешнего и
 
 Идея (симметрия с providers.DownloadProvider):
   ToolsManager — это generic-движок. Он НЕ знает ни про yt-dlp, ни про ffmpeg.
-  Он итерирует список ToolSpec и для каждого единообразно выполняет:
-      • проверку локальной версии каждого бинарника  (probe → ToolSpec.parse_version)
-      • запрос удалённой версии                       (ToolSpec.fetch_remote_version)
-      • установку/обновление                          (ToolSpec.install)
+  Он итерирует список BaseTool и для каждого единообразно выполняет:
+      • проверку локальной версии каждого бинарника  (probe → parse_version)
+      • запрос удалённой версии                       (fetch_remote_version)
+      • установку/обновление                          (install)
 
 Добавить новый инструмент:
-  1. Реализовать ToolSpec в managers/tool_registry.py.
+  1. Унаследовать BaseTool (или GitHubReleaseTool) в managers/tool_registry.py.
   2. Добавить его в DEFAULT_TOOLS.
   Больше ничего менять не нужно — он автоматически попадает в проверку версий,
   в установку, в события и в список виджетов на экране настроек.
@@ -24,11 +24,13 @@ import abc
 import asyncio
 import os
 import re
-from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable, Optional, Protocol, runtime_checkable
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Callable, Optional
 
 from app_logging import get_logger
-from config import CommandSpec, safe_int, ToolConfig, Version, VersionError
+from config import (
+    DOWNLOAD_CHUNK_SIZE, BinaryDef, safe_int, ToolConfig, Version, VersionError,
+)
 from managers.infra.archive import install_members_from_zip
 from managers.infra.github import Release, latest_release
 
@@ -98,40 +100,22 @@ def status_needs_update(status: str, remote: Version,
     return remote_is_known(remote) and installable
 
 
-@dataclass(frozen=True)
-class ToolBinary:
-    """
-    Один исполняемый файл, предоставляемый инструментом.
-
-    Один инструмент может давать несколько бинарников: ffmpeg-комплект
-    предоставляет ffmpeg + ffprobe. Расширение (.exe) добавляет
-    движок по платформе — здесь хранится базовое имя.
-    """
-    name:          str                         # отображаемое имя (ключ виджета): "yt-dlp", "ffmpeg"
-    filename:      str                         # базовое имя файла без расширения
-    version_probe: CommandSpec = field(
-        default_factory=lambda: CommandSpec(args=("--version",))
-    )
-    is_primary:    bool = False                # версия представляет весь инструмент
-
-
 # ── Контекст установки ────────────────────────────────────────────────────────
 
 @dataclass
 class InstallContext:
-    """Всё, что нужно ToolSpec.install() для скачивания/распаковки."""
+    """Всё, что нужно BaseTool.install() для скачивания/распаковки."""
     client:       "httpx.AsyncClient"
     tools_dir:    str
     ext:          str                          # ".exe" на Windows, "" иначе
     download_url: str
     on_progress:  Callable[[Optional[float]], None]  # pct 0..1, или None = индетерминированно
     state:        "AppState" = None            # type: ignore[assignment]
-    chunk_size:   int = 8_192
 
 
 class ManualInstallRequired(Exception):
     """
-    Поднимается из ToolSpec.install(), если автоматическая установка невозможна
+    Поднимается из BaseTool.install(), если автоматическая установка невозможна
     (например, ffmpeg вне Windows). hint — подсказка пользователю с командой.
     """
     def __init__(self, hint: str) -> None:
@@ -139,67 +123,11 @@ class ManualInstallRequired(Exception):
         self.hint = hint
 
 
-# ── Протокол инструмента ──────────────────────────────────────────────────────
-
-@runtime_checkable
-class ToolSpec(Protocol):
-    """Контракт одного инструмента. ToolsManager работает только с этим интерфейсом."""
-
-    name: str
-
-    def binaries(self, state: "AppState") -> list[ToolBinary]:
-        """Список бинарников инструмента (первый/помеченный is_primary — главный)."""
-        ...
-
-    def missing_runtime(self) -> bool:
-        """
-        True, если для запуска инструмента не хватает внешнего рантайма
-        (например, generic-сборка yt-dlp требует системный Python 3). По умолчанию
-        False — большинство инструментов self-contained.
-        """
-        ...
-
-    def parse_version(self, binary: ToolBinary, output: str) -> str:
-        """Распарсить вывод декларативной version_probe в версию. '' если не удалось."""
-        ...
-
-    def version_url(self, state: "AppState") -> str:
-        """URL для запроса удалённой версии (может читать пользовательские настройки из state)."""
-        ...
-
-    def download_url(self, state: "AppState") -> str:
-        """URL для скачивания при установке/обновлении."""
-        ...
-
-    def chunk_size(self, state: "AppState") -> int:
-        """Размер чанка при потоковой загрузке."""
-        ...
-
-    async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        """
-        Получить удалённую версию. Вернуть строку версии либо VersionError.UNKNOWN,
-        если ответ корректен, но версии в нём нет. Сетевые ошибки — поднимать
-        исключение (движок переведёт их в VersionError.REMOTE_ERROR).
-        """
-        ...
-
-    async def install(self, ctx: InstallContext) -> None:
-        """
-        Скачать и установить инструмент. При невозможности авто-установки —
-        поднять ManualInstallRequired(hint).
-        """
-        ...
-
-    def self_update_command(self, state: "AppState", executable: str) -> list[str]:
-        """Команда self-update из конфигурации или пустой список."""
-        ...
-
-
 # ── Базовый класс инструмента ─────────────────────────────────────────────────
 
 class BaseTool(abc.ABC):
     """
-    Общая база для всех инструментов (реализует ToolSpec).
+    Контракт инструмента для ToolsManager (единственная абстракция).
 
     Главное, что она даёт, — СВЯЗЬ инструмента с его конфигом в одном месте
     (cfg). Раньше каждый метод каждого инструмента делал
@@ -224,31 +152,25 @@ class BaseTool(abc.ABC):
     # ── Общие геттеры (раньше дублировались в каждом инструменте) ──────────────
 
     def version_url(self, state: "AppState") -> str:
-        return self.cfg(state).version_url
+        cfg = self.cfg(state)
+        return cfg.release_url or cfg.version_url
 
     def download_url(self, state: "AppState") -> str:
-        return self.cfg(state).download_url
-
-    def chunk_size(self, state: "AppState") -> int:
-        return self.cfg(state).chunk_size
+        cfg = self.cfg(state)
+        return cfg.release_url or cfg.download_url
 
     # ── Бинарники: единообразно для всех инструментов из cfg.binaries ──────────
 
-    def binaries(self, state: "AppState") -> list[ToolBinary]:
+    def binaries(self, state: "AppState") -> list[BinaryDef]:
         """
-        Список бинарников инструмента — прямое отображение cfg.binaries.
-        Реализация общая: и yt-dlp (один бинарник), и ffmpeg (три) описаны
+        Бинарники инструмента — cfg.binaries с именем (ключом) внутри.
+        Реализация общая: и yt-dlp (один бинарник), и ffmpeg (два) описаны
         одинаково в конфиге, поэтому переопределять в подклассах не нужно.
         """
-        return [
-            ToolBinary(name=name,
-                       filename=bd.filename or name,
-                       version_probe=bd.version_probe,
-                       is_primary=bd.is_primary)
-            for name, bd in self.cfg(state).binaries.items()
-        ]
+        return [replace(bd, name=name, filename=bd.filename or name)
+                for name, bd in self.cfg(state).binaries.items()]
 
-    def primary_binary(self, state: "AppState") -> ToolBinary:
+    def primary_binary(self, state: "AppState") -> BinaryDef:
         """Главный бинарник инструмента (по is_primary; иначе — первый)."""
         bins = self.binaries(state)
         return next((b for b in bins if b.is_primary), bins[0])
@@ -256,7 +178,8 @@ class BaseTool(abc.ABC):
     # ── Рантайм-предусловие (по умолчанию инструмент self-contained) ───────────
 
     def missing_runtime(self) -> bool:
-        """Переопределяется инструментом, которому нужен внешний рантайм (см. ToolSpec)."""
+        """True, если для запуска не хватает внешнего рантайма (generic-сборка
+        yt-dlp требует системный Python 3). Большинство инструментов self-contained."""
         return False
 
     def self_update_command(self, state: "AppState", executable: str) -> list[str]:
@@ -266,16 +189,17 @@ class BaseTool(abc.ABC):
     # ── Инструмент-специфика — реализуют подклассы ─────────────────────────────
 
     @abc.abstractmethod
-    def parse_version(self, binary: ToolBinary, output: str) -> str:
-        ...
+    def parse_version(self, binary: BinaryDef, output: str) -> str:
+        """Вывод version_probe → версия ('' если не удалось)."""
 
     @abc.abstractmethod
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        ...
+        """Удалённая версия или VersionError.UNKNOWN, если ответ корректен, но
+        версии в нём нет. Сетевые ошибки — исключения (→ REMOTE_ERROR)."""
 
     @abc.abstractmethod
     async def install(self, ctx: InstallContext) -> None:
-        ...
+        """Скачать и поставить; невозможно автоматически — ManualInstallRequired."""
 
 
 class GitHubReleaseTool(BaseTool):
@@ -316,14 +240,14 @@ class GitHubReleaseTool(BaseTool):
         return url
 
 
-# ── Общие примитивы для реализаций ToolSpec ──────────────────────────────────
+# ── Общие примитивы для реализаций инструментов ──────────────────────────────────
 
 async def stream_to_file(
     client: "httpx.AsyncClient",
     url: str,
     dest_path: str,
     on_progress: Callable[[Optional[float]], None],
-    chunk_size: int = 8_192,
+    chunk_size: int = DOWNLOAD_CHUNK_SIZE,
 ) -> str:
     """
     Скачать url в dest_path потоково, отдавая прогресс 0..1 через on_progress.
@@ -370,7 +294,7 @@ async def install_zip(ctx: "InstallContext", url: str, members: set[str],
     комплект. Общий путь всех инструментов, поставляемых архивом."""
     zip_path = os.path.join(ctx.tools_dir, f"{label}_temp.zip")
     try:
-        await stream_to_file(ctx.client, url, zip_path, ctx.on_progress, ctx.chunk_size)
+        await stream_to_file(ctx.client, url, zip_path, ctx.on_progress)
         ctx.on_progress(None)   # индетерминированный — идёт распаковка
         installed = await asyncio.to_thread(
             install_members_from_zip, zip_path, ctx.tools_dir, members)

@@ -5,17 +5,20 @@ from types import SimpleNamespace
 
 from config import VersionState
 from events import EventBus, ToolsPanelStateEvent, ToolsRestoredEvent
+from managers.tools_manager import ToolsStatus
 from state import AppState, RuntimeCache
 from controllers.tools_controller import ToolsController
 
 
 class FakeTools:
     is_checking = False
+    managed_overrides = ["ffmpeg"]
 
     def __init__(self, had_errors=False, needs_update=False, has_results=True):
         self.had_errors = had_errors
         self.needs_update = needs_update
         self.has_results = has_results
+        self.status = ToolsStatus()
         self.calls = []
 
     async def update_all(self, specs, state, proxy, on_status, on_progress, on_done):
@@ -32,8 +35,7 @@ def _controller(tools, running=False):
     bus, panels = EventBus(), []
     bus.on(ToolsPanelStateEvent, lambda e: panels.append(e.state))
     svc = SimpleNamespace(
-        tools=tools, tool_resolver=SimpleNamespace(managed_overrides=["ffmpeg"]),
-        state=AppState(), cache=RuntimeCache(), bus=bus,
+        tools=tools, state=AppState(), cache=RuntimeCache(), bus=bus,
         downloads=SimpleNamespace(has_running_processes=lambda: running))
     return ToolsController(svc, task_runner=lambda *a: None), panels, svc
 

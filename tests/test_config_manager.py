@@ -42,7 +42,7 @@ def test_save_load_roundtrip(mgr):
     state.ytdlp.parameters.audio_only.state = True
     state.ytdlp.parameters.quality.value = "720p"
     state.ytdlp.parameters.subtitles.value = "auto"
-    state.deno.download_url = "https://mirror/deno"
+    state.deno.release_url = "https://mirror/deno"
 
     mgr.save(state)
     restored = mgr.load()
@@ -56,14 +56,14 @@ def test_save_load_roundtrip(mgr):
     assert restored.theme_light.accent_color == "123456"
     assert restored.saved_themes["mine"].config.bg_color == "ABCDEF"
     assert restored.timeouts.thumbnail_meta == 44.0
-    assert restored.deno.download_url == "https://mirror/deno"
+    assert restored.deno.release_url == "https://mirror/deno"
     assert restored.ytdlp.parameters.audio_only.state is True
     assert restored.ytdlp.parameters.quality.value == "720p"
     assert restored.ytdlp.parameters.subtitles.value == "auto"
     # Схема 2: только выбор пользователя — дефолты (URL, команды, tooling) не пишутся.
     assert saved["schema"] == 2
     assert "tooling" not in saved and "window" not in saved
-    assert saved["tools"]["deno"] == {"download_url": "https://mirror/deno"}
+    assert saved["tools"]["deno"] == {"release_url": "https://mirror/deno"}
     assert "version_url" not in saved["tools"].get("yt-dlp", {})
     assert mgr._serialize(restored) == mgr._serialize(state)
 
@@ -247,7 +247,24 @@ def test_user_tool_overrides_survive_defaults_merge(mgr):
     state = mgr.load()
     assert state.ffmpeg.version_url == "https://my.mirror/ver"
     assert set(state.ffmpeg.binaries) == {"ffmpeg", "ffprobe"}
-    assert state.deno.download_url == "https://my.mirror/deno-release"
+    assert state.deno.release_url == "https://my.mirror/deno-release"
+
+
+@pytest.mark.parametrize("changed", ["version_url", "download_url"])
+def test_schema_1_two_release_urls_become_one(mgr, changed):
+    """deno/aria2c ≤ 1.2.x хранили один API-URL дважды: изменённый из двух
+    становится release_url; неизменённые (== дефолт) — просто дефолт."""
+    from config import DEFAULT_ARIA2_RELEASE_URL
+    _write(mgr, {"tools": {"aria2c": {"version_url": DEFAULT_ARIA2_RELEASE_URL,
+                                      "download_url": DEFAULT_ARIA2_RELEASE_URL,
+                                      changed: "https://mirror/aria2"},
+                           "deno": {"version_url": "x", "download_url": "x"}}})
+    state = mgr.load()
+    assert state.aria2c.release_url == "https://mirror/aria2"
+    assert state.deno.release_url == "x"
+    mgr.save(state)
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    assert saved["tools"]["aria2c"] == {"release_url": "https://mirror/aria2"}
 
 
 def test_saved_binary_unknown_to_code_is_dropped(mgr):

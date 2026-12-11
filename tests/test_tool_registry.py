@@ -10,7 +10,7 @@ import pytest
 
 from config import DEFAULT_FFMPEG_DOWNLOAD_URL, VersionError
 from managers.tool_registry import DEFAULT_TOOLS, Aria2cTool, DenoTool, FfmpegTool, YtDlpTool
-from managers.package_managers import UvToolAdapter, WingetAdapter
+from managers.package_managers import package_manager_for
 
 
 def test_default_registry_contains_deno():
@@ -55,7 +55,7 @@ def test_deno_release_asset_matches_platform():
 
 
 def test_winget_upgrade_uses_detected_package_id_without_tool_hardcode():
-    adapter = WingetAdapter()
+    adapter = package_manager_for("winget")
     command = adapter.upgrade_command("BtbN.FFmpeg.GPL.8.1")
     assert command[:5] == [
         "winget", "upgrade", "--id", "BtbN.FFmpeg.GPL.8.1", "--exact",
@@ -63,13 +63,13 @@ def test_winget_upgrade_uses_detected_package_id_without_tool_hardcode():
 
 
 def test_winget_check_proxy_is_rendered_from_optional_config_args():
-    assert WingetAdapter().check_command("http://127.0.0.1:8080")[-2:] == [
+    assert package_manager_for("winget").check_command("http://127.0.0.1:8080")[-2:] == [
         "--proxy", "http://127.0.0.1:8080",
     ]
 
 
 def test_uv_tool_upgrade_uses_detected_package_name():
-    adapter = UvToolAdapter()
+    adapter = package_manager_for("uv")
     assert adapter.check_command(None) == []
     assert adapter.upgrade_command("yt-dlp") == [
         "uv", "tool", "upgrade", "yt-dlp",
@@ -82,10 +82,10 @@ def test_winget_available_version_parser_is_locale_independent():
 -------------------------------------------------------------------------
 FFmpeg GPL nightly          BtbN.FFmpeg.GPL.8.1  8.1.1   8.1.2     winget
 """
-    assert WingetAdapter().parse_available_version(
+    assert package_manager_for("winget").parse_available_version(
         output, "BtbN.FFmpeg.GPL.8.1",
     ) == "8.1.2"
-    assert WingetAdapter().parse_available_version(
+    assert package_manager_for("winget").parse_available_version(
         "Не найдены установленные пакеты", "BtbN.FFmpeg.GPL.8.1",
     ) == ""
 

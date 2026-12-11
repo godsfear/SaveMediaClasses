@@ -38,12 +38,12 @@ def test_settings_fields_write_state_immediately(svc):
 
     _type(screen.yt_args_input, "--merge-output-format mkv")
     _type(screen.playlist_switch, True)
-    _type(screen.deno_download_input, "https://mirror/deno")
+    _type(screen.deno_release_input, "https://mirror/deno")
     _type(screen.proxy_input, "10.0.0.1:3128")
 
     assert p.extra_args.value == "--merge-output-format mkv"
     assert p.playlist.state is True
-    assert svc.state.deno.download_url == "https://mirror/deno"
+    assert svc.state.deno.release_url == "https://mirror/deno"
     assert svc.state.proxy_address == "http://10.0.0.1:3128"   # нормализован при вводе
     assert len(events) == 4                                      # запись файла — отложенная
 
