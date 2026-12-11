@@ -1,8 +1,15 @@
 """Тесты уведомлений: сборка тоста (XML + PS) и маппинг видимости окна."""
 
+import base64
+import subprocess
+import sys
+
 import pytest
 
-from controllers.notification_controller import build_toast_xml, build_ps_script
+from controllers.notification_controller import (
+    PS_LOAD_TOAST_XML, PS_SHOW_TOAST, TOAST_XML_ENV, build_toast_xml, encode_ps,
+    osascript_argv, toast_process,
+)
 from controllers.window_controller import window_event_visibility
 
 
@@ -20,31 +27,66 @@ def test_toast_xml_embeds_icon():
     assert 'src="file:///C:/app/SaveMedia.png"' in xml
 
 
-def test_ps_script_escapes_single_quotes():
-    xml = build_toast_xml("SaveMedia", "файл д'Артаньяна")
-    script = build_ps_script(xml)
-    # Одинарная кавычка внутри PS-строки в одинарных кавычках удваивается
-    assert "д''Артаньяна" in script
-    # Тост идёт от ЗАРЕГИСТРИРОВАННОГО AppUserModelID (Windows 11 молча
-    # отбрасывает тосты незарегистрированных приложений). ID = видимому имени:
-    # Windows может показать в шапке сам ID вместо DisplayName из реестра.
-    assert "CreateToastNotifier('SaveMedia')" in script
-    assert "LoadXml('" in script
+# Название видео приходит с сайта — это недоверенный ввод. PowerShell считает
+# кавычками и типографские ‘’‚‛, поэтому текст не должен попадать в скрипт.
+_PAYLOADS = [
+    "файл д'Артаньяна",
+    "x’+$(New-Item -ItemType File -Path $env:TEMP\\pwned)+’y",
+    'He said "hi" `n $env:USERNAME',
+]
 
 
-def test_ps_script_is_valid_for_plain_text():
-    script = build_ps_script(build_toast_xml("SaveMedia", "Загрузка завершена: video.mp4"))
-    assert "ToastNotificationManager" in script
-    assert "Загрузка завершена: video.mp4" in script
+@pytest.mark.parametrize("text", _PAYLOADS)
+def test_toast_script_is_constant_and_text_goes_via_env(text):
+    xml = build_toast_xml("", text)
+    argv, env = toast_process(xml)
+
+    script = base64.b64decode(argv[-1]).decode("utf-16-le")
+    assert script == PS_SHOW_TOAST                      # от текста не зависит
+    assert argv == toast_process(build_toast_xml("", "other"))[0]
+    assert env[TOAST_XML_ENV] == xml
 
 
-def test_ps_script_loads_all_winrt_types():
-    """В Windows PowerShell каждый WinRT-тип грузится явно; без XmlDocument
-    скрипт падает с «Cannot find type» (проверено живым запуском)."""
-    script = build_ps_script(build_toast_xml("t", "b"))
-    assert "Windows.UI.Notifications.ToastNotificationManager," in script
-    assert "Windows.UI.Notifications.ToastNotification," in script
-    assert "Windows.Data.Xml.Dom.XmlDocument," in script
+def test_toast_script_uses_registered_app_id_and_loads_winrt_types():
+    """Тост идёт от ЗАРЕГИСТРИРОВАННОГО AppUserModelID (Windows 11 молча
+    отбрасывает тосты незарегистрированных приложений). В Windows PowerShell
+    каждый WinRT-тип грузится явно; без XmlDocument скрипт падает с
+    «Cannot find type» (проверено живым запуском)."""
+    assert "CreateToastNotifier('SaveMedia')" in PS_SHOW_TOAST
+    assert f"LoadXml($env:{TOAST_XML_ENV})" in PS_SHOW_TOAST
+    assert "Windows.UI.Notifications.ToastNotificationManager," in PS_SHOW_TOAST
+    assert "Windows.UI.Notifications.ToastNotification," in PS_SHOW_TOAST
+    assert "Windows.Data.Xml.Dom.XmlDocument," in PS_SHOW_TOAST
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell + WinRT")
+def test_injection_payload_stays_data_in_real_powershell(tmp_path):
+    """Живой PowerShell: XML из окружения загружается как есть, код из названия
+    не выполняется (раньше `’+$(…)+’` закрывал строку и исполнялся)."""
+    marker = tmp_path / "pwned"
+    # Двойные кавычки: старое экранирование удваивало только прямые одинарные,
+    # и с ними внедрённый код ломался синтаксически — тест не ловил бы дыру.
+    # Эта нагрузка на старом коде (литерал в скрипте) создавала файл.
+    text = f'x’+$(New-Item -ItemType File -Path "{marker}")+’y'
+    xml = build_toast_xml("", text)
+    _argv, env = toast_process(xml)
+    script = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n"
+              + PS_LOAD_TOAST_XML + "$x.GetXml()\n")
+
+    out = subprocess.run(
+        ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encode_ps(script)],
+        env=env, capture_output=True, timeout=60,
+    )
+
+    assert out.returncode == 0, out.stderr.decode("utf-8", "replace")
+    assert not marker.exists()
+    assert "New-Item" in out.stdout.decode("utf-8", "replace")
+
+
+def test_osascript_gets_text_as_arguments():
+    argv = osascript_argv("SaveMedia", 'Видео "клип" & \\')
+    assert argv[-2:] == ['Видео "клип" & \\', "SaveMedia"]
+    assert not any("клип" in a for a in argv[:-2])     # в сам скрипт текст не попадает
 
 
 # ── Видимость окна по событиям (window.focused/minimized во Flet статичны) ────

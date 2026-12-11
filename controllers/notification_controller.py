@@ -81,26 +81,55 @@ def build_toast_xml(title: str, body: str, icon_uri: str = "") -> str:
             + "".join(parts) + "</binding></visual></toast>")
 
 
-def build_ps_script(toast_xml: str) -> str:
-    """PowerShell-скрипт показа тоста (Windows PowerShell 5.1 + WinRT).
+# Переменная окружения дочернего PowerShell с XML тоста. Текст уведомления
+# (название видео приходит с сайта) НИКОГДА не попадает в текст скрипта:
+# PowerShell считает кавычками и типографские ‘’‚‛, поэтому никакое
+# экранирование внутри строкового литерала не надёжно.
+TOAST_XML_ENV = "SAVEMEDIA_TOAST_XML"
 
-    Каждый используемый WinRT-тип загружается явно (включая XmlDocument и
-    ToastNotification — без этого New-Object падает с «Cannot find type»).
-    XML вставляется в одинарные кавычки — кавычки внутри удваиваются."""
-    quoted = toast_xml.replace("'", "''")
-    return (
-        "[Windows.UI.Notifications.ToastNotificationManager, "
-        "Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null\n"
-        "[Windows.UI.Notifications.ToastNotification, "
-        "Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null\n"
-        "[Windows.Data.Xml.Dom.XmlDocument, "
-        "Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] | Out-Null\n"
-        "$x = New-Object Windows.Data.Xml.Dom.XmlDocument\n"
-        f"$x.LoadXml('{quoted}')\n"
-        "$t = New-Object Windows.UI.Notifications.ToastNotification $x\n"
-        "[Windows.UI.Notifications.ToastNotificationManager]::"
-        f"CreateToastNotifier('{_APP_ID}').Show($t)\n"
-    )
+# Загрузка WinRT-типов и XML тоста из окружения. Каждый тип грузится явно
+# (включая XmlDocument и ToastNotification — без этого New-Object падает
+# с «Cannot find type» в Windows PowerShell 5.1).
+PS_LOAD_TOAST_XML = (
+    "[Windows.UI.Notifications.ToastNotificationManager, "
+    "Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null\n"
+    "[Windows.UI.Notifications.ToastNotification, "
+    "Windows.UI.Notifications, ContentType=WindowsRuntime] | Out-Null\n"
+    "[Windows.Data.Xml.Dom.XmlDocument, "
+    "Windows.Data.Xml.Dom.XmlDocument, ContentType=WindowsRuntime] | Out-Null\n"
+    "$x = New-Object Windows.Data.Xml.Dom.XmlDocument\n"
+    f"$x.LoadXml($env:{TOAST_XML_ENV})\n"
+)
+
+# Полный скрипт показа тоста — константа, от текста уведомления не зависит.
+PS_SHOW_TOAST = PS_LOAD_TOAST_XML + (
+    "$t = New-Object Windows.UI.Notifications.ToastNotification $x\n"
+    "[Windows.UI.Notifications.ToastNotificationManager]::"
+    f"CreateToastNotifier('{_APP_ID}').Show($t)\n"
+)
+
+
+def encode_ps(script: str) -> str:
+    """Скрипт для powershell -EncodedCommand (base64 от UTF-16LE)."""
+    return base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+
+
+def toast_process(toast_xml: str) -> tuple[list[str], dict[str, str]]:
+    """argv и окружение процесса PowerShell, показывающего тост."""
+    argv = ["powershell", "-NoProfile", "-NonInteractive",
+            "-EncodedCommand", encode_ps(PS_SHOW_TOAST)]
+    env = {**os.environ, TOAST_XML_ENV: toast_xml}
+    return argv, env
+
+
+def osascript_argv(title: str, body: str) -> list[str]:
+    """argv osascript: текст передаётся аргументами run-обработчика, а не
+    вставляется в AppleScript-литерал (кавычка в названии ломала бы скрипт)."""
+    return ["osascript",
+            "-e", "on run argv",
+            "-e", "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e", "end run",
+            body, title]
 
 
 class NotificationController:
@@ -190,9 +219,7 @@ class NotificationController:
             if sys.platform == "win32":
                 self._notify_windows(title, body)
             elif sys.platform == "darwin":
-                subprocess.Popen(
-                    ["osascript", "-e",
-                     f'display notification "{body}" with title "{title}"'])
+                subprocess.Popen(osascript_argv(title, body))
             else:
                 subprocess.Popen(["notify-send", title, body])
         except Exception:
@@ -202,10 +229,9 @@ class NotificationController:
     def _notify_windows(self, title: str, body: str) -> None:
         # title не передаём: шапку подписывает DisplayName зарегистрированного
         # AppID — иначе «SaveMedia» показывалось бы дважды.
-        script  = build_ps_script(build_toast_xml("", body, self._toast_icon))
-        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        argv, env = toast_process(build_toast_xml("", body, self._toast_icon))
         subprocess.Popen(
-            ["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            argv, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
