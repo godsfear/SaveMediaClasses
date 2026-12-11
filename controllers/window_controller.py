@@ -19,6 +19,7 @@ import flet as ft
 
 from app_logging import get_logger
 from events import SettingsChangedEvent, AppClosingEvent, WindowStateEvent
+from i18n import Locale
 
 if TYPE_CHECKING:
     from services import Services
@@ -100,8 +101,33 @@ class WindowController:
 
     # ── Обработчики ───────────────────────────────────────────────────────────
 
+    async def request_exit(self, _=None) -> None:
+        """Закрыть приложение по желанию пользователя (крестик, «Полный выход»).
+        Идут загрузки или раздачи — сначала подтверждение: закрытие убивает
+        их процессы (докачать можно из истории, но молча это делать нельзя)."""
+        if not self._svc.downloads.has_running_processes():
+            await self.force_exit(None)
+            return
+        s = Locale.load(self._svc.state.language)
+
+        async def close_anyway(_e) -> None:
+            self._page.pop_dialog()
+            await self.force_exit(None)
+
+        dlg = ft.AlertDialog(
+            modal=True,
+            title=ft.Text(s.close_confirm_title),
+            content=ft.Text(s.close_confirm_text, width=380),
+            actions=[
+                ft.TextButton(s.btn_cancel, on_click=lambda _e: self._page.pop_dialog()),
+                ft.TextButton(s.btn_exit_anyway, on_click=close_anyway),
+            ],
+        )
+        self._page.show_dialog(dlg)
+
     async def force_exit(self, _) -> None:
-        """Обработчик кнопки Exit — сохранить и уничтожить окно."""
+        """Сохранить и уничтожить окно без вопросов (после подтверждения,
+        перед установкой обновления)."""
         try:
             self.save()
         except Exception:
@@ -117,12 +143,7 @@ class WindowController:
         if visibility is not None:
             self._svc.bus.emit(WindowStateEvent(in_view=visibility))
         if "close" in ev:
-            try:
-                self.save()
-            except Exception:
-                self._log.exception("Failed to save config before window close")
-            self._close()
-            await self._page.window.destroy()
+            await self.request_exit()
 
     def _close(self) -> None:
         """Снять блокировку закрытия и уведомить подписчиков (teardown через AppClosingEvent)."""

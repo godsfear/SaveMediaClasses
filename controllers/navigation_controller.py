@@ -468,7 +468,7 @@ class NavigationController(I18nTarget):
         self.clipboard_btn.on_click = self._toggle_clipboard
         self.settings_btn.on_click = self.show_settings
         self.history_btn.on_click  = self.show_history
-        self.exit_btn.on_click     = self._window_ctrl.force_exit
+        self.exit_btn.on_click     = self._window_ctrl.request_exit
 
     async def _open_folder_picker(self, _) -> None:
         path = await self._folder_picker.get_directory_path(

@@ -243,6 +243,9 @@ class Strings:
     err_max_parallel:     str = ""  # {n}
     err_already_active:   str = ""
     err_startup:          str = ""  # {error}, {log}
+    close_confirm_title:  str = ""
+    close_confirm_text:   str = ""
+    btn_exit_anyway:      str = ""
     config_issue_title:   str = ""
     config_broken:        str = ""  # {detail}
     config_unreadable:    str = ""  # {detail}
