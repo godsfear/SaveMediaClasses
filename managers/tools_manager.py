@@ -65,7 +65,7 @@ if TYPE_CHECKING:
 # ── Типизированные алиасы коллбэков ──────────────────────────────────────────
 # check_all
 OnLocalVersion = Callable[[str, str], None]              # (binary_name, local_version)
-OnRemoteDone   = Callable[[str, str, str, str], None]    # (binary_name, local, remote, status)
+OnRemoteDone   = Callable[[str], None]                  # (binary_name) — итог в status.versions
 
 # update_all
 OnToolStatus = Callable[[str, str, str], None]           # (tool_name, code, detail)
@@ -235,7 +235,7 @@ class ToolsManager:
                         local[b.name] = loc
                         locations[b.name] = location
                         status.versions[b.name] = VersionState(loc, remote, verdict)
-                        on_remote_done(b.name, loc, remote, verdict)
+                        on_remote_done(b.name)
                         if status_needs_update(verdict, remote, loc):
                             tool_needs = True
                     status.needs_update[spec.name] = tool_needs

@@ -112,3 +112,25 @@ def test_install_status_shown_for_every_binary_of_the_tool():
     install_rows = [p for p in panels
                     if p.row("ffprobe") and p.row("ffprobe").msg.key == "tool_name_status"]
     assert install_rows and install_rows[0].row("ffmpeg").msg.key == "tool_name_status"
+
+
+def test_panel_rows_and_cache_come_from_tools_status():
+    """Строки версий и кэш — из ToolsStatus движка: колбэк лишь сообщает,
+    что бинарник готов, а бинарники, которых больше нет, уходят из кэша."""
+    class StatusTools(FakeTools):
+        async def check_all(self, specs, state, proxy, on_local_version, on_remote_done):
+            self.status = ToolsStatus(
+                versions={"ffmpeg": VersionState("7.0", "7.1", "outdated")},
+                needs_update={"ffmpeg": True}, complete=True)
+            on_remote_done("ffmpeg")
+
+    tools = StatusTools(needs_update=True)
+    ctrl, panels, svc = _controller(tools)
+    svc.cache.tool_versions = {"ffplay": VersionState("6.0", "6.0", "ok")}
+    asyncio.run(ctrl.check_tools())
+
+    row = panels[-1].row("ffmpeg")
+    assert row.msg.key == "tool_versions" and dict(row.msg.params)["loc"] == "7.0"
+    assert row.token == "status_warning_color"          # цвет — по статусу из ToolsStatus
+    assert svc.cache.tool_versions == tools.status.versions
+    assert panels[-1].mode == "update"

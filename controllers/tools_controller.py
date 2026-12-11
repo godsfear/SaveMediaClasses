@@ -11,8 +11,9 @@ controllers/tools_controller.py — оркестрация проверки и �
 
 Контроллер НЕ знает про конкретные инструменты (их список — в tool_registry)
 и про виджеты. Это адаптер между bus-агностичным движком (ToolsManager,
-колбэки-порт) и шиной приложения. Сравнение версий не дублируется: статус
-приходит готовым из движка.
+колбэки-порт) и шиной приложения. Итог проверки — ToolsStatus движка: строки
+версий строятся из него (колбэк лишь сообщает, что бинарник готов), из него же
+заполняется RuntimeCache. Сравнение версий не дублируется.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from app_logging import get_logger
-from config import SEVERITY_TOKENS, TOOL_STATUS_TOKENS, Version
+from config import SEVERITY_TOKENS, TOOL_STATUS_TOKENS, Version, VersionState
 from events import (
     Msg, ToolRow, ToolsActionRequestedEvent, ToolsCheckedEvent, ToolsPanelState,
     ToolsPanelStateEvent, ToolsRestoredEvent,
@@ -75,15 +76,16 @@ class ToolsController:
         self._panel = replace(self._panel, **changes)
         self._bus.emit(ToolsPanelStateEvent(self._panel))
 
-    def _set_row(self, binary: str, msg: Msg, token: str) -> None:
+    def _set_row(self, binary: str, row: ToolRow) -> None:
         rows = dict(self._panel.rows)
-        rows[binary] = ToolRow(msg, token)
+        rows[binary] = row
         self._publish(rows=tuple(rows.items()))
 
     @staticmethod
-    def _versions_row(binary: str, loc: Version, rem: Version, status: str) -> tuple[Msg, str]:
-        return (Msg.of("tool_versions", name=binary, loc=loc, rem=rem),
-                TOOL_STATUS_TOKENS.get(status, _MUTED))
+    def _version_row(binary: str, v: VersionState) -> ToolRow:
+        """Строка бинарника из его VersionState (итог проверки или кэш)."""
+        return ToolRow(Msg.of("tool_versions", name=binary, loc=v.current, rem=v.latest),
+                       TOOL_STATUS_TOKENS.get(v.status, _MUTED))
 
     def _binaries_of(self, tool_name: str) -> list[str]:
         spec = next((s for s in self._specs if s.name == tool_name), None)
@@ -95,8 +97,7 @@ class ToolsController:
 
     def _on_restored(self, e: ToolsRestoredEvent) -> None:
         """Версии из прошлой проверки (до следующей автопроверки)."""
-        rows = {name: ToolRow(*self._versions_row(name, v.current, v.latest, v.status))
-                for name, v in e.versions.items()}
+        rows = {name: self._version_row(name, v) for name, v in e.versions.items()}
         message = (Msg.of("status_has_updates", "warning", mins=e.mins_until_check)
                    if e.needs_update else
                    Msg.of("status_all_ok", "ok", mins=e.mins_until_check))
@@ -132,10 +133,10 @@ class ToolsController:
         self._publish(mode="checking", message=Msg.of("status_checking", "ok"))
 
         def on_local(binary: str, local: Version) -> None:
-            self._set_row(binary, Msg.of("tool_querying", name=binary, loc=local), _MUTED)
+            self._set_row(binary, ToolRow(Msg.of("tool_querying", name=binary, loc=local), _MUTED))
 
-        def on_remote(binary: str, loc: Version, rem: Version, status: str) -> None:
-            self._set_row(binary, *self._versions_row(binary, loc, rem, status))
+        def on_remote(binary: str) -> None:
+            self._set_row(binary, self._version_row(binary, self._tools.status.versions[binary]))
 
         try:
             await self._tools.check_all(
@@ -181,8 +182,8 @@ class ToolsController:
             # Статус — у каждого бинарника инструмента (ffmpeg и ffprobe ставятся
             # одним архивом), а не только у главного.
             for binary in self._binaries_of(tool_name):
-                self._set_row(binary, Msg.of("tool_name_status", name=binary, status=status),
-                              SEVERITY_TOKENS[severity])
+                self._set_row(binary, ToolRow(Msg.of("tool_name_status", name=binary,
+                                                     status=status), SEVERITY_TOKENS[severity]))
 
         # Прогресс приходит на каждый чанк (16 КБ) — без троттлинга тысячи
         # перерисовок страницы тормозили бы весь интерфейс.

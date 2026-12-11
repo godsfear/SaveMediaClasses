@@ -79,12 +79,16 @@ class StubResolver:
 
 def _check(tool: FakeTool, binary_path: str = sys.executable, tmp_path=None):
     manager = ToolsManager(AppPaths(app_dir=tmp_path), StubResolver(binary_path))
-    local, remote = {}, {}
+    local, done = {}, []
     asyncio.run(manager.check_all(
         [tool], AppState(), None,
         on_local_version=lambda b, v: local.__setitem__(b, v),
-        on_remote_done=lambda b, loc, rem, st: remote.__setitem__(b, (loc, rem, st)),
+        on_remote_done=done.append,
     ))
+    # Итог — в ToolsStatus; колбэк лишь сообщает, какой бинарник готов.
+    versions = manager.status.versions
+    assert done == list(versions)
+    remote = {b: (v.current, v.latest, v.status) for b, v in versions.items()}
     return manager, local, remote
 
 
