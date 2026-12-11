@@ -7,7 +7,7 @@ from app_logging import get_logger
 from config import (
     safe_str, hex_to_flet, ThemeConfig, parse_url_lines, COOKIE_BROWSERS,
 )
-from ui_utils import fmt_ts, open_path
+from ui_utils import bind_field, fmt_ts, open_path
 from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
 from events import (
@@ -337,6 +337,7 @@ class MainScreen(ThemeTarget, I18nTarget):
         browser = self._state.ytdlp.parameters.cookies.browser
         if not browser or browser == "none":
             self.cookies_enabled_switch.value    = False
+            self._state.ytdlp.parameters.cookies.state = False   # браузер не выбран — нечего включать
             self.cookies_enabled_switch.disabled = True
             self.cookies_enabled_switch.label    = s.cookies_switch_off
         else:
@@ -429,6 +430,9 @@ class MainScreen(ThemeTarget, I18nTarget):
         ))
         self.register_i18n(self.audio_only_switch, label="switch_audio_only")
         self.cookies_enabled_switch = self.register_switches(ft.Switch(label=s.switch_cookies,    active_color=ft.Colors.GREEN, value=False))
+        bind_field(self.cookies_enabled_switch,
+                   lambda v: setattr(self._state.ytdlp.parameters.cookies, "state", bool(v)),
+                   lambda: self._bus.emit(SettingsChangedEvent()))
 
         self._btn_icon = self.register_button_texts(ft.Icon(ft.Icons.DOWNLOAD_ROUNDED, color=ft.Colors.WHITE))
         self._btn_text = self.register_i18n(
@@ -511,18 +515,6 @@ class MainScreen(ThemeTarget, I18nTarget):
         self.subtitles_dropdown.disabled  = p.audio_only.state
         self.update_folder_ui()
 
-    def sync_to_state(self) -> None:
-        p = self._state.ytdlp.parameters
-        p.audio_only.state = bool(self.audio_only_switch.value)
-        p.cookies.state    = bool(self.cookies_enabled_switch.value)
-        quality = safe_str(self.quality_dropdown.value)
-        if quality in p.quality.presets:
-            p.quality.value = quality
-        subs = safe_str(self.subtitles_dropdown.value)
-        if subs in self._subs_option_keys():
-            p.subtitles.value = subs
-        self._state.download_tool = self._selected_tool()
-
     # ── Выбор загрузчика ──────────────────────────────────────────────────────
 
     def _selected_tool(self) -> str:
@@ -531,7 +523,7 @@ class MainScreen(ThemeTarget, I18nTarget):
         return tool if tool in _TOOL_OPTIONS else "auto"
 
     def _on_downloader_change(self, _) -> None:
-        self.sync_to_state()
+        self._state.download_tool = self._selected_tool()
         self._on_url_change(None)          # перепроверить URL под новый загрузчик
         self._bus.emit(SettingsChangedEvent())
 
@@ -545,7 +537,9 @@ class MainScreen(ThemeTarget, I18nTarget):
         ]
 
     def _on_quality_change(self, _) -> None:
-        self.sync_to_state()
+        quality = safe_str(self.quality_dropdown.value)
+        if quality in self._state.ytdlp.parameters.quality.presets:
+            self._state.ytdlp.parameters.quality.value = quality
         self._bus.emit(SettingsChangedEvent())   # выбор запоминается сразу
 
     # ── Субтитры ──────────────────────────────────────────────────────────────
@@ -564,15 +558,18 @@ class MainScreen(ThemeTarget, I18nTarget):
         ]
 
     def _on_subtitles_change(self, _) -> None:
-        self.sync_to_state()
+        subs = safe_str(self.subtitles_dropdown.value)
+        if subs in self._subs_option_keys():
+            self._state.ytdlp.parameters.subtitles.value = subs
         self._bus.emit(SettingsChangedEvent())   # выбор запоминается сразу
 
     def _on_audio_only_change(self, _) -> None:
-        # Только UI-реакция (в аудио не вшить ни качество видео, ни субтитры);
-        # state коммитится в точках сохранения, как и раньше.
         audio = bool(self.audio_only_switch.value)
+        self._state.ytdlp.parameters.audio_only.state = audio
+        # В аудио не вшить ни качество видео, ни субтитры.
         self.quality_dropdown.disabled   = audio
         self.subtitles_dropdown.disabled = audio
+        self._bus.emit(SettingsChangedEvent())
         self._safe_update()
 
     # ── Тема ─────────────────────────────────────────────────────────────────
@@ -625,7 +622,6 @@ class MainScreen(ThemeTarget, I18nTarget):
         if not urls:
             self._show_status(s.err_url_empty, "error")
             return
-        self.sync_to_state()   # один коммит переключателей на запуск
         if len(urls) == 1:
             self._handle_outcome(self._downloads.submit(urls[0], self._selected_tool()),
                                  urls[0])

@@ -1,6 +1,7 @@
 
 import flet as ft
 
+from ui_utils import bind_field
 from config import (
     THEME_FIELDS, THEME_GROUPS, SEVERITY_TOKENS, TOOL_STATUS_TOKENS,
     COOKIE_BROWSERS, ThemeConfig, NamedTheme,
@@ -70,6 +71,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self._last_restored: ToolsRestoredEvent | None = None
 
         self._build_widgets()
+        self._bind_fields()
         self._build_theme_section()
         self._build_theme_sets_section()
         self._build_layout()
@@ -115,51 +117,52 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self.aria2_download_input.value  = s.aria2c.download_url
         self.language_dropdown.value           = s.language
 
-    def _validate_proxy_field(self) -> str | None:
-        """Нормализованный адрес из поля или None — не годится (под полем —
-        текст ошибки). Пустой допустим, только пока прокси выключен: включённый
-        прокси без адреса молча пустил бы трафик мимо него."""
+    def _validate_proxy_field(self, show_error: bool = True) -> str | None:
+        """Нормализованный адрес из поля или None — не годится. Пустой допустим,
+        только пока прокси выключен: включённый прокси без адреса молча пустил
+        бы трафик мимо него. Ошибку под полем показываем при уходе из поля
+        (show_error), а не на каждую букву набора; верный ввод её снимает."""
         try:
             proxy = normalize_proxy(self.proxy_input.value)
             error = (self._s.proxy_required
                      if not proxy and self._state.proxy_enabled else None)
         except ValueError:
             proxy, error = "", self._s.proxy_invalid
-        if self.proxy_input.error != error:
+        if (show_error or error is None) and self.proxy_input.error != error:
             self.proxy_input.error = error
             self._safe_update()
         return None if error else proxy
 
-    def sync_to_state(self) -> None:
+    def _commit_proxy(self, show_error: bool) -> None:
+        proxy = self._validate_proxy_field(show_error)
+        if proxy is not None and proxy != self._state.proxy_address:   # негодный в state не идёт
+            self._state.proxy_address = proxy
+            self._bus.emit(SettingsChangedEvent())
+
+    def _bind_fields(self) -> None:
+        """Push-модель: каждое поле пишет в state сразу (см. ui_utils.bind_field)."""
         s = self._state
-        p = s.ytdlp.parameters
-        proxy = self._validate_proxy_field()
-        if proxy is not None:           # негодный адрес в state не попадает
-            s.proxy_address = proxy
-        parallel = self.max_parallel_dropdown.value
-        if parallel and str(parallel).isdigit():
-            s.max_parallel = max(1, int(parallel))
-        keep = self.history_keep_dropdown.value
-        if keep is not None and str(keep).isdigit():
-            s.history_keep_days = max(0, int(keep))
-        s.notify_on_complete = bool(self.notify_switch.value)
-        p.extra_args.value           = safe_str(self.yt_args_input.value)
-        p.clean_titles.state         = bool(self.clean_titles_switch.value)
-        p.playlist.state             = bool(self.playlist_switch.value)
-        p.embed_metadata.state       = bool(self.embed_metadata_switch.value)
-        p.save_to_source.state       = bool(self.save_to_source_switch.value)
-        p.cookies.browser            = safe_str(self.cookies_browser_dropdown.value)
-        s.ytdlp.version_url   = safe_str(self.yt_api_input.value)
-        s.ytdlp.download_url  = safe_str(self.yt_download_input.value)
-        s.deno.version_url    = safe_str(self.deno_version_input.value)
-        s.deno.download_url   = safe_str(self.deno_download_input.value)
-        s.ffmpeg.version_url  = safe_str(self.ffmpeg_version_input.value)
-        s.ffmpeg.download_url = safe_str(self.ffmpeg_download_input.value)
-        s.aria2c.version_url  = safe_str(self.aria2_version_input.value)
-        s.aria2c.download_url = safe_str(self.aria2_download_input.value)
-        s.language              = Locale.resolve_language(
-            safe_str(self.language_dropdown.value) or Locale.default_language()
-        )
+        p = lambda: s.ytdlp.parameters      # noqa: E731 — свежая ссылка на каждый ввод
+        emit = lambda: self._bus.emit(SettingsChangedEvent())   # noqa: E731
+        self.proxy_input.on_change = lambda _e: self._commit_proxy(show_error=False)
+        self.proxy_input.on_blur   = lambda _e: self._commit_proxy(show_error=True)
+        for control, commit in (
+            (self.yt_args_input,         lambda v: setattr(p().extra_args, "value", safe_str(v))),
+            (self.clean_titles_switch,   lambda v: setattr(p().clean_titles, "state", bool(v))),
+            (self.playlist_switch,       lambda v: setattr(p().playlist, "state", bool(v))),
+            (self.embed_metadata_switch, lambda v: setattr(p().embed_metadata, "state", bool(v))),
+            (self.save_to_source_switch, lambda v: setattr(p().save_to_source, "state", bool(v))),
+            (self.notify_switch,         lambda v: setattr(s, "notify_on_complete", bool(v))),
+            (self.yt_api_input,          lambda v: setattr(s.ytdlp, "version_url", safe_str(v))),
+            (self.yt_download_input,     lambda v: setattr(s.ytdlp, "download_url", safe_str(v))),
+            (self.deno_version_input,    lambda v: setattr(s.deno, "version_url", safe_str(v))),
+            (self.deno_download_input,   lambda v: setattr(s.deno, "download_url", safe_str(v))),
+            (self.ffmpeg_version_input,  lambda v: setattr(s.ffmpeg, "version_url", safe_str(v))),
+            (self.ffmpeg_download_input, lambda v: setattr(s.ffmpeg, "download_url", safe_str(v))),
+            (self.aria2_version_input,   lambda v: setattr(s.aria2c, "version_url", safe_str(v))),
+            (self.aria2_download_input,  lambda v: setattr(s.aria2c, "download_url", safe_str(v))),
+        ):
+            bind_field(control, commit, emit)
 
     # ── Тема ─────────────────────────────────────────────────────────────────
 
@@ -184,7 +187,6 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self.proxy_input = self.register_accents(ft.TextField(
             label=s.proxy_label, border_radius=8,
             focused_border_color=ft.Colors.BLUE,
-            on_blur=lambda _: self._validate_proxy_field(),
         ))
         self.register_i18n(self.proxy_input, label="proxy_label")
         self.yt_args_input = self.register_accents(ft.TextField(
@@ -363,7 +365,9 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         ]
 
     def _on_history_keep_change(self, _) -> None:
-        self.sync_to_state()
+        keep = self.history_keep_dropdown.value
+        if keep is not None and str(keep).isdigit():
+            self._state.history_keep_days = max(0, int(keep))
         # Применяем сразу: старые финальные записи удаляются, не дожидаясь рестарта.
         self._db.purge_older_than(self._state.history_keep_days)
         self._bus.emit(SettingsChangedEvent())
@@ -375,18 +379,21 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         return [ft.dropdown.Option(str(v)) for v in values]
 
     def _on_max_parallel_change(self, _) -> None:
-        self.sync_to_state()
+        parallel = self.max_parallel_dropdown.value
+        if parallel and str(parallel).isdigit():
+            self._state.max_parallel = max(1, int(parallel))
         self._bus.emit(SettingsChangedEvent())
         self._safe_update()
 
     def _on_browser_dropdown_change(self, _):
-        self.sync_to_state()
+        self._state.ytdlp.parameters.cookies.browser = safe_str(self.cookies_browser_dropdown.value)
         self._bus.emit(SettingsChangedEvent())
         self._bus.emit(CookiesChangedEvent())
         self._safe_update()
 
     def _on_language_change(self, _) -> None:
-        self.sync_to_state()
+        self._state.language = Locale.resolve_language(
+            safe_str(self.language_dropdown.value) or Locale.default_language())
         self._bus.emit(SettingsChangedEvent())
         self._bus.emit(LanguageChangedEvent())
 

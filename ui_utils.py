@@ -12,7 +12,7 @@ import datetime
 import os
 import subprocess
 import sys
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from app_logging import get_logger
 
@@ -72,3 +72,16 @@ class ProgressThrottle:
             self._last = pct
             return True
         return False
+
+
+def bind_field(control: Any, commit: Callable[[Any], None],
+               on_commit: Callable[[], None], event: str = "on_change") -> None:
+    """Правка поля сразу пишется в состояние: commit(значение), затем on_commit()
+    (обычно SettingsChangedEvent — запись файла отложена ConfigPersister'ом).
+
+    Виджет — не буфер правки: действие, прочитавшее state сразу после ввода
+    (проверка инструментов, загрузка), видит уже введённое значение."""
+    def handler(_e: Any) -> None:
+        commit(control.value)
+        on_commit()
+    setattr(control, event, handler)

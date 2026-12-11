@@ -107,24 +107,12 @@ class SaveMediaApp:
         settings_screen.refresh_theme_fields()
 
         # ── Сохранение: единый обработчик SettingsChangedEvent ───────────────
-        # Источники (settings/nav/window) лишь публикуют событие — оркестрация здесь.
-        #
-        # Модель ОСОЗНАННО pull: свободно-редактируемые поля (текстовые инпуты,
-        # переключатели) живут в виджетах как буфер правки и фиксируются в state
-        # только в точках коммита (любой SettingsChangedEvent: навигация, выбор
-        # в дропдауне, закрытие окна). Push (запись в state на каждый ввод)
-        # означал бы сохранение на каждое нажатие клавиши без выгоды для
-        # консистентности: между коммитами state читают только сами экраны.
-        #
-        # Запись на диск ДЕБАУНСИТСЯ (ConfigPersister): правка hex-цвета шлёт
-        # SettingsChangedEvent на каждый символ — пишем после паузы тишины. Это
-        # безопасно: источники события сами коммитят своё состояние в state ДО
-        # эмита, откладывается только страховочный sync_to_state + сама запись
-        # файла. На закрытии приложения — немедленный flush (AppClosingEvent
-        # приходит до destroy).
+        # Push-модель: поля экранов пишут в state сразу при правке (bind_field),
+        # источники лишь публикуют событие. Запись НА ДИСК дебаунсится
+        # (ConfigPersister): правка hex-цвета шлёт событие на каждый символ —
+        # пишем после паузы тишины. На закрытии — немедленный flush
+        # (AppClosingEvent приходит до destroy).
         def write_config() -> None:
-            main_screen.sync_to_state()
-            settings_screen.sync_to_state()
             svc.config_mgr.save(svc.state)
 
         persister = ConfigPersister(write_config, page.run_task, PERSIST_DEBOUNCE_SECONDS)

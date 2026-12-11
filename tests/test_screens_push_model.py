@@ -1,0 +1,66 @@
+"""Push-модель настроек: правка поля видна в state сразу, без «точек коммита».
+
+Экраны строятся по-настоящему (Services на пустой папке), страница — заглушка:
+так проверяется проводка обработчиков, а не только помощник bind_field."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from events import SettingsChangedEvent
+from paths import AppPaths
+from screens.main_screen import MainScreen
+from screens.settings_screen import SettingsScreen
+from services import Services
+
+
+@pytest.fixture
+def svc(tmp_path):
+    return Services.create(AppPaths(app_dir=tmp_path), safe_update=lambda: None,
+                           task_runner=lambda *a, **k: None)
+
+
+def _page():
+    return SimpleNamespace(update=lambda: None, run_task=lambda *a, **k: None,
+                           show_dialog=lambda d: None, pop_dialog=lambda: None)
+
+
+def _type(control, value, event="on_change"):
+    control.value = value
+    getattr(control, event)(None)
+
+
+def test_settings_fields_write_state_immediately(svc):
+    events = []
+    svc.bus.on(SettingsChangedEvent, events.append)
+    screen = SettingsScreen(_page(), svc)
+    p = svc.state.ytdlp.parameters
+
+    _type(screen.yt_args_input, "--merge-output-format mkv")
+    _type(screen.playlist_switch, True)
+    _type(screen.deno_download_input, "https://mirror/deno")
+    _type(screen.proxy_input, "10.0.0.1:3128")
+
+    assert p.extra_args.value == "--merge-output-format mkv"
+    assert p.playlist.state is True
+    assert svc.state.deno.download_url == "https://mirror/deno"
+    assert svc.state.proxy_address == "http://10.0.0.1:3128"   # нормализован при вводе
+    assert len(events) == 4                                      # запись файла — отложенная
+
+
+def test_invalid_proxy_while_typing_keeps_last_good_value(svc):
+    screen = SettingsScreen(_page(), svc)
+    _type(screen.proxy_input, "socks5://h:1080")
+    _type(screen.proxy_input, "ftp://nope")                     # недопустимая схема
+    assert svc.state.proxy_address == "socks5://h:1080"
+    assert screen.proxy_input.error is None                     # ошибка — при уходе из поля
+    screen.proxy_input.on_blur(None)
+    assert screen.proxy_input.error
+
+
+def test_main_screen_switches_write_state_immediately(svc):
+    screen = MainScreen(_page(), svc)
+    p = svc.state.ytdlp.parameters
+    _type(screen.audio_only_switch, True)
+    assert p.audio_only.state is True
+    assert screen.quality_dropdown.disabled is True
