@@ -119,6 +119,11 @@ class AppPaths:
         return self._writable_base / "savemedia.log"
 
     @property
+    def update_marker(self) -> Path:
+        """Метка неудачной установки обновления (пишет установщик, читает старт)."""
+        return self._writable_base / "update_failed.json"
+
+    @property
     def tools_dir(self) -> Path:
         """Записываемая папка для скачиваемых инструментов (data_dir, фолбэк — app_dir)."""
         return self._writable_base / "tools"

@@ -245,6 +245,8 @@ class Strings:
     err_already_active:   str = ""
     err_startup:          str = ""  # {error}, {log}
     close_confirm_title:  str = ""
+    update_failed_title:  str = ""
+    update_install_failed: str = ""  # {code}, {log}
     close_confirm_text:   str = ""
     btn_exit_anyway:      str = ""
     config_issue_title:   str = ""

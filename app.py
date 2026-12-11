@@ -14,6 +14,7 @@ from events import (
     ResumeDownloadEvent, AppClosingEvent,
 )
 from i18n import Locale
+from managers.app_updater import take_update_failure
 from managers.config_persister import ConfigPersister
 from paths import AppPaths
 from screens.history_screen import HistoryScreen
@@ -236,3 +237,10 @@ class SaveMediaApp:
             s = Locale.load(svc.state.language)
             nav_ctrl.show_notice(s.config_issue_title,
                                  s.fmt(f"config_{issue.kind}", detail=issue.detail))
+        # Прошлое самообновление не встало (установщик оставил метку) — сказать.
+        failure = take_update_failure(svc.paths)
+        if failure is not None:
+            s = Locale.load(svc.state.language)
+            nav_ctrl.show_notice(s.update_failed_title, s.fmt(
+                "update_install_failed", code=failure.get("code", "?"),
+                log=failure.get("log", "")))

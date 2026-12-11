@@ -429,7 +429,7 @@ class NavigationController(I18nTarget):
             new_dir = await download_release(rel, self._svc.state.effective_proxy(),
                                              self._svc.state.timeouts.tool_download,
                                              self._on_update_progress)
-            start_install(new_dir, self._svc.paths.app_dir)
+            start_install(new_dir, self._svc.paths.app_dir, self._svc.paths.update_marker)
         except Exception as err:
             self._log.exception("App update failed")
             self._update_bar.visible = False

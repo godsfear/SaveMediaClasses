@@ -37,7 +37,7 @@ ASSET_NAME   = "SaveMedia_win64.zip"   # имя архива в .github/workflow
 EXE_NAME     = "SaveMedia.exe"
 # Данные портативной папки (paths.py): не перезаписываются, даже окажись они в архиве.
 _KEEP_FILES = ("config.json", "savemedia.db", "savemedia.db-wal", "savemedia.db-shm",
-               "savemedia.log*")
+               "savemedia.log*", "update_failed.json")
 _KEEP_DIRS  = ("tools",)
 
 
@@ -122,9 +122,11 @@ def extract_app(zip_path: Path, dest: Path) -> Path:
 
 
 def build_install_script(new_dir: Path, install_dir: Path, pid: int,
-                         work_dir: Path, log_path: Path) -> str:
+                         work_dir: Path, log_path: Path, marker_path: Path) -> str:
     """PowerShell-скрипт установки: дождаться выхода приложения, скопировать новые
-    файлы поверх и запустить exe. Пути — в одинарных кавычках (кавычки удваиваются)."""
+    файлы поверх и запустить exe. Пути — в одинарных кавычках (кавычки удваиваются).
+    Сбой копирования (код robocopy ≥ 8) — метка marker_path: приложение при
+    следующем старте скажет, что обновление не встало, и где лог."""
     def q(path) -> str:
         return "'" + str(path).replace("'", "''") + "'"
     return (
@@ -142,10 +144,20 @@ def build_install_script(new_dir: Path, install_dir: Path, pid: int,
         f"robocopy {q(new_dir)} {q(install_dir)} /E /IS /IT /R:10 /W:1 /NP /NFL /NDL"
         f" /XD {' '.join(_KEEP_DIRS)} /XF {' '.join(_KEEP_FILES)}"
         f" | Out-File -LiteralPath {q(log_path)}\n"
-        "if ($LASTEXITCODE -lt 8) {\n"
+        "$rc = $LASTEXITCODE\n"
+        "if ($rc -lt 8) {\n"
         f"    Remove-Item -LiteralPath {q(work_dir)} -Recurse -Force -ErrorAction SilentlyContinue\n"
+        "} else {\n"
+        f"    @{{ code = $rc; log = {q(log_path)} }} | ConvertTo-Json |"
+        f" Set-Content -LiteralPath {q(marker_path)} -Encoding UTF8\n"
         "}\n"
-        f"Start-Process -FilePath {q(install_dir / EXE_NAME)} -WorkingDirectory {q(install_dir)}\n"
+        "# Не Start-Process: он разбирает [ ] в пути как шаблон — exe в папке\n"
+        "# с квадратными скобками не запускался после обновления.\n"
+        "$psi = New-Object System.Diagnostics.ProcessStartInfo\n"
+        f"$psi.FileName = {q(install_dir / EXE_NAME)}\n"
+        f"$psi.WorkingDirectory = {q(install_dir)}\n"
+        "$psi.UseShellExecute = $false\n"
+        "[System.Diagnostics.Process]::Start($psi) | Out-Null\n"
         "exit 0\n"
     )
 
@@ -160,12 +172,12 @@ def _launch_env() -> dict[str, str]:
             if not name.upper().startswith("FLET_") and name.casefold() not in embedded}
 
 
-def start_install(new_dir: Path, install_dir: Path) -> None:
+def start_install(new_dir: Path, install_dir: Path, marker_path: Path) -> None:
     """Запустить установщик отдельным скрытым процессом: он переживёт выход
     приложения и дождётся его. Лог robocopy — %TEMP%\\SaveMedia-update.log."""
     temp = Path(tempfile.gettempdir())
     script = build_install_script(new_dir, Path(install_dir), os.getpid(),
-                                  _work_dir(), temp / "SaveMedia-update.log")
+                                  _work_dir(), temp / "SaveMedia-update.log", Path(marker_path))
     path = temp / "SaveMedia-update.ps1"
     path.write_text(script, encoding="utf-8-sig")   # BOM: PowerShell 5.1 иначе читает как ANSI
     subprocess.Popen(
@@ -176,3 +188,21 @@ def start_install(new_dir: Path, install_dir: Path) -> None:
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         close_fds=True, env=_launch_env(),
     )
+
+
+def take_update_failure(paths) -> dict | None:
+    """Метка неудачной установки (код robocopy и путь к логу) — один раз:
+    прочитанная метка удаляется. None — прошлая установка прошла (или её не было)."""
+    marker = Path(paths.update_marker)
+    if not marker.is_file():
+        return None
+    try:
+        import json
+        data = json.loads(marker.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        data = {}
+    try:
+        marker.unlink()
+    except OSError:
+        pass
+    return data if isinstance(data, dict) else {}

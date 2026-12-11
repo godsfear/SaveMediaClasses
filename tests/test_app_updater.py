@@ -62,7 +62,8 @@ def test_self_update_needs_windows_build_folder(tmp_path):
 def test_install_script_updates_program_and_keeps_user_data(tmp_path):
     """Настоящий прогон скрипта: ждёт выхода процесса, копирует поверх, не трогает
     данные пользователя и лишние файлы, убирает временную папку, запускает exe."""
-    install = tmp_path / "Мои программы" / "SaveMedia"   # кириллица и пробел в пути
+    # Кириллица, пробел и [ ] в пути: Start-Process разбирал скобки как шаблон.
+    install = tmp_path / "Мои программы [x]" / "SaveMedia"
     work = tmp_path / "update"
     new = work / "new" / "SaveMedia"
     harmless_exe = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"
@@ -84,7 +85,9 @@ def test_install_script_updates_program_and_keeps_user_data(tmp_path):
 
     app = subprocess.Popen(["powershell", "-NoProfile", "-Command", "Start-Sleep -Milliseconds 800"])
     script = tmp_path / "install.ps1"
-    script.write_text(build_install_script(new, install, app.pid, work, tmp_path / "update.log"),
+    marker = tmp_path / "update_failed.json"
+    script.write_text(build_install_script(new, install, app.pid, work, tmp_path / "update.log",
+                                           marker),
                       encoding="utf-8-sig")
     done = subprocess.run(
         ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
@@ -102,6 +105,30 @@ def test_install_script_updates_program_and_keeps_user_data(tmp_path):
     assert (install / "tools" / "yt-dlp.exe").read_bytes() == b"user tool"
     assert (install / "old-only.dll").exists()
     assert not work.exists()
+    assert not marker.exists()                                 # успех — без метки
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_failed_copy_leaves_marker_for_next_start(tmp_path):
+    """Код robocopy ≥ 8 — метка с кодом и путём к логу; приложение покажет её
+    при следующем старте (раньше старая версия молча запускалась дальше)."""
+    import managers.app_updater as app_updater
+    install = tmp_path / "SaveMedia"
+    install.mkdir()
+    marker = tmp_path / "update_failed.json"
+    log = tmp_path / "update.log"
+    script = tmp_path / "install.ps1"
+    missing_source = tmp_path / "no-such-folder"               # robocopy: код 16
+    script.write_text(build_install_script(missing_source, install, 999999, tmp_path / "w",
+                                           log, marker), encoding="utf-8-sig")
+    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                    "Bypass", "-File", str(script)], capture_output=True, timeout=120)
+
+    paths = SimpleNamespace(update_marker=marker)
+    failure = app_updater.take_update_failure(paths)
+    assert failure["code"] >= 8 and failure["log"] == str(log)
+    assert not marker.exists()                                 # показывается один раз
+    assert app_updater.take_update_failure(paths) is None
 
 
 def test_installer_and_relaunched_app_get_clean_environment(tmp_path, monkeypatch):
@@ -118,7 +145,7 @@ def test_installer_and_relaunched_app_get_clean_environment(tmp_path, monkeypatc
     monkeypatch.setattr(app_updater.subprocess, "Popen",
                         lambda args, **kwargs: launched.update(kwargs))
 
-    app_updater.start_install(tmp_path / "new", tmp_path / "install")
+    app_updater.start_install(tmp_path / "new", tmp_path / "install", tmp_path / "marker.json")
 
     names = {name.upper() for name in launched["env"]}
     assert "SAVEMEDIA_TEST_KEEP" in names and "PATH" in names
