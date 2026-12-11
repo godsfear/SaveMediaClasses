@@ -199,6 +199,7 @@
 - Удалить: `ConfigManager.load_window_geometry`, `DownloadManager.cancel_all`/`can_pause`, `DownloadRepository.get_by_url`, недостижимый `TypeError`-fallback в `_on_started`, обёртки `_provider_source`/`_write_log`, ветки PyInstaller в `paths.py` и dev-зависимости `pyinstaller`/`pillow`, `dispose`/`_unsubs` экранов (если после 3.5 нет вызывающих).
 - Поле `source` удалить **только** из событий Progress, Postprocessing, Completed, Cancelled, Paused, Resumed, Seeding. В `DownloadStartedEvent` (пишется в `downloads.source`, `download_repository.py:247`) и `ResumeDownloadEvent` (`download_orchestrator.py:185`) оно используется.
 - Перед удалением — `grep` по проекту и тестам.
+- *Выполнение:* `load_window_geometry` уже отсутствовал. `dispose`/`_unsubs` экранов оставлены: их вызывает подписка на `AppClosingEvent` — экраны перестают обновлять закрывающееся окно (условие «если нет вызывающих» не выполнено).
 
 **3.7. Защита архитектуры тестами**
 - Тест на `ast`:

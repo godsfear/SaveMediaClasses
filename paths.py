@@ -38,16 +38,13 @@ class AppPaths:
 
     @classmethod
     def detect(cls) -> "AppPaths":
-        """Определить корневую папку: рядом с .exe (frozen) или рядом с исходниками.
+        """Определить корневую папку: рядом с .exe (flet build) или рядом с исходниками.
 
         data_dir выбирается так: если app_dir доступен для записи — используем его
         (портативный режим). Иначе уходим в пользовательский data-dir, чтобы
         установка инструментов работала там, где папка программы только на чтение.
         """
-        if getattr(sys, "frozen", False):
-            base = Path(sys.executable).resolve().parent
-        else:
-            base = cls._flet_build_dir() or Path(__file__).resolve().parent
+        base = cls._flet_build_dir() or Path(__file__).resolve().parent
         return cls(app_dir=base, data_dir=cls._choose_data_dir(base))
 
     @classmethod
@@ -158,16 +155,10 @@ class AppPaths:
         """Единый источник правды: папка ассетов приложения.
 
         - flet build: FLET_ASSETS_DIR (бандл-ассеты рантайма).
-        - pack (PyInstaller onefile): <_MEIPASS>/assets.
-        - dev / pack-onedir: <app_dir>/assets.
+        - запуск из исходников: <app_dir>/assets.
         """
         env = os.environ.get("FLET_ASSETS_DIR")
-        if env:
-            return Path(env)
-        meipass = getattr(sys, "_MEIPASS", None)
-        if meipass and (Path(meipass) / "assets").exists():
-            return Path(meipass) / "assets"
-        return self.app_dir / "assets"
+        return Path(env) if env else self.app_dir / "assets"
 
     @property
     def icon(self) -> Path:

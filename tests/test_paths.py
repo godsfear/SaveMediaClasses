@@ -48,14 +48,6 @@ def test_detect_flet_build_uses_exe_dir(tmp_path, monkeypatch):
     assert detected.data_dir == tmp_path
 
 
-def test_detect_frozen_uses_executable_dir(tmp_path, monkeypatch):
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", str(tmp_path / "SaveMedia.exe"))
-    monkeypatch.setattr(AppPaths, "_dir_writable", staticmethod(lambda _p: True))
-
-    assert AppPaths.detect().app_dir == tmp_path
-
-
 def test_detect_read_only_app_dir_falls_back_to_user_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(AppPaths, "_flet_build_dir", staticmethod(lambda: None))
     monkeypatch.setattr(AppPaths, "_dir_writable", staticmethod(lambda _p: False))

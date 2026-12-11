@@ -326,13 +326,6 @@ class DownloadRepository:
         rows = self._fetch("SELECT * FROM downloads WHERE task_id = ?", [task_id])
         return rows[0] if rows else None
 
-    def get_by_url(self, url: str) -> Optional[DownloadRecord]:
-        rows = self._fetch(
-            "SELECT * FROM downloads WHERE url = ? ORDER BY started_at DESC LIMIT 1",
-            [url]
-        )
-        return rows[0] if rows else None
-
     def find_completed(self, url: str) -> Optional[DownloadRecord]:
         """Самая свежая УСПЕШНО завершённая загрузка того же контента (для
         предупреждения о повторе). Незавершённые/ошибочные не считаются.

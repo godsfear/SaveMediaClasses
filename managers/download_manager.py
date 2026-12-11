@@ -177,13 +177,13 @@ class DownloadManager:
         task_id  = task_id or str(uuid.uuid4())
         task     = DownloadTask(task_id=task_id, snapshot=snapshot, provider=provider,
                                 seed=snapshot.seed)
-        source   = self._provider_source(provider)
         self._active[task_id] = task
         # Запись истории — при принятии, а не при старте процесса: meta и превью
         # приходят раньше свободного слота и иначе ушли бы в UPDATE без строки.
-        self._bus.emit(DownloadStartedEvent(task_id=task_id, snapshot=snapshot, source=source))
+        self._bus.emit(DownloadStartedEvent(task_id=task_id, snapshot=snapshot,
+                                            source=provider.SOURCE_NAME))
         if snapshot.seed:   # запись истории сразу помечается раздающейся
-            self._bus.emit(DownloadSeedingEvent(task_id=task_id, source=source))
+            self._bus.emit(DownloadSeedingEvent(task_id=task_id))
         task._handle = self._task_runner(self._run, task, task.attempt)
         return task_id
 
@@ -197,13 +197,9 @@ class DownloadManager:
             task.paused = False
             self._finish(task)
             self._bus.emit(DownloadCancelledEvent(
-                task_id=task_id, source=self._provider_source(task.provider)))
+                task_id=task_id))
         else:
             task.provider.cancel()
-
-    def cancel_all(self) -> None:
-        for task_id in list(self._active):
-            self.cancel(task_id)
 
     def shutdown(self) -> None:
         """Закрытие приложения: убить процессы всех задач — на Windows дочерние
@@ -222,7 +218,7 @@ class DownloadManager:
             task.paused = True
             task.provider.cancel()
             self._bus.emit(DownloadPausedEvent(
-                task_id=task_id, source=self._provider_source(task.provider)))
+                task_id=task_id))
 
     def resume(self, task_id: str) -> None:
         """Снять с паузы: перезапустить загрузку (та же .part/<id> + --continue).
@@ -232,12 +228,8 @@ class DownloadManager:
             task.paused = False
             task.attempt += 1   # прежняя попытка могла ещё не выйти — она уступит новой
             self._bus.emit(DownloadResumedEvent(
-                task_id=task_id, source=self._provider_source(task.provider)))
+                task_id=task_id))
             task._handle = self._task_runner(self._run, task, task.attempt)
-
-    def can_pause(self, task_id: str) -> bool:
-        task = self._active.get(task_id)
-        return bool(task and task.provider.SUPPORTS_PAUSE)
 
     def is_paused(self, task_id: str) -> bool:
         """Задача жива в этой сессии и стоит на паузе (ждёт resume).
@@ -273,7 +265,7 @@ class DownloadManager:
 
             provider = task.provider
             snap     = task.snapshot
-            source   = self._provider_source(provider)
+            tool_log = get_logger(provider.SOURCE_NAME)   # вывод инструмента — в его лог
 
             if snap.download_path:
                 try:
@@ -297,21 +289,16 @@ class DownloadManager:
                             return
                         task._last_seed_log = now
                     task._tail.append(line)   # хвост для диагностики при сбое
-                    self._write_log(line, source)
+                    tool_log.info(line)
                 # abs(): прогресс может и убывать (новый файл/поток у yt-dlp,
                 # смена фазы у торрента) — иначе бар застревает на прежнем максимуме.
                 if pct is not None and abs(pct - task._last_pct) >= 0.01:
                     task._last_pct = pct
                     status = provider.format_status(line)
                     self._bus.emit(DownloadProgressEvent(
-                        task_id=task.task_id, pct=pct, status=status[:80],
-                        source=source,
-                    ))
+                        task_id=task.task_id, pct=pct, status=status[:80]))
                 elif any(tag in line for tag in provider.post_processing_tags()):
-                    self._bus.emit(DownloadPostprocessingEvent(
-                        task_id=task.task_id,
-                        source=source,
-                    ))
+                    self._bus.emit(DownloadPostprocessingEvent(task_id=task.task_id))
 
             def on_finish(rc: int) -> None:
                 nonlocal returncode
@@ -335,7 +322,7 @@ class DownloadManager:
                 self._bus.emit(DownloadCompletedEvent(
                     task_id=task.task_id, success=False,
                     message=f"OS error: {err}", error_detail=str(err),
-                    output_tail="\n".join(task._tail), source=source,
+                    output_tail="\n".join(task._tail),
                 ))
                 return
 
@@ -351,7 +338,7 @@ class DownloadManager:
                 error = ""
                 if not task.cancelled and returncode != 0:
                     error = f"Exit code {returncode}"
-                    get_logger(source).error("Seeding stopped with return code %s", returncode)
+                    tool_log.error("Seeding stopped with return code %s", returncode)
                 self._bus.emit(SeedStoppedEvent(task_id=task.task_id, error=error))
                 return
 
@@ -362,10 +349,7 @@ class DownloadManager:
 
             if task.cancelled:
                 self._finish(task)
-                self._bus.emit(DownloadCancelledEvent(
-                    task_id=task.task_id,
-                    source=source,
-                ))
+                self._bus.emit(DownloadCancelledEvent(task_id=task.task_id))
                 return
 
             success = returncode == 0
@@ -376,7 +360,7 @@ class DownloadManager:
             message = "" if success else (
                 f"Exit code {returncode}" + (f" ({error_kind})" if error_kind else ""))
             if not success:
-                get_logger(source).error("Process finished with return code %s", returncode)
+                tool_log.error("Process finished with return code %s", returncode)
             self._finish(task)
             self._bus.emit(DownloadCompletedEvent(
                 task_id=task.task_id, success=success, message=message,
@@ -384,7 +368,6 @@ class DownloadManager:
                 error_kind=error_kind,
                 output_tail=output_tail,
                 file_path=provider.final_path() if success else "",
-                source=source,
             ))
 
 
@@ -392,10 +375,3 @@ class DownloadManager:
     def _finish(self, task: DownloadTask) -> None:
         self._active.pop(task.task_id, None)
 
-    @staticmethod
-    def _provider_source(provider: "DownloadProvider") -> str:
-        return provider.SOURCE_NAME
-
-    @staticmethod
-    def _write_log(line: str, source: str) -> None:
-        get_logger(source).info(line)

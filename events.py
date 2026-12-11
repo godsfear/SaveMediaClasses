@@ -31,19 +31,16 @@ class DownloadProgressEvent:
     task_id: str
     pct:     float
     status:  str
-    source:  str = "yt-dlp"   # будущий aria2c просто ставит source="aria2c"
 
 @dataclass(frozen=True)
 class DownloadPostprocessingEvent:
     task_id: str
-    source:  str = "yt-dlp"
 
 @dataclass(frozen=True)
 class DownloadCompletedEvent:
     task_id:      str
     success:      bool
     message:      str        # технический текст для БД (на английском)
-    source:       str = "yt-dlp"
     error_code:   int | None = None  # код возврата процесса (только при success=False)
     error_detail: str = ""           # текст ошибки ОС (только при сбое запуска)
     error_kind:   str = ""           # стабильный семантический код для локализации UI
@@ -72,13 +69,11 @@ class DownloadStartedEvent:
 @dataclass(frozen=True)
 class DownloadCancelledEvent:
     task_id: str
-    source:  str = "yt-dlp"
 
 @dataclass(frozen=True)
 class DownloadPausedEvent:
     """Загрузка поставлена на паузу — БД переводит запись в статус 'incomplete'."""
     task_id: str
-    source:  str = "aria2c"
 
 @dataclass(frozen=True)
 class DownloadParkedEvent:
@@ -90,7 +85,6 @@ class DownloadParkedEvent:
 class DownloadResumedEvent:
     """Загрузка снята с паузы и снова идёт — БД возвращает статус 'running'."""
     task_id: str
-    source:  str = "aria2c"
 
 @dataclass(frozen=True)
 class ResumeDownloadEvent:
@@ -108,7 +102,6 @@ class ResumeDownloadEvent:
 class DownloadSeedingEvent:
     """Началась раздача торрента — БД переводит запись в статус 'seeding'."""
     task_id: str
-    source:  str = "aria2c"
 
 @dataclass(frozen=True)
 class SeedStoppedEvent:
