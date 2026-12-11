@@ -12,10 +12,11 @@ managers/thumbnails.py — фоновое получение превью и м�
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from app_logging import get_logger
-from events import EventBus, ThumbnailReadyEvent
+from events import AppClosingEvent, EventBus, ThumbnailReadyEvent
 from managers.providers import YtDlpProvider
 
 if TYPE_CHECKING:
@@ -39,6 +40,14 @@ class ThumbnailService:
         self._state    = state
         self._resolver = resolver
         self._log      = get_logger("app")
+        # Идущие запросы превью: при закрытии отменяем — run_process убьёт
+        # дерево yt-dlp/deno, иначе они переживали бы приложение.
+        self._tasks: set[asyncio.Task] = set()
+        bus.on(AppClosingEvent, self._cancel_all)
+
+    def _cancel_all(self, _e: object = None) -> None:
+        for task in list(self._tasks):
+            task.cancel()
 
     @staticmethod
     def supports(provider_key: str) -> bool:
@@ -50,6 +59,9 @@ class ThumbnailService:
         Сеть и авторизация — из снимка загрузки. Ошибки не фатальны: загрузка
         идёт независимо от превью."""
         url = snapshot.url
+        task = asyncio.current_task()
+        if task is not None:
+            self._tasks.add(task)
         try:
             provider = YtDlpProvider(self._paths, self._resolver)
             exe = provider.resolve_exe()
@@ -69,3 +81,5 @@ class ThumbnailService:
                 self._bus.emit(ThumbnailReadyEvent(task_id=task_id, data=thumb_data))
         except Exception:
             self._log.warning("Failed to fetch thumbnail for %s", url, exc_info=True)
+        finally:
+            self._tasks.discard(task)
