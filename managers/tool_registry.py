@@ -91,6 +91,7 @@ class YtDlpTool(BaseTool):
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
         res = await client.get(url, headers=_UA)
+        res.raise_for_status()
         tag = res.json().get("tag_name")
         if not tag:
             return TOOL_VERSION_UNKNOWN
@@ -201,6 +202,7 @@ class FfmpegTool(BaseTool):
     name = "ffmpeg"
     _VERSION_RE = re.compile(r"version\s+([0-9.]+)", re.IGNORECASE)
     _FALLBACK_RE = re.compile(r"([0-9.]+)")
+    _REMOTE_RE = re.compile(r"\d[\w.\-]{0,63}")
 
     def default_config(self) -> ToolConfig:
         return ToolConfig(
@@ -231,7 +233,12 @@ class FfmpegTool(BaseTool):
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
         res = await client.get(url, headers=_UA)
-        return res.text.strip()
+        res.raise_for_status()
+        text = res.text.strip()
+        # 200 с HTML-заглушкой (капча, провайдер) — тоже не версия.
+        if not self._REMOTE_RE.fullmatch(text):
+            raise ValueError(f"Unexpected ffmpeg version response: {text[:200]!r}")
+        return text
 
     async def install(self, ctx: InstallContext) -> None:
         if os.name != "nt":
@@ -306,6 +313,7 @@ class Aria2cTool(BaseTool):
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
         res = await client.get(url, headers=_UA)
+        res.raise_for_status()
         tag = safe_str(res.json().get("tag_name"))  # "release-1.37.0"
         if not tag:
             return TOOL_VERSION_UNKNOWN

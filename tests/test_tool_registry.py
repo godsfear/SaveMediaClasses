@@ -1,9 +1,13 @@
 """Реестр внешних инструментов и спецификация Deno."""
 
+import asyncio
 import os
 
+import httpx
+import pytest
+
 from config import DEFAULT_FFMPEG_DOWNLOAD_URL
-from managers.tool_registry import DEFAULT_TOOLS, DenoTool
+from managers.tool_registry import DEFAULT_TOOLS, DenoTool, FfmpegTool
 from managers.package_managers import UvToolAdapter, WingetAdapter
 
 
@@ -82,3 +86,19 @@ FFmpeg GPL nightly          BtbN.FFmpeg.GPL.8.1  8.1.1   8.1.2     winget
     assert WingetAdapter().parse_available_version(
         "Не найдены установленные пакеты", "BtbN.FFmpeg.GPL.8.1",
     ) == ""
+
+
+def _ffmpeg_remote(status: int, body: str) -> str:
+    async def run():
+        transport = httpx.MockTransport(lambda _req: httpx.Response(status, text=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await FfmpegTool().fetch_remote_version(client, "https://x/ver")
+    return asyncio.run(run())
+
+
+def test_ffmpeg_remote_version_rejects_error_pages():
+    assert _ffmpeg_remote(200, "8.0.1\n") == "8.0.1"
+    with pytest.raises(httpx.HTTPStatusError):
+        _ffmpeg_remote(503, "<html>503 Service Unavailable</html>")
+    with pytest.raises(ValueError):
+        _ffmpeg_remote(200, "<html>captive portal</html>")
