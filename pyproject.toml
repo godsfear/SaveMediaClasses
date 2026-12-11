@@ -53,3 +53,11 @@ exclude = [
     "**/__pycache__",
 	"Releases"
 ]
+
+# Шаблон flet 0.86.5 прибивает jni 1.0.0, а новые jni_flutter (>=1.0.4+1) и
+# shared_preferences_android (>=2.5.0) требуют jni >=1.1 — сборка падает
+# на 'nonNullPointer'. Держим версии последней рабочей сборки; снять при
+# переходе на flet, чей шаблон сам разрешает jni.
+[tool.flet.flutter.pubspec.dependency_overrides]
+jni_flutter = "1.0.3"
+shared_preferences_android = "2.4.28"
