@@ -49,6 +49,7 @@ class ToolsController:
         self._tools       = svc.tools
         self._resolver    = svc.tool_resolver
         self._state       = svc.state
+        self._cache       = svc.cache
         self._bus         = svc.bus
         self._downloads   = svc.downloads
         self._task_runner = task_runner
@@ -136,7 +137,7 @@ class ToolsController:
 
         def on_remote(binary: str, loc: Version, rem: Version, status: str) -> None:
             # Runtime-версии живут отдельно от конфига, ключ — имя бинарника.
-            self._state.tool_versions[binary] = VersionState(current=loc, latest=rem, status=status)
+            self._cache.tool_versions[binary] = VersionState(current=loc, latest=rem, status=status)
             self._set_row(binary, *self._versions_row(binary, loc, rem, status))
 
         try:
@@ -150,7 +151,7 @@ class ToolsController:
             self._log.exception("Tools check failed")
             # Выбор управляемых копий (в т.ч. только что поставленных) — в
             # состояние даже при сбое проверки: на диск его запишет flush.
-            self._state.managed_overrides = self._resolver.managed_overrides
+            self._cache.managed_overrides = self._resolver.managed_overrides
             self._idle(False, Msg.of("status_critical", "error", err=str(err)))
             return
 
@@ -159,7 +160,7 @@ class ToolsController:
                    else Msg.of("status_ok", "ok"))
         # Выбор fallback-копий переживает перезапуск (на диск его запишет
         # SettingsChangedEvent из обработчика ToolsCheckedEvent в app.py).
-        self._state.managed_overrides = self._resolver.managed_overrides
+        self._cache.managed_overrides = self._resolver.managed_overrides
         self._bus.emit(ToolsCheckedEvent(needs_update=needs))
 
     # ── Обновление ────────────────────────────────────────────────────────────

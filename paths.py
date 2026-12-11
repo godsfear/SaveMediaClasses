@@ -124,6 +124,11 @@ class AppPaths:
         return self._writable_base / "config.json"
 
     @property
+    def cache_file(self) -> Path:
+        """Служебное состояние (версии инструментов, время проверки) — не настройки."""
+        return self._writable_base / "cache.json"
+
+    @property
     def db_file(self) -> Path:
         return self._writable_base / "savemedia.db"
 

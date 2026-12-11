@@ -1,18 +1,47 @@
+"""
+ConfigManager — config.json (настройки) и cache.json (служебное состояние).
+
+Схема 2 (с 1.3.0): config.json хранит только ОТЛИЧИЯ от дефолтов кода —
+выбор пользователя; непереопределённое (URL, флаги, команды) обновляется
+вместе с релизом. Загрузчики from_dict дополняют недостающее дефолтами.
+Схема 1 (≤ 1.2.x) — полный снимок с кэшем внутри: при загрузке мигрирует
+(резервная копия config.json.v1.bak, кэш → cache.json, бывшие дефолты
+отбрасываются при первом сохранении).
+"""
+
 import json
 import os
+import shutil
 import time
 from dataclasses import dataclass
-from typing import Any, Dict
+from pathlib import Path
+from typing import Any, Callable, Dict
 
 from app_logging import get_logger
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
     ToolingConfig,
     MAX_PARALLEL_CEILING,
-    safe_str, safe_int, safe_float, get_fallback_bool, normalize_proxy,
+    safe_str, safe_int, safe_float, get_fallback_bool, normalize_proxy, dict_diff,
 )
 from i18n import Locale
-from state import AppState
+from state import AppState, RuntimeCache
+
+CONFIG_SCHEMA = 2
+
+# Значения, бывшие дефолтами в прошлых релизах: в конфиге схемы 1 они — не
+# выбор пользователя, а снимок старого дефолта. При миграции отбрасываются,
+# чтобы действовал текущий дефолт.
+_LEGACY_DEFAULTS: dict[tuple[str, ...], tuple[Any, ...]] = {
+    # До 2026-08: full-сборка ffmpeg (~200 МБ) вместо essentials.
+    ("tools", "ffmpeg", "download_url"):
+        ("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip",),
+}
+
+
+def _registry_tool_defaults() -> Dict[str, ToolConfig]:
+    from managers.tool_registry import default_tools_config
+    return default_tools_config()
 
 
 @dataclass(frozen=True)
@@ -32,9 +61,16 @@ class ConfigLoadIssue:
 
 class ConfigManager:
 
-    def __init__(self, config_file: str) -> None:
+    def __init__(self, config_file: str, cache_file: str | None = None,
+                 tool_defaults: Callable[[], Dict[str, ToolConfig]] | None = None) -> None:
+        """tool_defaults — дефолтные конфиги инструментов (реестр); по умолчанию
+        реестр приложения, тесты могут подставить свой."""
         self.config_file = config_file
+        self.cache_file = cache_file or str(Path(config_file).with_name("cache.json"))
+        self._tool_defaults = tool_defaults or _registry_tool_defaults
         self._log = get_logger("app")
+        # Кэш из конфига схемы 1 (до появления cache.json) — забирает load_cache.
+        self._legacy_cache: RuntimeCache | None = None
         # Итог последней load(): None — всё в порядке. Публикует его app.py,
         # когда интерфейс готов (шина синхронная, подписчиков ещё нет).
         self.load_issue: ConfigLoadIssue | None = None
@@ -42,13 +78,19 @@ class ConfigManager:
 
     # ── Загрузка ──────────────────────────────────────────────────────────────
 
+    def defaults(self) -> AppState:
+        """Настройки «из коробки» — с дефолтами инструментов из реестра."""
+        return AppState(tools=self._tool_defaults())
+
     def load(self) -> AppState:
         """Читает config.json и возвращает заполненный AppState.
         При любой ошибке возвращает AppState с дефолтами."""
-        defaults = AppState()
+        defaults = self.defaults()
         raw = self._read_raw()
         if raw is None:
             return defaults
+        if raw.get("schema") != CONFIG_SCHEMA:
+            self._migrate_v1(raw)
 
         cfg = raw.get("settings", {}) if isinstance(raw.get("settings"), dict) else {}
 
@@ -74,9 +116,6 @@ class ConfigManager:
             proxy_enabled, proxy_address = False, ""
             self.load_issue = ConfigLoadIssue("proxy_invalid", raw_proxy)
 
-        overrides = cfg.get("managed_overrides")
-        overrides = overrides if isinstance(overrides, list) else []
-
         tools_raw = raw.get("tools", {})
         tools = {}
         for tool_name, tool_default in defaults.tools.items():
@@ -87,7 +126,6 @@ class ConfigManager:
             else:
                 tools[tool_name] = tool_default
 
-        tool_versions = self._load_tool_versions(raw, tools_raw)
         theme_mode, theme_dark, theme_light, saved_themes = self._load_themes(raw)
 
         return AppState(
@@ -102,15 +140,11 @@ class ConfigManager:
                                                 defaults.history_keep_days)),
             notify_on_complete = fb_bool(cfg, "notify_on_complete",
                                          defaults.notify_on_complete),
-            last_check_time   = safe_float(cfg.get("last_check_time"), defaults.last_check_time),
-            last_needs_update = bool(cfg.get("last_needs_update",  defaults.last_needs_update)),
-            managed_overrides = [name for name in overrides if isinstance(name, str)],
             tools         = tools,
             tooling       = ToolingConfig.from_dict(
                 raw.get("tooling", {}) if isinstance(raw.get("tooling"), dict) else {},
                 defaults.tooling,
             ),
-            tool_versions = tool_versions,
             theme_mode   = theme_mode,
             theme_dark   = theme_dark,
             theme_light  = theme_light,
@@ -191,12 +225,34 @@ class ConfigManager:
     # ── Сохранение ────────────────────────────────────────────────────────────
 
     def save(self, state: AppState) -> None:
-        """Сериализует AppState → config.json."""
+        """AppState → config.json: только отличия от дефолтов (схема 2)."""
         if self._save_blocked:
             self._log.warning("Config not saved: %s could not be read at startup",
                               self.config_file)
             return
-        data = {
+        diff = dict_diff(self._serialize(state), self._serialize(self.defaults()))
+        self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **diff})
+
+    def load_cache(self) -> RuntimeCache:
+        """cache.json → RuntimeCache. Нет файла — кэш из конфига схемы 1 (если
+        только что мигрировали) или пустой; битый — пустой: это не настройки,
+        проверка инструментов просто пройдёт заново."""
+        if not os.path.exists(self.cache_file):
+            return self._legacy_cache or RuntimeCache()
+        try:
+            with open(self.cache_file, "r", encoding="utf-8-sig") as f:
+                return RuntimeCache.from_dict(json.load(f))
+        except (OSError, ValueError, UnicodeDecodeError):
+            self._log.warning("Cache could not be read, starting fresh: %s",
+                              self.cache_file, exc_info=True)
+            return RuntimeCache()
+
+    def save_cache(self, cache: RuntimeCache) -> None:
+        self._write_json(self.cache_file, cache.to_dict())
+
+    @staticmethod
+    def _serialize(state: AppState) -> Dict[str, Any]:
+        return {
             "settings": {
                 "download_path":     state.download_path,
                 "proxy_address":     state.proxy_address,
@@ -206,13 +262,9 @@ class ConfigManager:
                 "clipboard_watch":   state.clipboard_watch,
                 "history_keep_days": state.history_keep_days,
                 "notify_on_complete": state.notify_on_complete,
-                "last_check_time":   state.last_check_time,
-                "last_needs_update": state.last_needs_update,
-                "managed_overrides": state.managed_overrides,
             },
-            "tools":         {k: v.to_dict() for k, v in state.tools.items()},
-            "tooling":       state.tooling.to_dict(),
-            "tool_versions": {k: v.to_dict() for k, v in state.tool_versions.items()},
+            "tools":    {k: v.to_dict() for k, v in state.tools.items()},
+            "tooling":  state.tooling.to_dict(),
             "window":   state.window.to_dict(),
             "timeouts": state.timeouts.to_dict(),
             "theme": {
@@ -223,19 +275,49 @@ class ConfigManager:
             },
             "language": state.language,
         }
+
+    def _write_json(self, path, data: Dict[str, Any]) -> None:
         # Через временный файл + os.replace: оборванная запись (сбой диска, убитый
-        # процесс) не должна оставить пользователя без настроек.
-        tmp_path = f"{self.config_file}.tmp"   # config_file — Path в приложении, str в старых вызовах
+        # процесс) не должна оставить пользователя без файла.
+        tmp_path = f"{path}.tmp"
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
                 # Данные на диске ДО подмены: иначе сбой питания после replace
-                # может оставить пустой/рваный config.json.
+                # может оставить пустой/рваный файл.
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_path, self.config_file)
+            os.replace(tmp_path, path)
         except OSError:
-            self._log.exception("Failed to save config: %s", self.config_file)
+            self._log.exception("Failed to save %s", path)
+
+    # ── Миграция схемы 1 → 2 ──────────────────────────────────────────────────
+
+    def _migrate_v1(self, raw: Dict[str, Any]) -> None:
+        """Конфиг ≤ 1.2.x: резервная копия (для отката на старую версию), кэш —
+        в RuntimeCache, снимки прошлых дефолтов — прочь. Сам файл перепишется
+        в схеме 2 при первом сохранении."""
+        backup = f"{self.config_file}.v1.bak"
+        if not os.path.exists(backup):
+            try:
+                shutil.copy2(self.config_file, backup)
+            except OSError:
+                self._log.warning("Failed to back up %s", self.config_file, exc_info=True)
+        cfg = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
+        overrides = cfg.get("managed_overrides")
+        self._legacy_cache = RuntimeCache(
+            tool_versions=self._load_tool_versions(raw, raw.get("tools", {})),
+            last_check_time=safe_float(cfg.get("last_check_time"), 0.0),
+            last_needs_update=bool(cfg.get("last_needs_update", False)),
+            managed_overrides=[n for n in overrides if isinstance(n, str)]
+                              if isinstance(overrides, list) else [],
+        )
+        for path, old_values in _LEGACY_DEFAULTS.items():
+            node: Any = raw
+            for key in path[:-1]:
+                node = node.get(key) if isinstance(node, dict) else None
+            if isinstance(node, dict) and node.get(path[-1]) in old_values:
+                del node[path[-1]]
 
     # ── Приватное ─────────────────────────────────────────────────────────────
 

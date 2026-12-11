@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from config import VersionState
 from events import EventBus, ToolsPanelStateEvent, ToolsRestoredEvent
-from state import AppState
+from state import AppState, RuntimeCache
 from controllers.tools_controller import ToolsController
 
 
@@ -33,7 +33,7 @@ def _controller(tools, running=False):
     bus.on(ToolsPanelStateEvent, lambda e: panels.append(e.state))
     svc = SimpleNamespace(
         tools=tools, tool_resolver=SimpleNamespace(managed_overrides=["ffmpeg"]),
-        state=AppState(), bus=bus,
+        state=AppState(), cache=RuntimeCache(), bus=bus,
         downloads=SimpleNamespace(has_running_processes=lambda: running))
     return ToolsController(svc, task_runner=lambda *a: None), panels, svc
 
@@ -51,7 +51,7 @@ def test_partial_failure_still_rechecks_and_keeps_error_summary():
     asyncio.run(ctrl._update_tools())
     assert tools.calls == ["update", "check"]                # перепроверка всегда
     assert panels[-1].message.key == "status_done_errors"     # итог установки не затёрт
-    assert svc.state.managed_overrides == ["ffmpeg"]          # выбор копий сохранён
+    assert svc.cache.managed_overrides == ["ffmpeg"]          # выбор копий сохранён
     row = panels[-1].row("ffmpeg")
     assert row.msg.key == "tool_name_status" and row.token == "status_error_color"
 

@@ -6,9 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from config import CommandSpec, NamedTheme, ThemeConfig, VersionState, WindowConfig
+from config import (
+    DEFAULT_FFMPEG_DOWNLOAD_URL, CommandSpec, NamedTheme, ThemeConfig, VersionState,
+    WindowConfig,
+)
 from managers.config_manager import ConfigManager
-from state import AppState
+from state import AppState, RuntimeCache
 
 
 @pytest.fixture
@@ -26,7 +29,7 @@ def test_load_missing_file_returns_defaults(mgr):
 
 
 def test_save_load_roundtrip(mgr):
-    state = AppState()
+    state = mgr.defaults()
     state.download_path = "C:/custom"
     state.proxy_enabled = True
     state.download_tool = "aria2c"
@@ -35,16 +38,15 @@ def test_save_load_roundtrip(mgr):
     state.theme_light.accent_color = "123456"
     state.saved_themes["mine"] = NamedTheme(mode="light",
                                             config=ThemeConfig(bg_color="ABCDEF"))
-    state.tool_versions["yt-dlp"] = VersionState(current="2025.01.01",
-                                                 latest="2025.06.01", status="outdated")
     state.timeouts.thumbnail_meta = 44.0
     state.ytdlp.parameters.audio_only.state = True
     state.ytdlp.parameters.quality.value = "720p"
     state.ytdlp.parameters.subtitles.value = "auto"
-    state.managed_overrides = ["ffmpeg", "ffprobe"]
+    state.deno.download_url = "https://mirror/deno"
 
     mgr.save(state)
     restored = mgr.load()
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
 
     assert restored.download_path == "C:/custom"
     assert restored.proxy_enabled is True
@@ -53,12 +55,48 @@ def test_save_load_roundtrip(mgr):
     assert restored.theme_mode == "light"
     assert restored.theme_light.accent_color == "123456"
     assert restored.saved_themes["mine"].config.bg_color == "ABCDEF"
-    assert restored.tool_versions["yt-dlp"].status == "outdated"
     assert restored.timeouts.thumbnail_meta == 44.0
+    assert restored.deno.download_url == "https://mirror/deno"
     assert restored.ytdlp.parameters.audio_only.state is True
     assert restored.ytdlp.parameters.quality.value == "720p"
     assert restored.ytdlp.parameters.subtitles.value == "auto"
-    assert restored.managed_overrides == ["ffmpeg", "ffprobe"]
+    # Схема 2: только выбор пользователя — дефолты (URL, команды, tooling) не пишутся.
+    assert saved["schema"] == 2
+    assert "tooling" not in saved and "window" not in saved
+    assert saved["tools"]["deno"] == {"download_url": "https://mirror/deno"}
+    assert "version_url" not in saved["tools"].get("yt-dlp", {})
+    assert mgr._serialize(restored) == mgr._serialize(state)
+
+
+def test_unchanged_defaults_follow_new_release(tmp_path):
+    """Не переопределённое пользователем обновляется вместе с релизом: в
+    config.json его нет, при загрузке берётся дефолт ТЕКУЩЕГО кода."""
+    from managers.tool_registry import default_tools_config
+    old = ConfigManager(tmp_path / "config.json", tool_defaults=default_tools_config)
+    state = old.defaults()
+    state.download_tool = "aria2c"
+    old.save(state)
+
+    def new_release_defaults():
+        tools = default_tools_config()
+        tools["ffmpeg"].download_url = "https://new.default/ffmpeg.zip"
+        return tools
+
+    new = ConfigManager(tmp_path / "config.json", tool_defaults=new_release_defaults)
+    restored = new.load()
+    assert restored.ffmpeg.download_url == "https://new.default/ffmpeg.zip"
+    assert restored.download_tool == "aria2c"
+
+
+def test_cache_roundtrip_is_separate_from_config(mgr):
+    cache = RuntimeCache(
+        tool_versions={"yt-dlp": VersionState("2025.01.01", "2025.06.01", "outdated")},
+        last_check_time=123.0, last_needs_update=True, managed_overrides=["ffmpeg"])
+    mgr.save_cache(cache)
+    assert mgr.load_cache() == cache
+    assert not Path(mgr.config_file).exists()            # настройки не тронуты
+    Path(mgr.cache_file).write_text("{broken", encoding="utf-8")
+    assert mgr.load_cache() == RuntimeCache()             # битый кэш — просто пусто
 
 
 def test_max_parallel_clamped_on_load(mgr):
@@ -139,13 +177,13 @@ def test_wrong_field_type_falls_back_only_for_that_field(mgr, broken):
     _write(mgr, broken)
     state = mgr.load()
     assert state.download_tool == "aria2c"
-    assert state.last_check_time == 0.0
+    assert mgr.load_cache().last_check_time == 0.0        # кэш схемы 1 → RuntimeCache
     assert state.window == WindowConfig()
 
 
 def test_interrupted_save_keeps_previous_config(mgr, monkeypatch):
     import managers.config_manager as config_manager_module
-    state = AppState()
+    state = mgr.defaults()
     state.download_tool = "aria2c"
     mgr.save(state)
 
@@ -194,9 +232,10 @@ def test_legacy_tool_versions_migrated_from_tools_section(mgr):
             }},
         },
     })
-    state = mgr.load()
-    assert state.tool_versions["yt-dlp"].current == "2024.1.1"
-    assert state.tool_versions["ffprobe"].latest == "7.1"
+    mgr.load()
+    cache = mgr.load_cache()
+    assert cache.tool_versions["yt-dlp"].current == "2024.1.1"
+    assert cache.tool_versions["ffprobe"].latest == "7.1"
 
 
 def test_user_tool_overrides_survive_defaults_merge(mgr):
@@ -221,7 +260,7 @@ def test_saved_binary_unknown_to_code_is_dropped(mgr):
 
 
 def test_version_probe_argv_roundtrip(mgr):
-    state = AppState()
+    state = mgr.defaults()
     state.deno.binaries["deno"].version_probe = CommandSpec(
         args=("--version", "--quiet"),
     )
@@ -287,20 +326,38 @@ def test_unknown_command_placeholder_falls_back_to_default(mgr):
     )
 
 
-def test_current_format_roundtrip_is_lossless(mgr):
-    """Характеризация формата v1 (как его пишут релизы 1.1.x): загрузка и
-    сохранение не теряют и не меняют ни одного значения. Фикстура — реальный
-    конфиг без личных путей; на ней же будет проверяться миграция схемы (3.1)."""
+def test_schema_1_config_migrates_without_losing_choices(mgr):
+    """Реальный конфиг 1.1.x (фикстура без личных путей): выбор пользователя
+    сохраняется, кэш уезжает в cache.json, остаётся резервная копия для отката,
+    файл переписывается компактно (без снимков дефолтов)."""
     fixture = Path(__file__).parent / "fixtures" / "config_v1.json"
     original = json.loads(fixture.read_text(encoding="utf-8"))
     shutil.copy(fixture, mgr.config_file)
 
     state = mgr.load()
+    cache = mgr.load_cache()
     assert state.download_path == original["settings"]["download_path"]
-    assert state.managed_overrides == original["settings"]["managed_overrides"]
+    assert state.language == original["language"]
+    assert cache.managed_overrides == original["settings"]["managed_overrides"]
+    assert cache.last_check_time == original["settings"]["last_check_time"]
+    assert set(cache.tool_versions) == set(original["tool_versions"])
+    backup = Path(f"{mgr.config_file}.v1.bak")
+    assert json.loads(backup.read_text(encoding="utf-8")) == original
 
     mgr.save(state)
-    # Единственное осознанное отличие: ffplay больше не бинарник приложения (шаг 2.5).
-    expected = json.loads(json.dumps(original))
-    del expected["tools"]["ffmpeg"]["binaries"]["ffplay"]
-    assert json.loads(Path(mgr.config_file).read_text(encoding="utf-8")) == expected
+    mgr.save_cache(cache)
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    assert saved["schema"] == 2
+    assert "tool_versions" not in saved and "tooling" not in saved
+    assert "last_check_time" not in saved.get("settings", {})
+    assert len(json.dumps(saved)) < len(json.dumps(original)) / 3
+    assert mgr._serialize(mgr.load()) == mgr._serialize(state)   # ничего не потеряно
+    assert mgr.load_cache() == cache
+
+
+def test_schema_1_legacy_default_url_is_dropped(mgr):
+    """Старый дефолт (full-сборка ffmpeg) — не выбор пользователя: после
+    миграции действует текущий дефолт."""
+    _write(mgr, {"tools": {"ffmpeg": {
+        "download_url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip"}}})
+    assert mgr.load().ffmpeg.download_url == DEFAULT_FFMPEG_DOWNLOAD_URL

@@ -114,6 +114,7 @@ class SaveMediaApp:
         # (AppClosingEvent приходит до destroy).
         def write_config() -> None:
             svc.config_mgr.save(svc.state)
+            svc.config_mgr.save_cache(svc.cache)
 
         persister = ConfigPersister(write_config, page.run_task, PERSIST_DEBOUNCE_SECONDS)
 
@@ -152,8 +153,8 @@ class SaveMediaApp:
             safe_update()
 
         def _on_tools_checked(e: ToolsCheckedEvent) -> None:
-            svc.state.last_check_time   = time.time()
-            svc.state.last_needs_update = e.needs_update
+            svc.cache.last_check_time   = time.time()
+            svc.cache.last_needs_update = e.needs_update
             svc.bus.emit(SettingsChangedEvent())
 
         # ToolsRestoredEvent обрабатывают сами SettingsScreen и MainScreen (подписаны в конструкторах).
@@ -196,17 +197,17 @@ class SaveMediaApp:
 
         # ── Фоновая проверка версий ───────────────────────────────────────────
         now         = time.time()
-        force_check = not any(vs.has_version for vs in svc.state.tool_versions.values())
-        tools_due   = force_check or now - svc.state.last_check_time >= CHECK_INTERVAL_SECONDS
+        force_check = not any(vs.has_version for vs in svc.cache.tool_versions.values())
+        tools_due   = force_check or now - svc.cache.last_check_time >= CHECK_INTERVAL_SECONDS
         if not tools_due:
             mins_left = int(
-                (CHECK_INTERVAL_SECONDS - (now - svc.state.last_check_time)) / 60
+                (CHECK_INTERVAL_SECONDS - (now - svc.cache.last_check_time)) / 60
             )
             # Только Restored: ToolsCheckedEvent обновил бы last_check_time, и при
             # частых перезапусках автопроверка не наступала бы никогда.
             svc.bus.emit(ToolsRestoredEvent(
-                needs_update=svc.state.last_needs_update,
-                versions=svc.state.tool_versions,
+                needs_update=svc.cache.last_needs_update,
+                versions=svc.cache.tool_versions,
                 mins_until_check=mins_left,
             ))
             safe_update()

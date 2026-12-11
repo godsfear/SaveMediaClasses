@@ -30,7 +30,7 @@ from config.constants import (
 )
 from config.utils import (
     hex_to_flet, is_valid_hex, download_display_name, magnet_btih,
-    normalize_proxy, PROXY_SCHEMES,
+    normalize_proxy, PROXY_SCHEMES, dict_diff,
     parse_url_lines, safe_str, safe_int, safe_float, get_fallback_bool,
 )
 from config.theme import (

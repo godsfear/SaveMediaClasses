@@ -37,7 +37,7 @@ ASSET_NAME   = "SaveMedia_win64.zip"   # имя архива в .github/workflow
 EXE_NAME     = "SaveMedia.exe"
 # Данные портативной папки (paths.py): не перезаписываются, даже окажись они в архиве.
 _KEEP_FILES = ("config.json", "savemedia.db", "savemedia.db-wal", "savemedia.db-shm",
-               "savemedia.log*", "update_failed.json")
+               "savemedia.log*", "update_failed.json", "cache.json", "config.json.v1.bak")
 _KEEP_DIRS  = ("tools",)
 
 

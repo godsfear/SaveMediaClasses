@@ -58,6 +58,14 @@ instead: `%LOCALAPPDATA%\savemediaclasses` on Windows,
 
 These files are created on first run and are not part of the repository.
 
+`config.json` stores **only what you changed** (schema 2, since 1.3.0): anything
+you did not override — tool URLs, commands, timeouts, colours — follows the
+defaults of the installed release. Tool versions and the time of the last check
+live separately in `cache.json`; deleting it is harmless. When 1.3.0 first opens
+a config written by 1.2.x or earlier, it keeps a copy as `config.json.v1.bak`
+(an older release can read the new file too, but falls back to defaults for
+values it does not find there).
+
 ## 🛠 Requirements
 
 Python 3.12+
@@ -69,7 +77,8 @@ the app-managed `tools` directory as a fallback.
 ### External tool manifests
 
 Version probes, self-update commands, package-manager commands and installation
-detectors are declarative and can be overridden in `config.json`. Commands are
+detectors are declarative and can be overridden in `config.json` — add only the
+keys you want to change, the rest comes from the release defaults. Commands are
 stored as argv arrays and are never evaluated by a shell. For example:
 
 ```json

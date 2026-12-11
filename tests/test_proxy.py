@@ -13,7 +13,7 @@ from managers.download_repository import DownloadRecord
 from managers.config_manager import ConfigManager
 from managers.providers import Aria2cProvider, YtDlpProvider
 from managers.snapshot import DownloadSnapshot
-from state import AppState
+from state import AppState, RuntimeCache
 from tests.fakes import FakeDB, FakeDM, make_orch
 
 
@@ -139,7 +139,7 @@ def test_tools_check_failure_releases_button():
     bus, panels = EventBus(), []
     bus.on(ToolsPanelStateEvent, lambda e: panels.append(e.state))
     svc = SimpleNamespace(tools=BrokenTools(), tool_resolver=SimpleNamespace(managed_overrides=[]),
-                          state=AppState(), bus=bus, downloads=None)
+                          state=AppState(), cache=RuntimeCache(), bus=bus, downloads=None)
     ctrl = ToolsController(svc, task_runner=lambda *a: None)
 
     asyncio.run(ctrl.check_tools())

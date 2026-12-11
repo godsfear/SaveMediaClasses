@@ -32,7 +32,7 @@ from managers.thumbnails import ThumbnailService
 from managers.tools_manager import ToolsManager
 from managers.tool_resolver import ToolResolver
 from paths import AppPaths
-from state import AppState
+from state import AppState, RuntimeCache
 
 
 @dataclass
@@ -61,6 +61,9 @@ class Services:
 
     # ── Состояние приложения ──────────────────────────────────────────────────
     state: AppState
+    # Служебное состояние между запусками (cache.json): версии инструментов,
+    # время проверки, выбор управляемых копий.
+    cache: RuntimeCache
 
     # ── Фабричный метод ───────────────────────────────────────────────────────
 
@@ -79,12 +82,15 @@ class Services:
         os.makedirs(paths.tools_dir, exist_ok=True)
 
         bus        = EventBus()
-        config_mgr = ConfigManager(paths.config_file)
+        # Дефолты инструментов — из реестра (слой state реестра не знает).
+        from managers.tool_registry import default_tools_config
+        config_mgr = ConfigManager(paths.config_file, paths.cache_file, default_tools_config)
         state      = config_mgr.load()
+        cache      = config_mgr.load_cache()
         tool_resolver = ToolResolver(paths, state.tooling.detectors)
         # Fallback-копии, выбранные прошлой проверкой: при восстановлении версий
         # из кэша проверки нет, и без этого запускались бы системные.
-        for filename in state.managed_overrides:
+        for filename in cache.managed_overrides:
             tool_resolver.prefer_managed(filename)
         tools      = ToolsManager(paths, tool_resolver)
         db         = DownloadRepository(db_path=paths.db_file, bus=bus)
@@ -114,4 +120,5 @@ class Services:
             notifier=platform_notifier(paths),
             db=db,
             state=state,
+            cache=cache,
         )

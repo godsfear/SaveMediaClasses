@@ -125,3 +125,23 @@ def normalize_proxy(raw: str) -> str:
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValueError("proxy address must be scheme://[user:pass@]host[:port]")
     return f"{scheme}://{parts.netloc}"
+
+
+def dict_diff(current: Dict[str, Any], default: Dict[str, Any]) -> Dict[str, Any]:
+    """Что в current отличается от default (рекурсивно по словарям).
+
+    Ключ, равный дефолту, опускается — так config.json хранит только выбор
+    пользователя, а непереопределённое обновляется вместе с релизом (загрузчики
+    from_dict дополняют недостающее дефолтами). Списки и прочие значения
+    сравниваются целиком."""
+    diff: Dict[str, Any] = {}
+    for key, value in current.items():
+        if key not in default:
+            diff[key] = value
+        elif isinstance(value, dict) and isinstance(default[key], dict):
+            nested = dict_diff(value, default[key])
+            if nested:
+                diff[key] = nested
+        elif value != default[key]:
+            diff[key] = value
+    return diff
