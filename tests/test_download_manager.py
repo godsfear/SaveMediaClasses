@@ -107,7 +107,7 @@ class FakeProvider:
     def cancel(self):
         self.cancels += 1
 
-    def temp_dir(self):
+    def temp_dir_for(self, snapshot):
         return ""
 
     def observe_line(self, line):
@@ -340,6 +340,27 @@ def test_seeds_do_not_take_download_slots():
 
         seed.release.set()
         download.release.set()
+        await _tick()
+
+    asyncio.run(scenario())
+
+
+def test_active_temp_dirs_include_queued_tasks():
+    """«Очистить временные папки» не удаляет докачку задачи в очереди."""
+    async def scenario():
+        bus = EventBus()
+        running = FakeProvider()
+        queued = FakeProvider()
+        queued.temp_dir_for = lambda snap: f"C:/dl/.part/{snap.url[-1]}"
+        dm = make_live_dm({"run": running, "q": queued}, bus, limit=1)
+        dm.add(_snap("https://ex.com/a"), provider_key="run")
+        await _tick()
+        dm.add(_snap("https://ex.com/b"), provider_key="q")      # ждёт слот
+        await _tick()
+        assert queued.runs == 0
+        assert "C:/dl/.part/b" in dm.active_temp_dirs()
+        running.release.set()
+        queued.release.set()
         await _tick()
 
     asyncio.run(scenario())

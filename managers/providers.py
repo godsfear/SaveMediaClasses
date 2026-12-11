@@ -91,8 +91,9 @@ class DownloadProvider(Protocol):
         """Остановить текущий процесс."""
         ...
 
-    def temp_dir(self) -> str:
-        """Временная папка текущей загрузки ('' если провайдер её не использует)."""
+    def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
+        """Временная папка загрузки по снимку ('' если провайдер её не использует).
+        Из снимка, а не из запущенного процесса: её знает и задача в очереди."""
         ...
 
     def observe_line(self, line: str) -> None:
@@ -166,7 +167,7 @@ class _SubprocessProvider:
         # Отмена, пришедшая пока процесс ещё создаётся (_proc пуст), — см. run().
         self._cancel_requested = False
 
-    def temp_dir(self) -> str:
+    def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
         """По умолчанию провайдер качает сразу в папку назначения — temp-папки нет."""
         return ""
 
@@ -483,9 +484,20 @@ class Aria2cProvider(_SubprocessProvider):
 
     # ── DownloadProvider protocol ─────────────────────────────────────────────
 
-    def temp_dir(self) -> str:
-        """Временная папка <download>/.part/<id> текущей загрузки ('' для seed)."""
-        return self._part_dir
+    def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
+        return self.part_dir_for(snapshot)
+
+    @staticmethod
+    def part_dir_for(snapshot: DownloadSnapshot) -> str:
+        """Временная папка <download>/<part_dirname>/<id> ('' для раздачи и без
+        папки загрузки). id = SHA-256(url)[:16] (64 бита): детерминирован, поэтому
+        повторное добавление той же ссылки попадает в ту же папку → aria2
+        докачивает с --continue; разные ссылки практически не сталкиваются."""
+        final_dir = safe_str(snapshot.download_path)
+        if snapshot.seed or not final_dir:
+            return ""
+        part_id = hashlib.sha256(safe_str(snapshot.url).encode("utf-8")).hexdigest()[:16]
+        return os.path.join(final_dir, _part_dirname(snapshot.aria2_part_dirname), part_id)
 
     def final_path(self) -> str:
         return self._final_path
@@ -534,14 +546,8 @@ class Aria2cProvider(_SubprocessProvider):
             args.append("--check-integrity=true")
 
         # Качаем во временную подпапку <part_dirname>/<id>; финал — папка загрузки.
-        # id = SHA-256(url)[:16] (64 бита): детерминирован, поэтому повторное
-        # добавление той же ссылки попадает в ту же папку → aria2 докачивает с
-        # --continue. Разные ссылки практически не сталкиваются (коллизия ~n²/2⁶⁵).
         self._final_dir = safe_str(s.download_path)
-        part_id = hashlib.sha256(safe_str(s.url).encode("utf-8")).hexdigest()[:16]
-        part_dirname = _part_dirname(s.aria2_part_dirname)
-        self._part_dir  = (os.path.join(self._final_dir, part_dirname, part_id)
-                           if self._final_dir else "")
+        self._part_dir  = self.part_dir_for(s)
         dl_dir = self._part_dir or self._final_dir
         if dl_dir:
             args.append(f"--dir={dl_dir}")

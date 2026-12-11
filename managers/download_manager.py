@@ -168,7 +168,7 @@ class DownloadManager:
         """Временные папки активных загрузок (чтобы ручная очистка их не трогала)."""
         return {
             pd for t in self._active.values()
-            if (pd := t.provider.temp_dir())
+            if (pd := t.provider.temp_dir_for(t.snapshot))
         }
 
     def add(self, snapshot: DownloadSnapshot, provider_key: Optional[str] = None,

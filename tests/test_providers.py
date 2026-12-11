@@ -277,10 +277,11 @@ def test_aria2_magnet_metadata_phase_suppressed(paths):
 def test_aria2_build_command_uses_part_dir(paths):
     p = Aria2cProvider(paths)
     url = "https://ex.com/f.zip"
-    cmd = p.build_command("aria2c.exe", snap(url, download_path="C:/dl"))
+    s = snap(url, download_path="C:/dl")
+    cmd = p.build_command("aria2c.exe", s)
     part_id = hashlib.sha256(url.encode()).hexdigest()[:16]
-    assert p.temp_dir() == os.path.join("C:/dl", ".part", part_id)
-    assert f"--dir={p.temp_dir()}" in cmd
+    assert p.temp_dir_for(s) == os.path.join("C:/dl", ".part", part_id)
+    assert f"--dir={p.temp_dir_for(s)}" in cmd
 
 
 @pytest.mark.parametrize("url,expected", [
@@ -299,9 +300,9 @@ def test_aria2_check_integrity_only_for_hashed_content(paths, url, expected):
 
 def test_aria2_seed_mode_no_part_dir(paths):
     p = Aria2cProvider(paths)
-    cmd = p.build_command("aria2c.exe",
-                          snap("magnet:?xt=urn:btih:abc", download_path="C:/dl", seed=True))
-    assert p.temp_dir() == ""                       # раздача идёт из самой папки
+    s = snap("magnet:?xt=urn:btih:abc", download_path="C:/dl", seed=True)
+    cmd = p.build_command("aria2c.exe", s)
+    assert p.temp_dir_for(s) == ""                  # раздача идёт из самой папки
     assert "--dir=C:/dl" in cmd
     assert any("--check-integrity=true" in a for a in cmd)
 
@@ -474,3 +475,11 @@ def test_content_hash_dispatch(tmp_path):
     path.write_bytes(b"d4:info" + info + b"e")
     # btih локального .torrent совпадает с алгоритмом infohash
     assert content_hash(str(path)) == hashlib.sha1(info).hexdigest()
+
+
+def test_queued_aria2_download_temp_dir_is_known_before_start(paths):
+    """Очистка временных папок не трогает .part задачи, ждущей слота: папка
+    известна по снимку ещё до build_command (раньше — только после него)."""
+    p = Aria2cProvider(paths)
+    s = snap("https://ex.com/big.iso", download_path="C:/dl")
+    assert p.temp_dir_for(s) == Aria2cProvider.part_dir_for(s) != ""
