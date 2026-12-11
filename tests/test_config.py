@@ -247,3 +247,15 @@ def test_download_display_name():
 def test_magnet_btih():
     assert magnet_btih("magnet:?xt=urn:btih:AbCd123&dn=x") == "abcd123"
     assert magnet_btih("https://ex.com") == ""
+
+
+def test_light_palette_missing_keys_come_from_light_defaults():
+    """Новый токен темы (или стёртый вручную) в светлой палитре — светлый
+    дефолт, а не тёмный (иначе светлый текст на светлом фоне)."""
+    light = ThemeConfig.light_default()
+    partial = {k: v for k, v in light.to_dict().items() if k != "text_color"}
+    assert ThemeConfig.from_dict(partial, ThemeConfig.light_default()).text_color == light.text_color
+    saved = NamedTheme.from_dict({"mode": "light", "colors": partial})
+    assert saved.config.text_color == light.text_color
+    dark_saved = NamedTheme.from_dict({"mode": "dark", "colors": {}})
+    assert dark_saved.config == ThemeConfig.dark_default()

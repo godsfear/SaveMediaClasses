@@ -147,7 +147,7 @@ class ConfigManager:
         dark_raw = src_dark if isinstance(src_dark, dict) else legacy_single
         theme_dark = ThemeConfig.from_dict(dark_raw)
 
-        theme_light = (ThemeConfig.from_dict(src_light)
+        theme_light = (ThemeConfig.from_dict(src_light, ThemeConfig.light_default())
                        if isinstance(src_light, dict) else ThemeConfig.light_default())
 
         saved: Dict[str, NamedTheme] = {}

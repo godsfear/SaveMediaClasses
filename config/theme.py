@@ -50,9 +50,11 @@ class ThemeConfig:
         return {f.name: getattr(self, f.name) for f in fields(self)}
 
     @staticmethod
-    def from_dict(d: Dict[str, str]) -> "ThemeConfig":
-        """Мягкая миграция: отсутствующие/пустые ключи берутся из тёмных дефолтов."""
-        defaults = ThemeConfig()
+    def from_dict(d: Dict[str, str], defaults: "ThemeConfig | None" = None) -> "ThemeConfig":
+        """Мягкая миграция: отсутствующие/пустые ключи берутся из defaults —
+        палитры ТОГО ЖЕ режима (для светлой — light_default: тёмный дефолт в
+        светлой палитре давал бы светлый текст на светлом фоне)."""
+        defaults = defaults or ThemeConfig()
         d = d if isinstance(d, dict) else {}
         return ThemeConfig(**{
             f.name: (safe_str(d.get(f.name)) or getattr(defaults, f.name))
@@ -89,10 +91,9 @@ class NamedTheme:
     def from_dict(d: Dict[str, Any]) -> "NamedTheme":
         d = d if isinstance(d, dict) else {}
         mode = safe_str(d.get("mode")) or "dark"
-        return NamedTheme(
-            mode   = "light" if mode == "light" else "dark",
-            config = ThemeConfig.from_dict(d.get("colors", {})),
-        )
+        mode = "light" if mode == "light" else "dark"
+        defaults = ThemeConfig.light_default() if mode == "light" else ThemeConfig.dark_default()
+        return NamedTheme(mode=mode, config=ThemeConfig.from_dict(d.get("colors", {}), defaults))
 
 
 # ── UI-метаданные темы (порядок полей для Settings) ──────────────────────────
