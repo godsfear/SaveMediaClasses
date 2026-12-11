@@ -15,7 +15,10 @@ import json
 import sys
 import os
 from dataclasses import dataclass, fields
-from paths import AppPaths
+
+from app_logging import get_logger
+
+_log = get_logger("i18n")
 
 
 @dataclass
@@ -238,6 +241,7 @@ class Strings:
     err_url_invalid:      str = ""
     err_max_parallel:     str = ""  # {n}
     err_already_active:   str = ""
+    err_startup:          str = ""  # {error}, {log}
     err_check_downloader: str = ""
     dup_warning_title:    str = ""
     dup_warning:          str = ""  # {when}
@@ -286,8 +290,10 @@ class Strings:
         if kwargs:
             try:
                 text = text.format(**kwargs)
-            except (KeyError, ValueError):
-                pass
+            except (KeyError, ValueError, IndexError):
+                # Ошибка в переводе (плейсхолдер не совпал) — показываем строку
+                # как есть, но фиксируем: это баг локали.
+                _log.warning("Locale string %r: bad placeholders", key, exc_info=True)
         return text
 
 
@@ -299,15 +305,15 @@ class Locale:
 
     @classmethod
     def configure(cls, paths) -> None:
-        """Внедрить единый источник путей (вызывается один раз в Services.create)."""
+        """Внедрить единый источник путей (вызывается один раз в main.py)."""
         cls._paths = paths
 
     @classmethod
     def _locale_dir(cls):
-        """Папка с locale/*.json. Внедрённый paths, иначе — автоопределение (для тестов/изоляции)."""
-        if cls._paths is not None:
-            return cls._paths.locale_dir
-        return AppPaths.detect().locale_dir
+        """Папка с locale/*.json из внедрённых путей (тесты — conftest.py)."""
+        if cls._paths is None:
+            raise RuntimeError("Locale.configure(paths) не вызван")
+        return cls._paths.locale_dir
 
     @classmethod
     def load(cls, lang: str | None = None) -> Strings:
@@ -443,7 +449,7 @@ class Locale:
                     except Exception:
                         name = code
                     result.append((code, name))
-        except Exception:
-            pass
+        except OSError:
+            _log.warning("Failed to list locales in %s", locale_dir, exc_info=True)
         cls._available_cache = result
         return result

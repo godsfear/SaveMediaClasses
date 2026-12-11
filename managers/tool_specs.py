@@ -27,6 +27,7 @@ import zipfile
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Optional, Protocol, runtime_checkable
 
+from app_logging import get_logger
 from config import CommandSpec, safe_int, ToolConfig
 
 if TYPE_CHECKING:
@@ -323,8 +324,8 @@ async def stream_to_file(
         try:
             if os.path.exists(temp_path):
                 os.remove(temp_path)
-        except Exception:
-            pass
+        except OSError:
+            get_logger("tools").debug("Failed to remove %s", temp_path, exc_info=True)
         raise
 
 

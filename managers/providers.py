@@ -197,7 +197,8 @@ class _SubprocessProvider:
             try:
                 self._proc.terminate()
             except Exception:
-                pass
+                get_logger(self.SOURCE_NAME).debug(
+                    "Failed to terminate process %s", self._proc.pid, exc_info=True)
 
     async def run(self, cmd_args: list[str],
                   on_line: Callable[[str], None],
@@ -356,7 +357,7 @@ class YtDlpProvider(_SubprocessProvider):
                 try:
                     return float(m.group(1)) / 100.0
                 except ValueError:
-                    pass
+                    pass  # процент не число — строка не прогресс
         return None
 
     @classmethod
@@ -618,7 +619,7 @@ class Aria2cProvider(_SubprocessProvider):
         try:
             os.rmdir(os.path.dirname(self._part_dir))   # .part — только если пуста
         except OSError:
-            pass
+            pass  # не пуста (другие докачки) — так и задумано
 
     @staticmethod
     def seed_dir(download_path: str, file_path: str) -> str:
@@ -659,7 +660,7 @@ class Aria2cProvider(_SubprocessProvider):
         try:
             os.rmdir(root)   # убрать сам .part, если опустел
         except OSError:
-            pass
+            pass  # не опустел — так и задумано
         return (removed, freed)
 
     @classmethod
@@ -868,5 +869,5 @@ def _dir_size(path: str) -> int:
             try:
                 total += os.path.getsize(os.path.join(dirpath, f))
             except OSError:
-                pass
+                pass  # файл исчез во время обхода — размер не важен
     return total

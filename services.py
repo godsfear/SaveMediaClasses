@@ -21,9 +21,7 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from app_logging import configure_logging
 from events import EventBus
-from i18n import Locale
 from managers.config_manager import ConfigManager
 from managers.download_manager import DownloadManager
 from managers.download_orchestrator import DownloadOrchestrator
@@ -62,19 +60,17 @@ class Services:
 
     @staticmethod
     def create(
+        paths: AppPaths,
         safe_update: Callable[[], None],
         task_runner: Callable[..., Any],
     ) -> "Services":
         """Собирает все зависимости в правильном порядке.
-        task_runner — планировщик coroutine (в app.py: page.run_task)."""
+        paths — единый источник путей (определяется один раз в main.py; там же
+        настраиваются лог и Locale). task_runner — планировщик coroutine
+        (в app.py: page.run_task)."""
         from managers.providers import provider_factories, DEFAULT_PROVIDER
 
-        # Единый источник путей — создаётся первым и раздаётся всем остальным.
-        paths = AppPaths.detect()
-        Locale.configure(paths)
-
         os.makedirs(paths.tools_dir, exist_ok=True)
-        configure_logging(paths.log_file)
 
         bus        = EventBus()
         config_mgr = ConfigManager(paths.config_file)

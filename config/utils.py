@@ -33,8 +33,8 @@ def download_display_name(url: str) -> str:
             dn = parse_qs(urlparse(u).query).get("dn", [""])[0]
             if dn:
                 return unquote(dn)
-        except Exception:
-            pass
+        except ValueError:
+            pass  # некорректный magnet (urlparse) — показываем ссылку как есть
     # Локальный .torrent/.metalink — показываем имя файла, а не весь путь.
     if u.lower().endswith((".torrent", ".metalink")):
         return os.path.basename(u.replace("\\", "/")) or u

@@ -1,0 +1,54 @@
+"""Файловый лог: свои записи, сторонние библиотеки, ошибки фоновых задач Flet."""
+
+import concurrent.futures
+import logging
+
+import pytest
+
+from app_logging import configure_logging, get_logger
+
+
+@pytest.fixture
+def log_file(tmp_path):
+    path = tmp_path / "logs" / "savemedia.log"
+    handler = configure_logging(str(path))
+    yield path
+    logging.getLogger().removeHandler(handler)
+    handler.close()
+
+
+def _read(path) -> str:
+    return path.read_text(encoding="utf-8")
+
+
+def test_own_info_and_foreign_warnings_reach_file(log_file):
+    get_logger("aria2c").info("own info")
+    logging.getLogger("flet").info("foreign info")
+    logging.getLogger("flet").warning("foreign warning")
+
+    text = _read(log_file)
+    assert "[INFO] [aria2c] own info" in text
+    assert "foreign info" not in text
+    assert "[WARNING] [flet] foreign warning" in text
+
+
+def test_background_task_exception_is_logged(log_file):
+    # Flet 0.86 page.run_task пробрасывает исключение задачи в done-callback
+    # concurrent.futures — его пишет логгер concurrent.futures.
+    future = concurrent.futures.Future()
+
+    def boom(_f):
+        raise RuntimeError("task exploded")
+
+    future.add_done_callback(boom)
+    future.set_result(None)
+
+    text = _read(log_file)
+    assert "[concurrent.futures]" in text
+    assert "RuntimeError: task exploded" in text
+
+
+def test_reconfigure_keeps_single_handler(log_file):
+    configure_logging(str(log_file))
+    ours = [h for h in logging.getLogger().handlers if getattr(h, "_savemedia", False)]
+    assert len(ours) == 1

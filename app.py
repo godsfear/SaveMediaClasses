@@ -13,6 +13,8 @@ from events import (
     SettingsChangedEvent, LanguageChangedEvent, ThemeChangedEvent,
     ResumeDownloadEvent, AppClosingEvent,
 )
+from i18n import Locale
+from paths import AppPaths
 from screens.history_screen import HistoryScreen
 from screens.main_screen import MainScreen
 from screens.settings_screen import SettingsScreen
@@ -28,8 +30,35 @@ def _is_session_closed(exc: Exception) -> bool:
 
 class SaveMediaApp:
 
+    def __init__(self, paths: AppPaths) -> None:
+        self._paths = paths
+
     async def main(self, page: ft.Page) -> None:
         log = get_logger("app")
+        try:
+            await self._run(page, log)
+        except Exception as exc:
+            # Окно стартует скрытым (hide_window_on_start): без этого сбой при
+            # старте оставил бы невидимый процесс без единого признака ошибки.
+            log.exception("Startup failed")
+            self._show_startup_error(page, exc, log)
+
+    def _show_startup_error(self, page: ft.Page, exc: Exception, log) -> None:
+        try:
+            text = Locale.load().fmt("err_startup", error=exc, log=self._paths.log_file)
+        except Exception:
+            text = f"SaveMedia failed to start: {exc}\n\nLog: {self._paths.log_file}"
+        try:
+            page.appbar = None
+            page.bottom_appbar = None
+            page.controls.clear()
+            page.add(ft.Text(text, selectable=True))
+            page.window.visible = True
+            page.update()
+        except Exception:
+            log.exception("Failed to show startup error")
+
+    async def _run(self, page: ft.Page, log) -> None:
 
         # ── Тема страницы ─────────────────────────────────────────────────────
         # page.theme (seed от accent_color) и theme_mode выставляет
@@ -49,7 +78,7 @@ class SaveMediaApp:
                     log.exception("Failed to page.update")
 
         # ── DI ────────────────────────────────────────────────────────────────
-        svc = Services.create(safe_update, page.run_task)
+        svc = Services.create(self._paths, safe_update, page.run_task)
 
         # Срок хранения истории: чистим финальные записи старше лимита при старте.
         svc.db.purge_older_than(svc.state.history_keep_days)
