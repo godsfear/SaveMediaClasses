@@ -123,8 +123,8 @@ class SettingsScreen(ThemeTarget, I18nTarget):
             error = None if proxy else self._s.proxy_required
         except ValueError:
             proxy, error = "", self._s.proxy_invalid
-        if self.proxy_input.error_text != error:
-            self.proxy_input.error_text = error
+        if self.proxy_input.error != error:
+            self.proxy_input.error = error
             self._safe_update()
         return proxy
 
