@@ -261,6 +261,7 @@ class YtDlpProvider(_SubprocessProvider):
     def __init__(self, paths, resolver: ToolResolver | None = None) -> None:
         super().__init__(paths, resolver)
         self._final_path = ""
+        self._is_playlist = False
 
     # ── DownloadProvider protocol ─────────────────────────────────────────────
 
@@ -272,7 +273,7 @@ class YtDlpProvider(_SubprocessProvider):
                 return
 
     def final_path(self) -> str:
-        return self._final_path
+        return "" if self._is_playlist else self._final_path
 
     def resolve_exe(self) -> str:
         return self._resolver.resolve("yt-dlp").path
@@ -301,9 +302,21 @@ class YtDlpProvider(_SubprocessProvider):
                 args.extend([flag, value.format(location.path)])
         return args
 
+    def _common_args(self, s: DownloadSnapshot) -> list[str]:
+        """Общее для загрузки и запроса метаданных. --encoding utf-8: без него
+        yt-dlp пишет в pipe в кодировке ANSI (cp1251) и молча выбрасывает
+        непредставимые символы (эмодзи, ｜：？ из имён файлов) — путь из вывода
+        не совпадал с реальным файлом и «Открыть файл» не появлялась."""
+        return ["--encoding", "utf-8", *self._network_args(s), *self._tool_args()]
+
     def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
         s    = snapshot
-        args = [exe, *self._network_args(s), *self._tool_args()]
+        args = [exe, *self._common_args(s)]
+        # Плейлист даёт много файлов — «итоговый путь» у него не один (LSP:
+        # final_path — файл одиночной загрузки или пусто). Решаем по снимку:
+        # склейка bv+ba тоже печатает несколько строк Destination.
+        self._is_playlist = bool(s.playlist_enabled and is_playlist_url(s.url))
+        self._final_path = ""
 
         args.append(s.playlist_flag_on if s.playlist_enabled else s.playlist_flag_off)
 
@@ -383,7 +396,7 @@ class YtDlpProvider(_SubprocessProvider):
         proxy_url = snapshot.proxy_url
         try:
             result = await run_process(
-                [exe, *self._network_args(snapshot), *self._tool_args(),
+                [exe, *self._common_args(snapshot),
                  "--dump-single-json", "--no-playlist", url],
                 timeout=meta_timeout, env=self._resolver.process_env(),
                 stderr=subprocess.DEVNULL,

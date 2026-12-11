@@ -107,7 +107,7 @@ def test_ytdlp_build_command_proxy_cookies_audio(paths):
              cookies_enabled=True, cookies_browser="firefox",
              audio_only=True)
     cmd = p.build_command("yt-dlp.exe", s)
-    assert ["--proxy", "socks5://127.0.0.1:1080"] == cmd[1:3]
+    assert ["--proxy", "socks5://127.0.0.1:1080"] == cmd[3:5]   # после --encoding utf-8
     assert "--cookies-from-browser" in cmd and "firefox" in cmd
     assert "-x" in cmd                       # audio_flags вместо extra_args
     assert "bestvideo+bestaudio/best" not in cmd
@@ -330,6 +330,33 @@ def test_ytdlp_observe_line_tracks_final_path(paths):
     p.observe_line("[download]  45.0% of 10MiB")              # прогресс не путает
     p.observe_line(r'[Merger] Merging formats into "C:\dl\video.mp4"')
     assert p.final_path() == r"C:\dl\video.mp4"               # последняя фаза побеждает
+
+
+def test_ytdlp_merged_video_keeps_final_path_but_playlist_has_none(paths):
+    """Склейка bv+ba печатает ДВЕ строки Destination — путь при этом один.
+    У плейлиста файлов много — «итогового пути» нет (контракт final_path)."""
+    single = YtDlpProvider(paths, FakeResolver())
+    single.build_command("yt-dlp.exe", DownloadSnapshot.from_params("https://youtu.be/x", {}))
+    for line in (r"[download] Destination: C:\dl\v.f137.mp4",
+                 r"[download] Destination: C:\dl\v.f140.m4a",
+                 r'[Merger] Merging formats into "C:\dl\v.mp4"'):
+        single.observe_line(line)
+    assert single.final_path() == r"C:\dl\v.mp4"
+
+    playlist = YtDlpProvider(paths, FakeResolver())
+    playlist.build_command("yt-dlp.exe", DownloadSnapshot.from_params(
+        "https://www.youtube.com/playlist?list=PL1", {"playlist_enabled": True}))
+    playlist.observe_line(r"[download] Destination: C:\dl\PL\02 - b.mp4")
+    assert playlist.final_path() == ""
+
+
+def test_ytdlp_output_is_utf8_for_download_and_metadata(paths):
+    """Без --encoding utf-8 yt-dlp пишет в pipe в cp1251 и теряет эмодзи/｜ из путей."""
+    p = YtDlpProvider(paths, FakeResolver())
+    cmd = p.build_command("yt-dlp.exe", DownloadSnapshot.from_params("https://youtu.be/x", {}))
+    assert cmd[1:3] == ["--encoding", "utf-8"]
+    assert p._common_args(DownloadSnapshot.from_params("https://youtu.be/x", {}))[:2] == \
+        ["--encoding", "utf-8"]
 
 
 def test_ytdlp_observe_line_audio_and_existing(paths):
