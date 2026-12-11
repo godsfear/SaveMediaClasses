@@ -248,14 +248,11 @@ def test_cancel_during_process_start_still_kills_process(paths, monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(providers_module.asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(providers_module.subprocess, "run", lambda args, **kw: kills.append(args))
-    monkeypatch.setattr(providers_module.os, "getpgid", lambda pid: pid, raising=False)
-    monkeypatch.setattr(providers_module.os, "killpg", lambda pgid, sig: kills.append(pgid),
-                        raising=False)
+    monkeypatch.setattr(providers_module, "request_kill_tree", kills.append)
 
     asyncio.run(provider.run(["yt-dlp.exe"], lambda line: None, lambda rc: None))
 
-    assert len(kills) == 1
+    assert kills == [4242]
 
 
 # ── aria2c ────────────────────────────────────────────────────────────────────

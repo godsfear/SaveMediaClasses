@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import subprocess
 from typing import TYPE_CHECKING, Callable, Optional
 
 import httpx
@@ -52,6 +51,7 @@ from managers.tool_specs import (
     TOOL_VERSION_UNKNOWN, TOOL_VERSION_NEEDS_RUNTIME,
     STATUS_OK, classify_version, status_needs_update,
 )
+from managers.infra.process import run_process
 from managers.tool_resolver import ToolLocation, ToolOrigin, ToolResolver
 from managers.package_managers import package_manager_for
 
@@ -214,34 +214,20 @@ class ToolsManager:
         # (generic yt-dlp без Python упадёт с непонятной ошибкой вызова).
         if spec.missing_runtime():
             return TOOL_VERSION_NEEDS_RUNTIME
-        proc = None
         try:
-            startup = self._win_startupinfo()
-            command = binary.version_probe.render(path)
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                env=self._resolver.process_env(),
-                startupinfo=startup,
-            )
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-            if proc.returncode != 0:
-                self._log.warning(
-                    "Version probe failed for %s at %s (code %s): %s",
-                    binary.name, path, proc.returncode,
-                    out.decode("utf-8", errors="replace").strip(),
-                )
-                return TOOL_VERSION_CALL_ERROR
-            text = out.decode("utf-8", errors="replace").strip()
-            return spec.parse_version(binary, text) or TOOL_VERSION_CALL_ERROR
-        except Exception:
-            if proc is not None and proc.returncode is None:
-                proc.kill()
-                await proc.wait()
+            result = await run_process(binary.version_probe.render(path),
+                                       timeout=timeout, env=self._resolver.process_env())
+        except OSError:
             self._log.exception("Failed to get local version for %s", binary.name)
             return TOOL_VERSION_CALL_ERROR
+        if result.timed_out:
+            self._log.warning("Version probe timed out for %s at %s", binary.name, path)
+            return TOOL_VERSION_CALL_ERROR
+        if not result.ok:
+            self._log.warning("Version probe failed for %s at %s (code %s): %s",
+                              binary.name, path, result.returncode, result.text())
+            return TOOL_VERSION_CALL_ERROR
+        return spec.parse_version(binary, result.text()) or TOOL_VERSION_CALL_ERROR
 
     async def _fetch_remote(self, spec: ToolSpec, state: "AppState",
                             client: httpx.AsyncClient) -> str:
@@ -276,29 +262,19 @@ class ToolsManager:
             # получает remote version через свой HTTP endpoint.
             if not command:
                 continue
-            proc = None
             try:
-                proc = await asyncio.create_subprocess_exec(
-                    *command,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL,
-                    env=self._resolver.process_env(),
-                    startupinfo=self._win_startupinfo(),
-                )
-                output, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-                if proc.returncode != 0:
-                    continue
-                text = output.decode("utf-8", errors="replace")
-                for package_id in package_ids:
-                    result[(manager, package_id)] = \
-                        adapter.parse_available_version(text, package_id)
-            except Exception:
-                if proc is not None and proc.returncode is None:
-                    proc.kill()
-                    await proc.wait()
-                self._log.warning(
-                    "Package update check failed for %s", manager, exc_info=True)
+                run = await run_process(command, timeout=timeout,
+                                        env=self._resolver.process_env())
+            except OSError:
+                self._log.warning("Package update check failed for %s", manager, exc_info=True)
+                continue
+            if not run.ok:
+                self._log.warning("Package update check failed for %s (code %s, timed out %s)",
+                                  manager, run.returncode, run.timed_out)
+                continue
+            text = run.output.decode("utf-8", errors="replace")
+            for package_id in package_ids:
+                result[(manager, package_id)] = adapter.parse_available_version(text, package_id)
         return result
 
     # ── Установка / обновление ────────────────────────────────────────────────
@@ -390,40 +366,17 @@ class ToolsManager:
             command = spec.self_update_command(state, executable)
         if not command:
             return False
-        proc = None
+        env = self._resolver.process_env()
+        if proxy_url:
+            env["HTTP_PROXY"] = proxy_url
+            env["HTTPS_PROXY"] = proxy_url
         try:
-            env = self._resolver.process_env()
-            if proxy_url:
-                env["HTTP_PROXY"] = proxy_url
-                env["HTTPS_PROXY"] = proxy_url
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                stdin=subprocess.DEVNULL,
-                env=env,
-                startupinfo=self._win_startupinfo(),
-            )
-            output, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
-            if proc.returncode == 0:
-                return True
-            self._log.warning(
-                "System update failed for %s (code %s): %s",
-                spec.name, proc.returncode,
-                output.decode("utf-8", errors="replace").strip(),
-            )
-        except Exception:
-            if proc is not None and proc.returncode is None:
-                proc.kill()
-                await proc.wait()
+            run = await run_process(command, timeout=timeout, env=env)
+        except OSError:
             self._log.warning("System update failed for %s", spec.name, exc_info=True)
+            return False
+        if run.ok:
+            return True
+        self._log.warning("System update failed for %s (code %s, timed out %s): %s",
+                          spec.name, run.returncode, run.timed_out, run.text())
         return False
-
-
-    @staticmethod
-    def _win_startupinfo():
-        if os.name != "nt":
-            return None
-        startup = subprocess.STARTUPINFO()
-        startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        return startup

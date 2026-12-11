@@ -23,6 +23,7 @@ import flet as ft
 
 from app_logging import get_logger
 from config import hex_to_flet, severity_color
+from ui_utils import ProgressThrottle
 from controllers.i18n_target import I18nTarget
 from events import (
     DownloadPathChangedEvent, SettingsChangedEvent, StatusMessageEvent, ThemeChangedEvent,
@@ -71,7 +72,7 @@ class NavigationController(I18nTarget):
 
         # Последний релиз SaveMedia на GitHub: проверка при старте или из About.
         self._latest_release: AppRelease | None = None
-        self._update_pct = -1.0
+        self._update_throttle = ProgressThrottle()
 
         self._folder_picker = ft.FilePicker()
 
@@ -422,7 +423,7 @@ class NavigationController(I18nTarget):
         if self._svc.dm.has_running_processes():
             self._render_update(s.update_busy)
             return
-        self._update_pct = -1.0
+        self._update_throttle.reset()
         self._update_bar.value, self._update_bar.visible = 0.0, True
         self._render_update(s.update_downloading, busy=True)
         try:
@@ -440,9 +441,8 @@ class NavigationController(I18nTarget):
 
     def _on_update_progress(self, pct: "float | None") -> None:
         # Прогресс приходит на каждый чанк — перерисовываем не чаще, чем на 1%.
-        if pct is not None and pct - self._update_pct < 0.01:
+        if not self._update_throttle.should_emit(pct):
             return
-        self._update_pct = 1.0 if pct is None else pct
         self._update_bar.value = pct
         self._svc.safe_update()
 

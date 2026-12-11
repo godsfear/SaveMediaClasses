@@ -51,3 +51,24 @@ def fmt_duration(started: Optional[float], finished: Optional[float]) -> str:
     if secs < 60:
         return f"  •  {secs}с"
     return f"  •  {secs // 60}м {secs % 60}с"
+
+
+class ProgressThrottle:
+    """Пропускать обновление прогресса не чаще, чем на шаг (1% по умолчанию).
+
+    Загрузки шлют прогресс на каждый чанк (16–64 КБ) — перерисовка страницы на
+    каждый из них тормозит весь интерфейс. None (неопределённый прогресс) и
+    достижение 100% проходят всегда; reset() — перед новой операцией."""
+
+    def __init__(self, step: float = 0.01) -> None:
+        self._step = step
+        self._last: float | None = None
+
+    def reset(self) -> None:
+        self._last = None
+
+    def should_emit(self, pct: float | None) -> bool:
+        if pct is None or pct >= 1.0 or self._last is None or abs(pct - self._last) >= self._step:
+            self._last = pct
+            return True
+        return False

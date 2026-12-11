@@ -28,6 +28,7 @@ from config import (
     safe_str, magnet_btih, THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
     DEFAULT_ARIA2_PART_DIRNAME,
 )
+from managers.infra.process import request_kill_tree, run_process, spawn
 from managers.snapshot import DownloadSnapshot
 from managers.tool_resolver import ToolOrigin, ToolResolver
 
@@ -193,43 +194,15 @@ class _SubprocessProvider:
         self._cancel_requested = True
         if not self._proc or self._proc.returncode is not None:
             return
-        try:
-            if os.name == "nt":
-                # taskkill /T убивает процесс и все его дочерние (ffmpeg/aria2c и др.)
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(self._proc.pid)],
-                    capture_output=True,
-                )
-            else:
-                import signal
-                os.killpg(os.getpgid(self._proc.pid), signal.SIGTERM)
-        except Exception:
-            try:
-                self._proc.terminate()
-            except Exception:
-                get_logger(self.SOURCE_NAME).debug(
-                    "Failed to terminate process %s", self._proc.pid, exc_info=True)
+        # Дерево целиком (yt-dlp → ffmpeg/deno); без ожидания — вызывается из
+        # синхронных обработчиков UI (пауза/отмена), цикл событий не блокируем.
+        request_kill_tree(self._proc.pid)
 
     async def run(self, cmd_args: list[str],
                   on_line: Callable[[str], None],
                   on_finish: Callable[[int], None]) -> None:
-        startup = None
-        if os.name == "nt":
-            startup = subprocess.STARTUPINFO()
-            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-
-        env = self._resolver.process_env()
-
         self._cancel_requested = False
-        self._proc = await asyncio.create_subprocess_exec(
-            *cmd_args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            env=env,
-            startupinfo=startup,
-            # новая сессия = отдельная группа процессов; killpg убьёт процесс + детей разом
-            **({} if os.name == "nt" else {"start_new_session": True}),
-        )
+        self._proc = await spawn(cmd_args, env=self._resolver.process_env())
         if self._cancel_requested:
             # pause/cancel пришли во время создания процесса, когда _proc был пуст.
             self.cancel()
@@ -409,29 +382,16 @@ class YtDlpProvider(_SubprocessProvider):
         url = snapshot.url
         proxy_url = snapshot.proxy_url
         try:
-            startup = None
-            if os.name == "nt":
-                startup = subprocess.STARTUPINFO()
-                startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-
-            proc = await asyncio.create_subprocess_exec(
-                exe, *self._network_args(snapshot), *self._tool_args(),
-                "--dump-single-json", "--no-playlist", url,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-                env=self._resolver.process_env(),
-                startupinfo=startup,
+            result = await run_process(
+                [exe, *self._network_args(snapshot), *self._tool_args(),
+                 "--dump-single-json", "--no-playlist", url],
+                timeout=meta_timeout, env=self._resolver.process_env(),
+                stderr=subprocess.DEVNULL,
             )
-            try:
-                stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=meta_timeout)
-            except asyncio.TimeoutError:
-                proc.kill()
+            if not result.ok:          # таймаут (дерево уже убито) или ошибка yt-dlp
                 return b"", {}
 
-            if proc.returncode != 0:
-                return b"", {}
-
-            data = _json.loads(stdout.decode("utf-8", errors="replace"))
+            data = _json.loads(result.output.decode("utf-8", errors="replace"))
 
             # Берём лучший thumbnail URL
             thumbnails = data.get("thumbnails") or []
