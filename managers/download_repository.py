@@ -23,7 +23,6 @@ import json
 import sqlite3
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, fields
 from typing import Any, Dict, Generator, List, Optional
 
 from app_logging import get_logger
@@ -262,15 +261,7 @@ class DownloadRepository:
 
     def _on_started(self, e: DownloadStartedEvent) -> None:
         snap = e.snapshot
-        try:
-            # url хранится в отдельной колонке — не дублируем в params
-            snap_dict = asdict(snap)
-            snap_dict.pop("url", None)
-            params_json = json.dumps(snap_dict, ensure_ascii=False)
-        except TypeError:
-            d = vars(snap) if hasattr(snap, "__dict__") else {}
-            d.pop("url", None)
-            params_json = json.dumps(d)
+        params_json = json.dumps(snap.to_params(), ensure_ascii=False)
         try:
             with self._connect() as conn:
                 conn.execute(_INSERT, {

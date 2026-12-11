@@ -2,7 +2,6 @@
 сопутствующие записи (meta.title, превью), возобновление из истории."""
 
 from events import EventBus, DownloadAcceptedEvent, ResumeDownloadEvent
-from managers.download_orchestrator import DownloadOrchestrator
 from state import AppState
 from tests.fakes import FakeDB, FakeDM, make_orch
 
@@ -10,15 +9,17 @@ from tests.fakes import FakeDB, FakeDM, make_orch
 # ── Выбор провайдера и валидация ──────────────────────────────────────────────
 
 def test_resolve_tool_auto_routes_by_url():
-    assert DownloadOrchestrator.resolve_tool("magnet:?xt=urn:btih:abc", "auto") == "aria2c"
-    assert DownloadOrchestrator.resolve_tool("https://site/file.zip", "auto") == "aria2c"
-    assert DownloadOrchestrator.resolve_tool("https://youtube.com/watch?v=x", "auto") == "yt-dlp"
-    assert DownloadOrchestrator.resolve_tool("https://any", "aria2c") == "aria2c"
+    orch, _ = make_orch()
+    assert orch.resolve_tool("magnet:?xt=urn:btih:abc", "auto") == "aria2c"
+    assert orch.resolve_tool("https://site/file.zip", "auto") == "aria2c"
+    assert orch.resolve_tool("https://youtube.com/watch?v=x", "auto") == "yt-dlp"
+    assert orch.resolve_tool("https://any", "aria2c") == "aria2c"
 
 
 def test_is_valid_url_respects_selected_provider():
-    assert DownloadOrchestrator.is_valid_url("https://youtube.com/watch", "yt-dlp")
-    assert not DownloadOrchestrator.is_valid_url("not a url", "aria2c")
+    orch, _ = make_orch()
+    assert orch.is_valid_url("https://youtube.com/watch", "yt-dlp")
+    assert not orch.is_valid_url("not a url", "aria2c")
 
 
 # ── Исходы submit ─────────────────────────────────────────────────────────────
@@ -159,6 +160,7 @@ def test_retry_uses_current_cookies_and_proxy_but_keeps_snapshot_format():
                 "proxy_enabled": False, "audio_only": True}))
 
     snapshot, _ = dm.added[0]
-    assert (snapshot.cookies_enabled, snapshot.cookies_browser) == (True, "firefox")
+    assert (snapshot.options.cookies_enabled, snapshot.options.cookies_browser) == \
+        (True, "firefox")
     assert (snapshot.proxy_enabled, snapshot.proxy_address) == (True, "http://proxy:3128")
-    assert snapshot.audio_only is True           # формат — из исходного снимка
+    assert snapshot.options.audio_only is True   # формат — из исходного снимка

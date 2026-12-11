@@ -172,6 +172,7 @@
 - `DownloadSnapshot` = общие поля + `options` (frozen-dataclass опций провайдера). Params в истории получают версию (`"v": 2`); `from_params` читает оба формата.
 - **Все чтения params вне снимка** уходят через `from_params`/провайдера: теги (`history_screen.py:280-284`), папка (`:309-310`), ветка `rec.source == "aria2c"` (`:298`). Тест: записи старого и нового формата отображаются и возобновляются одинаково.
 - Контрактный тест, параметризованный всеми провайдерами + `FakeProvider`.
+- *Выполнение:* `should_log_line` реализован как `is_readout(line)` — провайдер лишь распознаёт строку-сводку, а политика «раз в N секунд при раздаче» остаётся у менеджера (она общая для всех провайдеров); `describe` — методы снимка `tags()`/`result_folder(extractor)` поверх опций провайдера; `supports_metadata` — флаг `SUPPORTS_METADATA` рядом с `SUPPORTS_PAUSE`.
 
 **3.3. Сценарии загрузок и истории — только через фасады** — A1, A4 (часть)
 - `DownloadOrchestrator` (фасад загрузок для экранов): `submit…`, `cancel`, `pause`, `resume`, `is_paused`, `capacity()` (занято/лимит), `has_running_processes()` (из 2.6), `seed(record)`, `stop_seed(task_id)`. Главный экран и история больше не обращаются к `dm` (сейчас `main_screen.py:647,715-748`, `history_screen.py:498,503`); `None` из `dm.add` → сообщение «нет aria2c»; дубль `from_params` + `replace` в истории удаляется.

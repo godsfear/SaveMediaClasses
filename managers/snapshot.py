@@ -1,59 +1,72 @@
 """
 managers/snapshot.py — неизменяемый снимок параметров загрузки.
 
-Выделен в отдельный модуль, чтобы его могли типизированно импортировать все
-слои (events, providers, download_manager, оркестратор, экраны) без циклических
-зависимостей: модуль зависит только от stdlib и нижнего слоя config (AppState —
-лишь под TYPE_CHECKING).
+Снимок = общие для всех провайдеров поля + options — опции КОНКРЕТНОГО
+провайдера (frozen-dataclass, наследник ProviderOptions; класс объявляет сам
+провайдер). Ядро (менеджер, оркестратор, история) знает только общие поля:
+новый провайдер приносит свои опции, ничего не меняя здесь.
+
+Зависит только от stdlib и нижнего слоя config (AppState — под TYPE_CHECKING).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING
+from dataclasses import asdict, dataclass, fields, replace
+from typing import TYPE_CHECKING, Any
 
 from config import normalize_proxy, safe_str
 
 if TYPE_CHECKING:
     from state import AppState
 
+# Формат params в истории: 2 — {"v": 2, общие поля…, "options": {…}};
+# без "v" — плоский словарь (записи ≤ 1.2.x: все поля снимка в корне).
+PARAMS_VERSION = 2
+
+
+@dataclass(frozen=True)
+class ProviderOptions:
+    """Опции провайдера в снимке. Подкласс — frozen-dataclass с дефолтами у
+    всех полей (старые/частичные записи истории не должны ронять разбор)."""
+
+    @classmethod
+    def from_state(cls, state: "AppState") -> "ProviderOptions":
+        return cls()
+
+    @classmethod
+    def from_params(cls, raw: Any) -> "ProviderOptions":
+        """Из сохранённого словаря: только известные поля (лишние — от других
+        провайдеров или старых версий — игнорируются)."""
+        raw = raw if isinstance(raw, dict) else {}
+        valid = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in raw.items() if k in valid})
+
+    def with_live(self, state: "AppState") -> "ProviderOptions":
+        """Поля, которые повтор/раздача берут из ТЕКУЩИХ настроек (после сбоя
+        пользователь мог, например, включить cookies). По умолчанию — нет таких."""
+        return self
+
+    def tags(self) -> list[str]:
+        """Ключи Strings тегов записи в истории (mp3, cookies, …)."""
+        return []
+
+    def result_folder(self, download_path: str, extractor: str) -> str:
+        """Папка, куда легли файлы (для «Открыть папку» в истории)."""
+        return download_path
+
 
 @dataclass(frozen=True)
 class DownloadSnapshot:
     """Неизменяемая копия параметров загрузки.
     Изменение настроек во время загрузки не затрагивает уже запущенные задачи."""
-    url:              str
-    download_path:    str
-    proxy_enabled:    bool
-    proxy_address:    str
-    cookies_enabled:  bool
-    cookies_browser:  str
-    playlist_enabled: bool
-    embed_metadata:   bool
-    audio_only:       bool
-    yt_dlp_args:      str
-    clean_titles:     bool
-    save_to_source:   bool
-    # Параметры инструмента из конфига (флаги CLI и шаблоны путей)
-    aria2_args:            str = ""   # фиксированные CLI-флаги aria2c (из Aria2cConfig)
-    aria2_seed_args:       str = ""   # флаги режима раздачи (seed)
-    aria2_part_dirname:    str = ".part"
-    seed:                  bool = False  # запуск в режиме раздачи (не скачивания)
-    cookies_flag:          str = "--cookies-from-browser"
-    playlist_flag_on:      str = "--yes-playlist"
-    playlist_flag_off:     str = "--no-playlist"
-    metadata_flags:        str = "--embed-metadata --embed-thumbnail"
-    audio_flags:           str = "-x --audio-format mp3 --audio-quality 0"
-    # Аргументы выбранного пресета качества ('' = best, формат решает extra_args).
-    # Разрешаются в момент снимка: при возобновлении из истории качество то же.
-    quality_args:          str = ""
-    # Аргументы выбранного режима субтитров ('' = без субтитров).
-    subtitles_args:        str = ""
-    clean_title_template:  str = "%(title)s.%(ext)s"
-    title_id_template:     str = "%(title)s [%(id)s].%(ext)s"
-    playlist_dir_template: str = "%(playlist_title)s"
-    playlist_idx_prefix:   str = "%(playlist_index)s - "
-    source_dir_template:   str = "%(extractor_key)s"
+    url:           str
+    download_path: str = ""
+    proxy_enabled: bool = False
+    proxy_address: str = ""
+    # Режим жизненного цикла: раздача (бессрочная, без слота) — им живут
+    # менеджер и история, поэтому он общий, а не опция провайдера.
+    seed:          bool = False
+    options:       ProviderOptions = ProviderOptions()
 
     @property
     def proxy_url(self) -> str | None:
@@ -68,61 +81,48 @@ class DownloadSnapshot:
             return safe_str(self.proxy_address).strip() or None
 
     @classmethod
-    def from_state(cls, state: "AppState", url: str) -> "DownloadSnapshot":
-        """Собрать неизменяемый снимок из текущего AppState.
+    def from_state(cls, state: "AppState", url: str,
+                   options_cls: type[ProviderOptions] = ProviderOptions) -> "DownloadSnapshot":
+        """Снимок текущих настроек для провайдера с опциями options_cls."""
+        return cls(url=url, download_path=state.download_path,
+                   proxy_enabled=state.proxy_enabled, proxy_address=state.proxy_address,
+                   options=options_cls.from_state(state))
 
-        Знание внутренних имён флагов/шаблонов yt-dlp-параметров локализовано
-        здесь, а не у вызывающего (DownloadOrchestrator): ему достаточно
-        вызвать from_state(state, url). Доступ к параметрам — через
-        типизированный аксессор state.ytdlp, поэтому строковых имён
-        инструментов тут тоже нет.
-        """
-        p = state.ytdlp.parameters
-        a = state.aria2c.parameters
-        return cls(
-            url=url,
-            download_path=state.download_path,
-            aria2_args=a.download,
-            aria2_seed_args=a.seed,
-            aria2_part_dirname=a.part_dirname,
-            proxy_enabled=state.proxy_enabled,
-            proxy_address=state.proxy_address,
-            cookies_enabled=p.cookies.state,
-            cookies_browser=p.cookies.browser,
-            playlist_enabled=p.playlist.state,
-            embed_metadata=p.embed_metadata.state,
-            audio_only=p.audio_only.state,
-            yt_dlp_args=p.extra_args.value,
-            clean_titles=p.clean_titles.state,
-            save_to_source=p.save_to_source.state,
-            cookies_flag=p.cookies.flag,
-            playlist_flag_on=p.playlist.flag_on,
-            playlist_flag_off=p.playlist.flag_off,
-            metadata_flags=p.embed_metadata.args,
-            audio_flags=p.audio_only.args,
-            quality_args=p.quality.selected_args(),
-            subtitles_args=p.subtitles.selected_args(state.language),
-            clean_title_template=p.clean_titles.template_on,
-            title_id_template=p.clean_titles.template_off,
-            playlist_dir_template=p.playlist.dir_template,
-            playlist_idx_prefix=p.playlist.idx_prefix,
-            source_dir_template=p.save_to_source.dir_template,
-        )
+    def with_live(self, state: "AppState") -> "DownloadSnapshot":
+        """Повтор/раздача из истории: прокси и «живые» опции — из текущих
+        настроек; формат, путь и шаблоны — из исходного снимка."""
+        return replace(self, proxy_enabled=state.proxy_enabled,
+                       proxy_address=state.proxy_address,
+                       options=self.options.with_live(state))
+
+    def tags(self) -> list[str]:
+        """Ключи Strings тегов записи в истории."""
+        return [*self.options.tags(), *(["tag_proxy"] if self.proxy_enabled else [])]
+
+    def result_folder(self, extractor: str) -> str:
+        """Папка с результатом («Открыть папку» в истории)."""
+        return self.options.result_folder(self.download_path, extractor)
+
+    # ── Сохранение в историю ──────────────────────────────────────────────────
+
+    def to_params(self) -> dict[str, Any]:
+        """params для БД (url хранится отдельной колонкой)."""
+        return {"v": PARAMS_VERSION, "download_path": self.download_path,
+                "proxy_enabled": self.proxy_enabled, "proxy_address": self.proxy_address,
+                "seed": self.seed, "options": asdict(self.options)}
 
     @classmethod
-    def from_params(cls, url: str, params: dict) -> "DownloadSnapshot":
-        """Восстановить снимок из сохранённого в БД params (asdict без url) — для
-        возобновления/раздачи из истории. Берём только известные поля; для
-        отсутствующих обязательных подставляем безопасные дефолты (старые/частичные
-        записи не должны ронять реконструкцию)."""
-        valid = {f.name for f in fields(cls)}
-        kw = {k: v for k, v in (params or {}).items() if k in valid and k != "url"}
-        required_defaults = dict(
-            download_path="", proxy_enabled=False, proxy_address="",
-            cookies_enabled=False, cookies_browser="none", playlist_enabled=False,
-            embed_metadata=False, audio_only=False, yt_dlp_args="",
-            clean_titles=False, save_to_source=False,
+    def from_params(cls, url: str, params: Any,
+                    options_cls: type[ProviderOptions] = ProviderOptions) -> "DownloadSnapshot":
+        """Снимок из params истории — новый формат или плоский (≤ 1.2.x: поля
+        опций лежат в корне под теми же именами). Отсутствующее — дефолты."""
+        params = params if isinstance(params, dict) else {}
+        raw_options = params.get("options") if params.get("v") == PARAMS_VERSION else params
+        return cls(
+            url=url,
+            download_path=safe_str(params.get("download_path")),
+            proxy_enabled=bool(params.get("proxy_enabled", False)),
+            proxy_address=safe_str(params.get("proxy_address")),
+            seed=bool(params.get("seed", False)),
+            options=options_cls.from_params(raw_options),
         )
-        for k, v in required_defaults.items():
-            kw.setdefault(k, v)
-        return cls(url=url, **kw)

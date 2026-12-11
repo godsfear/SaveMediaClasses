@@ -28,6 +28,7 @@ from managers.download_orchestrator import DownloadOrchestrator
 from managers.download_repository import DownloadRepository
 from managers.history_service import HistoryService
 from managers.notifiers import Notifier, platform_notifier
+from managers.providers import ProviderRegistry
 from managers.thumbnails import ThumbnailService
 from managers.tools_manager import ToolsManager
 from managers.tool_resolver import ToolResolver
@@ -46,6 +47,7 @@ class Services:
     config_mgr: ConfigManager
     tools:      ToolsManager
     tool_resolver: ToolResolver
+    providers:  ProviderRegistry
     dm:         DownloadManager
     thumbs:     ThumbnailService
     # Оркестратор загрузок: проверки перед запуском, постановка в dm,
@@ -77,7 +79,6 @@ class Services:
         paths — единый источник путей (определяется один раз в main.py; там же
         настраиваются лог и Locale). task_runner — планировщик coroutine
         (в app.py: page.run_task)."""
-        from managers.providers import provider_factories, DEFAULT_PROVIDER
 
         os.makedirs(paths.tools_dir, exist_ok=True)
 
@@ -94,17 +95,17 @@ class Services:
             tool_resolver.prefer_managed(filename)
         tools      = ToolsManager(paths, tool_resolver)
         db         = DownloadRepository(db_path=paths.db_file, bus=bus)
+        providers  = ProviderRegistry(paths, tool_resolver)
         dm         = DownloadManager(
-            provider_factories=provider_factories(paths, tool_resolver),
-            default_provider=DEFAULT_PROVIDER,
+            providers=providers,
             bus=bus,
             task_runner=task_runner,
             max_parallel=lambda: state.max_parallel,
         )
-        thumbs     = ThumbnailService(paths=paths, bus=bus, db=db, state=state,
-                                      resolver=tool_resolver)
+        thumbs     = ThumbnailService(providers=providers, bus=bus, db=db, state=state)
         downloads  = DownloadOrchestrator(bus=bus, state=state, dm=dm, db=db,
-                                          thumbs=thumbs, task_runner=task_runner)
+                                          thumbs=thumbs, task_runner=task_runner,
+                                          providers=providers)
 
         return Services(
             paths=paths,
@@ -113,6 +114,7 @@ class Services:
             config_mgr=config_mgr,
             tools=tools,
             tool_resolver=tool_resolver,
+            providers=providers,
             dm=dm,
             thumbs=thumbs,
             downloads=downloads,

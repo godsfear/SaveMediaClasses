@@ -3,7 +3,7 @@ ClipboardController — слежение за буфером обмена.
 
 Ответственность:
   - Фоновый опрос буфера (page.clipboard), пока включён state.clipboard_watch.
-  - Распознавание ссылок на загрузку (extract_download_urls) и публикация
+  - Распознавание ссылок на загрузку (ProviderRegistry.extract_urls) и публикация
     ClipboardUrlEvent — поле URL пополняет сам MainScreen по подписке.
   - Windows: перехват СКОПИРОВАННЫХ ФАЙЛОВ (Ctrl+C в проводнике кладёт
     CF_HDROP-список путей, а не текст — Flet его не видит). Пути фильтруются
@@ -28,7 +28,6 @@ import flet as ft
 from app_logging import get_logger
 from config import CLIPBOARD_POLL_SECONDS, CLIPBOARD_MAX_CHARS, safe_str
 from events import AppClosingEvent, ClipboardUrlEvent
-from managers.providers import extract_download_urls
 
 if TYPE_CHECKING:
     from services import Services
@@ -119,13 +118,13 @@ class ClipboardController:
                             last_files = files
                             # Тот же валидатор, что и для текста: из скопированных
                             # файлов проходят только задания (.torrent/.metalink).
-                            tasks = extract_download_urls("\n".join(files))
+                            tasks = self._svc.providers.extract_urls("\n".join(files))
                             if tasks:
                                 self._svc.bus.emit(ClipboardUrlEvent(urls=tuple(tasks)))
                         if text and text != last_text:
                             last_text = text
                             if len(text) <= CLIPBOARD_MAX_CHARS:
-                                urls = extract_download_urls(text)
+                                urls = self._svc.providers.extract_urls(text)
                                 if urls:
                                     self._svc.bus.emit(ClipboardUrlEvent(urls=tuple(urls)))
                 was_enabled = enabled

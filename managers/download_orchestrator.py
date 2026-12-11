@@ -2,7 +2,7 @@
 managers/download_orchestrator.py — оркестрация запуска загрузок.
 
 Решения уровня приложения, ранее жившие в MainScreen:
-  • выбор провайдера для ссылки (auto → реестр, resolve_provider_for_url);
+  • выбор провайдера для ссылки (auto → ProviderRegistry.resolve_for_url);
   • проверки перед запуском: валидность URL, свободные слоты, дубль активной
     загрузки, повтор уже скачанного (по истории);
   • сборка снимка параметров и постановка задачи в DownloadManager;
@@ -22,28 +22,17 @@ from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from app_logging import get_logger
-from config import download_display_name
 from events import DownloadAcceptedEvent, ResumeDownloadEvent, StatusMessageEvent
 from i18n import Locale
-from managers.providers import (
-    PROVIDERS, DEFAULT_PROVIDER, Aria2cProvider,
-    resolve_provider_for_url, torrent_name,
-)
 from managers.snapshot import DownloadSnapshot
 
 if TYPE_CHECKING:
     from events import EventBus
     from managers.download_manager import DownloadManager
     from managers.download_repository import DownloadRecord, DownloadRepository
+    from managers.providers import ProviderRegistry
     from managers.thumbnails import ThumbnailService
     from state import AppState
-
-
-# Поля снимка, которые повтор из истории берёт из ТЕКУЩИХ настроек: после сбоя
-# пользователь мог включить cookies или поправить прокси. На частичные файлы
-# они не влияют; формат, путь и шаблоны остаются из исходного снимка.
-_LIVE_RETRY_FIELDS = ("proxy_enabled", "proxy_address",
-                      "cookies_enabled", "cookies_browser", "cookies_flag")
 
 
 @dataclass(frozen=True)
@@ -73,9 +62,10 @@ class DownloadOrchestrator:
 
     def __init__(self, bus: "EventBus", state: "AppState", dm: "DownloadManager",
                  db: "DownloadRepository | None", thumbs: "ThumbnailService",
-                 task_runner: Callable[..., Any]) -> None:
+                 task_runner: Callable[..., Any], providers: "ProviderRegistry") -> None:
         """task_runner — планировщик coroutine (в app.py: page.run_task);
         нужен для фонового получения превью."""
+        self._providers   = providers
         self._bus         = bus
         self._state       = state
         self._dm          = dm
@@ -89,23 +79,29 @@ class DownloadOrchestrator:
 
     # ── Выбор провайдера и имени ──────────────────────────────────────────────
 
-    @staticmethod
-    def resolve_tool(url: str, selected: str) -> str:
+    @property
+    def tools(self) -> tuple[str, ...]:
+        """Ключи провайдеров — варианты выбора загрузчика (кроме "auto")."""
+        return self._providers.keys
+
+    def resolve_tool(self, url: str, selected: str) -> str:
         """Конкретный провайдер для ссылки: "auto" решает реестр, иначе — выбор."""
-        return resolve_provider_for_url(url) if selected == "auto" else selected
+        return self._providers.resolve_for_url(url) if selected == "auto" else selected
 
-    @classmethod
-    def is_valid_url(cls, url: str, selected: str) -> bool:
+    def is_valid_url(self, url: str, selected: str) -> bool:
         """Валидна ли ссылка для провайдера, который её получит."""
-        return PROVIDERS[cls.resolve_tool(url, selected)].is_valid_url(url)
+        return self._providers.get(self.resolve_tool(url, selected)).is_valid_url(url)
 
-    @staticmethod
-    def download_name(url: str) -> str:
-        """Имя для карточки/истории. Для .torrent — реальное имя из метаданных
-        торрента (info.name), не из имени файла; иначе — общий резолвер."""
-        if url.lower().endswith(".torrent"):
-            return torrent_name(url) or download_display_name(url)
-        return download_display_name(url)
+    def _snapshot(self, url: str, tool: str) -> DownloadSnapshot:
+        return DownloadSnapshot.from_state(self._state, url, self._providers.get(tool).Options)
+
+    def describe(self, rec: "DownloadRecord") -> DownloadSnapshot:
+        """Снимок записи истории (params любого формата) — для тегов и папки."""
+        return DownloadSnapshot.from_params(rec.url, rec.params,
+                                            self._providers.get(rec.source).Options)
+
+    def supports_metadata(self, tool: str) -> bool:
+        return self._providers.get(tool).SUPPORTS_METADATA
 
     # ── Постановка загрузок ───────────────────────────────────────────────────
 
@@ -113,7 +109,7 @@ class DownloadOrchestrator:
         """Одна ссылка: полный набор проверок, включая повтор по истории
         (по URL/контент-хешу, без учёта source)."""
         tool = self.resolve_tool(url, selected)
-        if not PROVIDERS[tool].is_valid_url(url):
+        if not self._providers.get(tool).is_valid_url(url):
             return SubmitOutcome("invalid")
         if self._dm.at_capacity:
             return SubmitOutcome("at_capacity")
@@ -135,28 +131,30 @@ class DownloadOrchestrator:
         started, leftover, proxy_refused = 0, [], ""
         for url in urls:
             tool = self.resolve_tool(url, selected)
+            provider = self._providers.get(tool)
             if (self._dm.at_capacity
-                    or not PROVIDERS[tool].is_valid_url(url)
+                    or not provider.is_valid_url(url)
                     or self._dm.is_active_url(url)):
                 leftover.append(url)
                 continue
-            snapshot = DownloadSnapshot.from_state(self._state, url)
-            if not PROVIDERS[tool].supports_proxy(snapshot.proxy_url):
+            snapshot = self._snapshot(url, tool)
+            if not provider.supports_proxy(snapshot.proxy_url):
                 leftover.append(url)
                 proxy_refused = tool
                 continue
-            if self.launch(snapshot, tool, self.download_name(url)) is None:
+            if self.launch(snapshot, tool, provider.display_name(url)) is None:
                 leftover.append(url)
                 continue
             started += 1
         return BatchOutcome(started, leftover, proxy_refused)
 
     def _start(self, url: str, tool: str) -> SubmitOutcome:
-        snapshot = DownloadSnapshot.from_state(self._state, url)
-        if not PROVIDERS[tool].supports_proxy(snapshot.proxy_url):
+        provider = self._providers.get(tool)
+        snapshot = self._snapshot(url, tool)
+        if not provider.supports_proxy(snapshot.proxy_url):
             # Отказ, а не загрузка напрямую: пользователь включил прокси.
             return SubmitOutcome("proxy_unsupported", tool=tool)
-        task_id = self.launch(snapshot, tool, self.download_name(url))
+        task_id = self.launch(snapshot, tool, provider.display_name(url))
         if task_id is None:
             return SubmitOutcome("no_exe", tool=tool)
         return SubmitOutcome("started", task_id=task_id, tool=tool)
@@ -165,19 +163,20 @@ class DownloadOrchestrator:
         """Запустить загрузку по готовому снимку: задача в менеджер + событие для
         UI. Общий путь для нового скачивания и возобновления из истории.
         None — исполняемый файл провайдера не найден."""
+        provider = self._providers.get(tool)
         task_id = self._dm.add(snapshot, provider_key=tool)
         if task_id is None:
             return None
         # Провайдер без метаданных (aria2c) — имя в историю как meta.title.
-        if not self._thumbs.supports(tool) and self._db is not None:
+        if not provider.SUPPORTS_METADATA and self._db is not None:
             self._db.save_meta(task_id, {"title": title})
         self._bus.emit(DownloadAcceptedEvent(
             task_id=task_id, title=title, source=tool,
-            pausable=PROVIDERS[tool].SUPPORTS_PAUSE,
+            pausable=provider.SUPPORTS_PAUSE,
         ))
         # Превью качает сервис; готовая картинка придёт ThumbnailReadyEvent.
-        if self._thumbs.supports(tool):
-            self._task_runner(self._thumbs.fetch, task_id, snapshot)
+        if provider.SUPPORTS_METADATA:
+            self._task_runner(self._thumbs.fetch, task_id, snapshot, tool)
         return task_id
 
     # ── Возобновление из истории ──────────────────────────────────────────────
@@ -194,21 +193,23 @@ class DownloadOrchestrator:
         if self._dm.is_active_url(e.url):
             self._log.info("Resume skipped, URL is already downloading: %s", e.url)
             return
-        current = DownloadSnapshot.from_state(self._state, e.url)
+        tool = e.source if e.source in self._providers else self._providers.default
+        provider = self._providers.get(tool)
         try:
-            snapshot = DownloadSnapshot.from_params(e.url, e.params or {})
-            snapshot = replace(snapshot, **{f: getattr(current, f) for f in _LIVE_RETRY_FIELDS})
+            # Прокси и «живые» опции (cookies) — из текущих настроек: после сбоя
+            # их могли поправить; формат, путь и шаблоны — из исходного снимка.
+            snapshot = DownloadSnapshot.from_params(
+                e.url, e.params, provider.Options).with_live(self._state)
         except Exception:
             self._log.warning("Failed to rebuild snapshot for resume: %s", e.url, exc_info=True)
-            snapshot = current
-        tool = e.source if e.source in PROVIDERS else DEFAULT_PROVIDER
-        if not PROVIDERS[tool].supports_proxy(snapshot.proxy_url):
+            snapshot = self._snapshot(e.url, tool)
+        if not provider.supports_proxy(snapshot.proxy_url):
             # Запись остаётся «незавершённой»: после смены прокси её можно
             # возобновить (докачка из той же .part).
             self._log.warning("Resume refused, %s cannot use proxy %s", tool, snapshot.proxy_url)
             self._report_proxy_refusal(tool)
             return
-        if self.launch(snapshot, tool, e.title or self.download_name(e.url)) is None:
+        if self.launch(snapshot, tool, e.title or provider.display_name(e.url)) is None:
             # exe не найден — прежняя запись остаётся в истории.
             self._log.warning("Resume failed, %s executable not found: %s", tool, e.url)
             return
@@ -227,14 +228,13 @@ class DownloadOrchestrator:
         перейдёт в 'seeding'). Снимок — из params, но прокси/cookies текущие
         (как у повтора); контент ищется там, где он реально лежит (при конфликте
         имён — «name (N)»), а не в исходной папке загрузки."""
-        tool = rec.source if rec.source in PROVIDERS else "aria2c"
-        current = DownloadSnapshot.from_state(self._state, rec.url)
-        snapshot = DownloadSnapshot.from_params(rec.url, rec.params)
-        snapshot = replace(
-            snapshot, **{f: getattr(current, f) for f in _LIVE_RETRY_FIELDS},
-            seed=True, aria2_seed_args=self._state.aria2c.parameters.seed,
-            download_path=Aria2cProvider.seed_dir(snapshot.download_path, rec.file_path))
-        if not PROVIDERS[tool].supports_proxy(snapshot.proxy_url):
+        tool = rec.source if rec.source in self._providers else self._providers.default
+        provider = self._providers.get(tool)
+        snapshot = DownloadSnapshot.from_params(
+            rec.url, rec.params, provider.Options).with_live(self._state)
+        snapshot = replace(snapshot, seed=True, download_path=provider.seed_dir(
+            snapshot.download_path, rec.file_path))
+        if not provider.supports_proxy(snapshot.proxy_url):
             return SubmitOutcome("proxy_unsupported", tool=tool)
         if self._dm.add(snapshot, provider_key=tool, task_id=rec.task_id) is None:
             return SubmitOutcome("no_exe", tool=tool)
@@ -247,11 +247,13 @@ class DownloadOrchestrator:
     # ── Обслуживание ──────────────────────────────────────────────────────────
 
     def clean_temp(self) -> tuple[int, int]:
-        """Удалить временные .part-подпапки aria2c, кроме активных загрузок.
-        Возвращает (удалено папок, освобождено байт). Экран настроек зовёт это
-        вместо прямого обращения к классу провайдера."""
-        return Aria2cProvider.clean_temp_dirs(
-            self._state.download_path,
-            exclude=self._dm.active_temp_dirs(),
-            part_dirname=self._state.aria2c.parameters.part_dirname,
-        )
+        """Удалить брошенные временные папки всех провайдеров, кроме активных
+        загрузок. Возвращает (удалено папок, освобождено байт)."""
+        exclude = self._dm.active_temp_dirs()
+        removed = freed = 0
+        for key in self._providers.keys:
+            cls = self._providers.get(key)
+            r, f = cls.clean_temp(self._state.download_path, exclude,
+                                  cls.Options.from_state(self._state))
+            removed, freed = removed + r, freed + f
+        return removed, freed

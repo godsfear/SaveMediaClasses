@@ -2,7 +2,7 @@
 DownloadManager — владеет очередью загрузок.
 
 Не знает про yt-dlp, aria2c или любой другой конкретный инструмент.
-Работает только через протокол DownloadProvider.
+Работает только через DownloadProvider и ProviderRegistry.
 """
 
 import asyncio
@@ -36,7 +36,7 @@ from events import (
 )
 
 if TYPE_CHECKING:
-    from managers.providers import DownloadProvider
+    from managers.providers import DownloadProvider, ProviderRegistry
 
 # (async_fn, *args) — в Flet: page.run_task
 TaskRunner = Callable[..., Any]
@@ -70,22 +70,18 @@ class DownloadTask:
 class DownloadManager:
 
     def __init__(self,
-                 provider_factories: Dict[str, Callable[[], "DownloadProvider"]],
-                 default_provider: str,
+                 providers: "ProviderRegistry",
                  bus: EventBus,
                  task_runner: TaskRunner,
                  max_parallel: Optional[Callable[[], int]] = None) -> None:
         """
-        provider_factories — реестр {ключ: callable без аргументов → новый DownloadProvider}.
-            Пример: {"yt-dlp": lambda: YtDlpProvider(paths), "aria2c": lambda: Aria2cProvider(paths)}
-        default_provider — ключ провайдера по умолчанию (когда add() вызван без выбора).
+        providers — реестр провайдеров (create(key) → новый экземпляр на загрузку).
         task_runner — планировщик async-задач (в app.py: page.run_task).
         max_parallel — поставщик текущего лимита одновременных загрузок
             (в Services: lambda: state.max_parallel). Читается динамически:
             смена настройки применяется без пересоздания менеджера.
         """
-        self._provider_factories = provider_factories
-        self._default_provider   = default_provider
+        self._providers          = providers
         self._task_runner        = task_runner
         self._bus                = bus
         self._log                = get_logger("app")
@@ -104,9 +100,7 @@ class DownloadManager:
 
     def _make_provider(self, provider_key: Optional[str]) -> "DownloadProvider":
         """Создать провайдер по ключу; неизвестный/пустой ключ → провайдер по умолчанию."""
-        factory = self._provider_factories.get(provider_key or self._default_provider) \
-            or self._provider_factories[self._default_provider]
-        return factory()
+        return self._providers.create(provider_key)
 
     # ── Слоты параллельности ──────────────────────────────────────────────────
 
@@ -295,10 +289,9 @@ class DownloadManager:
                 provider.observe_line(line)   # провайдер собирает своё (финальный путь и т.п.)
                 pct = provider.parse_progress(line)
                 if pct is None:
-                    # При раздаче aria2 сыплет строки-readout (~1/с): и SEED, и фаза
-                    # метаданных magnet ([#gid 0B/0B …]). Любую такую строку ([#…)
+                    # При раздаче инструмент сыплет строки-сводки (~1/с) — их
                     # логируем редко; остальное (ошибки/notice) — как обычно.
-                    if task.seed and "[#" in line:
+                    if task.seed and provider.is_readout(line):
                         now = time.monotonic()
                         if now - task._last_seed_log < SEED_LOG_INTERVAL_SECONDS:
                             return

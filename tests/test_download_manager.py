@@ -12,12 +12,12 @@ from events import (
 )
 from managers.download_manager import DownloadManager
 from managers.snapshot import DownloadSnapshot
+from tests.fakes import FakeProvider, FakeRegistry
 
 
 def make_dm(limit_fn=None, bus=None):
     return DownloadManager(
-        provider_factories={},
-        default_provider="yt-dlp",
+        providers=FakeRegistry({}),
         bus=bus or EventBus(),
         task_runner=lambda *a: None,
         max_parallel=limit_fn,
@@ -85,64 +85,10 @@ def test_slot_released_frees_waiter():
 
 # ── Жизненный цикл попыток ────────────────────────────────────────────────────
 
-class FakeProvider:
-    """«Процесс» работает, пока тест не выставит release (cancel его не ускоряет)."""
-    SOURCE_NAME = "fake"
-    SUPPORTS_PAUSE = True
-
-    def __init__(self, fail_build=False):
-        self.release = asyncio.Event()
-        self.fail_build = fail_build
-        self.rc = 0                      # код возврата «процесса»
-        self.runs = self.running = self.max_running = self.cancels = 0
-
-    def resolve_exe(self):
-        return "fake.exe"
-
-    def build_command(self, exe, snapshot):
-        if self.fail_build:
-            raise ValueError("bad args")
-        return [exe]
-
-    def cancel(self):
-        self.cancels += 1
-
-    def temp_dir_for(self, snapshot):
-        return ""
-
-    def observe_line(self, line):
-        pass
-
-    def final_path(self):
-        return ""
-
-    def parse_progress(self, line):
-        return None
-
-    def format_status(self, line):
-        return line
-
-    def failure_reason(self, output):
-        return ""
-
-    @classmethod
-    def post_processing_tags(cls):
-        return []
-
-    async def run(self, cmd_args, on_line, on_finish):
-        self.runs += 1
-        self.running += 1
-        self.max_running = max(self.max_running, self.running)
-        await self.release.wait()
-        self.running -= 1
-        on_finish(self.rc)
-
-
 def make_live_dm(providers, bus, limit=5):
     """Менеджер с настоящим планировщиком корутин (как page.run_task)."""
     return DownloadManager(
-        provider_factories={key: (lambda p=p: p) for key, p in providers.items()},
-        default_provider=next(iter(providers)),
+        providers=FakeRegistry(providers),
         bus=bus,
         task_runner=lambda fn, *args: asyncio.ensure_future(fn(*args)),
         max_parallel=lambda: limit,
@@ -241,7 +187,7 @@ def test_history_record_is_created_on_accept():
     """INSERT истории — сразу в add(): meta и превью приходят раньше свободного слота."""
     bus, started = EventBus(), []
     bus.on(DownloadStartedEvent, started.append)
-    dm = DownloadManager({"fake": FakeProvider}, "fake", bus, task_runner=lambda *a: None)
+    dm = DownloadManager(FakeRegistry({"fake": FakeProvider}), bus, task_runner=lambda *a: None)
 
     task_id = dm.add(_snap())
 

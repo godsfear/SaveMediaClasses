@@ -31,10 +31,6 @@ from events import (
 from i18n import Locale, Strings
 from managers.download_orchestrator import SubmitOutcome
 from services import Services
-from managers.providers import PROVIDERS
-
-# Варианты в дропдауне: "auto" (выбор по ссылке) + ключи единого реестра провайдеров.
-_TOOL_OPTIONS = ("auto", *PROVIDERS)
 
 # Ключ браузера → i18n-ключ имени (единый реестр в config.COOKIE_BROWSERS).
 _COOKIE_LABEL_KEYS = dict(COOKIE_BROWSERS)
@@ -173,6 +169,8 @@ class MainScreen(ThemeTarget, I18nTarget):
         self._dm          = svc.dm
         self._bus         = svc.bus
         self._downloads   = svc.downloads   # решения о запуске — у оркестратора
+        # Варианты дропдауна: "auto" (выбор по ссылке) + ключи реестра провайдеров.
+        self._tool_options = ("auto", *svc.downloads.tools)
         self._log         = get_logger("app")
 
         self._cards: Dict[str, DownloadCard] = {}
@@ -396,7 +394,7 @@ class MainScreen(ThemeTarget, I18nTarget):
             label=s.downloader_label,
             border_radius=8, width=130,
             focused_border_color=ft.Colors.BLUE,
-            options=[ft.dropdown.Option(key) for key in _TOOL_OPTIONS],
+            options=[ft.dropdown.Option(key) for key in self._tool_options],
             value=self._state.download_tool,
             on_select=self._on_downloader_change,
         ))
@@ -520,7 +518,7 @@ class MainScreen(ThemeTarget, I18nTarget):
     def _selected_tool(self) -> str:
         """Выбор в дропдауне ("auto"|"yt-dlp"|"aria2c"); неизвестное → "auto"."""
         tool = safe_str(self.downloader_dropdown.value) or self._state.download_tool
-        return tool if tool in _TOOL_OPTIONS else "auto"
+        return tool if tool in self._tool_options else "auto"
 
     def _on_downloader_change(self, _) -> None:
         self._state.download_tool = self._selected_tool()

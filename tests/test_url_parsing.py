@@ -1,7 +1,9 @@
 """Тесты разбора многострочного поля URL (пакетная загрузка, буфер обмена)."""
 
 from config import parse_url_lines
-from managers.providers import extract_download_urls
+from managers.providers import ProviderRegistry
+
+extract_download_urls = ProviderRegistry(None).extract_urls
 
 
 def test_single_url():

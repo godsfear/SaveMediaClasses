@@ -24,7 +24,7 @@ from events import (
     StatusMessageEvent,
 )
 from i18n import Locale, Strings
-from managers.download_repository import DownloadRecord, DownloadRepository
+from managers.download_repository import DownloadRecord
 from services import Services
 
 # Карта статус → токен темы живёт в config (DOWNLOAD_STATUS_TOKENS);
@@ -281,12 +281,9 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
         url_short = rec.url if len(rec.url) <= 58 else rec.url[:55] + "…"
 
-        # Теги
-        p    = rec.params
-        tags = []
-        if p.get("audio_only"):      tags.append(s.tag_mp3)
-        if p.get("proxy_enabled"):   tags.append(s.tag_proxy)
-        if p.get("cookies_enabled"): tags.append(s.tag_cookies)
+        # Теги и папка — из снимка записи (params любого формата читает провайдер).
+        snap = self._downloads.describe(rec)
+        tags = [getattr(s, key) for key in snap.tags()]
         is_playlist = meta.get("_is_playlist") or meta.get("_type") == "playlist"
         if is_playlist: tags.append(s.tag_playlist)
 
@@ -300,7 +297,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
                 clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
                 content=ft.Image(src=b64str, width=96, height=54, fit=ft.BoxFit.COVER),
             )
-        elif rec.source == "aria2c":
+        elif not self._downloads.supports_metadata(rec.source):
             thumbnail_widget = None
         else:
             thumbnail_widget = ft.Container(
@@ -310,11 +307,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
                 alignment=ft.Alignment(0, 0),
             )
 
-        # Папка загрузки
-        base_folder    = rec.params.get("download_path") or ""
-        save_to_source = rec.params.get("save_to_source", False)
-        folder = os.path.join(base_folder, rec_extractor) \
-            if save_to_source and rec_extractor and base_folder else base_folder
+        folder = snap.result_folder(rec_extractor)
 
         # Кнопки
         # Открыть сам файл (только если он всё ещё на диске; иначе остаётся папка).

@@ -11,7 +11,7 @@ from config import (
     WindowConfig,
 )
 from managers.config_manager import ConfigManager
-from state import AppState, RuntimeCache
+from state import RuntimeCache
 
 
 @pytest.fixture

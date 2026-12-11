@@ -1,19 +1,20 @@
 """
-providers.py — протоколы и реализации провайдеров инструментов.
+providers.py — провайдеры загрузки (yt-dlp, aria2c, …) и их реестр.
 
-DownloadProvider — протокол одного загрузчика (yt-dlp, aria2c, …).
-  Один экземпляр = одна загрузка. DownloadManager создаёт через фабрику.
+DownloadProvider (ABC) — контракт одного загрузчика; один экземпляр = одна
+загрузка. Всё, что знает об инструменте (URL, прокси, превью, временные папки,
+шум в выводе, имя для карточки, опции снимка), — методы провайдера с
+безопасными значениями по умолчанию.
 
 Добавить новый провайдер:
-  1. Реализовать все методы протокола (проще — наследовать _SubprocessProvider).
-  2. Добавить класс в реестр PROVIDERS внизу этого файла.
-  Больше ничего менять не нужно: DownloadManager, дропдаун выбора загрузчика
-  и auto-режим подхватывают реестр автоматически.
+  1. Унаследовать SubprocessProvider, объявить SOURCE_NAME и свои Options.
+  2. Добавить класс в DEFAULT_PROVIDER_CLASSES внизу файла.
+Больше ничего менять не нужно: менеджер, оркестратор, история, буфер обмена
+и дропдаун выбора загрузчика работают через ProviderRegistry.
 """
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import locale
 import os
@@ -21,16 +22,21 @@ import re
 import shlex
 import shutil
 import subprocess
-from typing import Callable, ClassVar, Protocol, runtime_checkable
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Callable, ClassVar, Iterable
 
 from app_logging import get_logger
 from config import (
     safe_str, magnet_btih, THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
-    DEFAULT_ARIA2_PART_DIRNAME,
+    DEFAULT_ARIA2_PART_DIRNAME, download_display_name, parse_url_lines,
 )
 from managers.infra.process import request_kill_tree, run_process, spawn
-from managers.snapshot import DownloadSnapshot
+from managers.snapshot import DownloadSnapshot, ProviderOptions
 from managers.tool_resolver import ToolOrigin, ToolResolver
+
+if TYPE_CHECKING:
+    from state import AppState
 
 
 def _split_args(raw: str) -> list[str]:
@@ -68,128 +74,142 @@ def is_playlist_url(url: str) -> bool:
     return "list=" in u or "playlist" in u
 
 
-# ── Протокол ──────────────────────────────────────────────────────────────────
+# ── Контракт ──────────────────────────────────────────────────────────────────
 
-@runtime_checkable
-class DownloadProvider(Protocol):
-    """Контракт одного загрузчика. DownloadManager работает только с этим интерфейсом."""
+class DownloadProvider(ABC):
+    """Контракт одного загрузчика. Ядро работает только с ним и с реестром."""
 
-    # Ключ в реестре провайдеров и метка источника в событиях/логах/БД.
+    # Ключ в реестре и метка источника в событиях/логах/БД.
     SOURCE_NAME: ClassVar[str]
-    # Умеет ли провайдер pause/resume (kill процесса + докачка с --continue).
-    SUPPORTS_PAUSE: ClassVar[bool]
-
-    def resolve_exe(self) -> str:
-        """Вернуть путь к исполняемому файлу или пустую строку если не найден."""
-        ...
-
-    def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
-        """Собрать аргументы командной строки для запуска."""
-        ...
-
-    def cancel(self) -> None:
-        """Остановить текущий процесс."""
-        ...
-
-    def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
-        """Временная папка загрузки по снимку ('' если провайдер её не использует).
-        Из снимка, а не из запущенного процесса: её знает и задача в очереди."""
-        ...
-
-    def observe_line(self, line: str) -> None:
-        """Понаблюдать строку вывода (вызывается менеджером для КАЖДОЙ строки):
-        провайдер собирает из неё своё состояние (например, финальный путь файла)."""
-        ...
-
-    def final_path(self) -> str:
-        """Путь к скачанному файлу после успешного завершения ('' если неизвестен —
-        например, плейлист из многих файлов; тогда у пользователя остаётся папка)."""
-        ...
-
-    async def run(self, cmd_args: list[str],
-                  on_line: Callable[[str], None],
-                  on_finish: Callable[[int], None]) -> None:
-        """Запустить процесс, вызывать on_line на каждую строку вывода,
-        on_finish с кодом возврата по завершении."""
-        ...
-
-    def parse_progress(self, line: str) -> float | None:
-        """Распарсить строку вывода и вернуть прогресс 0.0–1.0 или None.
-        Может быть @classmethod у провайдеров без состояния парсинга."""
-        ...
-
-    def format_status(self, line: str) -> str:
-        """Превратить сырую строку прогресса в человекочитаемый статус для UI."""
-        ...
-
-    def failure_reason(self, output: str) -> str:
-        """Семантическая причина сбоя или пустая строка для общего случая."""
-        ...
-
-    @classmethod
-    def is_valid_url(cls, url: str) -> bool:
-        """Проверить что URL подходит для этого провайдера."""
-        ...
-
-    @classmethod
-    def supports_proxy(cls, proxy_url: str | None) -> bool:
-        """Умеет ли инструмент ходить через этот прокси (None — без прокси)."""
-        ...
-
-    @classmethod
-    def post_processing_tags(cls) -> list[str]:
-        """Теги строк постобработки для отображения в UI."""
-        ...
-
-
-# ── Общая база: запуск/останов внешнего процесса ──────────────────────────────
-
-class _SubprocessProvider:
-    """
-    Базовая реализация для провайдеров, гоняющих внешний CLI-процесс.
-
-    Инкапсулирует общее: хранение AppPaths, расширение exe, запуск процесса с
-    построчным чтением stdout и кросс-платформенную отмену (taskkill /T на
-    Windows, killpg на POSIX). PATH дополняется tools_dir/app_dir, чтобы процесс
-    находил соседние бинарники (ffmpeg для yt-dlp и т.п.).
-
-    Подклассы реализуют специфику: resolve_exe / build_command / parse_progress /
-    is_valid_url / post_processing_tags + объявляют SOURCE_NAME.
-    """
-
-    SUPPORTS_PAUSE = False   # умеет ли провайдер pause/resume (kill + докачка)
+    # pause/resume: kill процесса + докачка с --continue.
+    SUPPORTS_PAUSE: ClassVar[bool] = False
+    # Превью и метаданные (fetch_thumbnail); без них имя пишет оркестратор.
+    SUPPORTS_METADATA: ClassVar[bool] = False
+    # Опции снимка этого провайдера (флаги, шаблоны — из настроек).
+    Options: ClassVar[type[ProviderOptions]] = ProviderOptions
 
     def __init__(self, paths, resolver: ToolResolver | None = None) -> None:
         self._paths = paths   # AppPaths — единый источник путей
-        self._ext   = ".exe" if os.name == "nt" else ""
-        self._proc  = None
         self._resolver = resolver or ToolResolver(paths)
-        # Отмена, пришедшая пока процесс ещё создаётся (_proc пуст), — см. run().
-        self._cancel_requested = False
 
-    def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
-        """По умолчанию провайдер качает сразу в папку назначения — temp-папки нет."""
-        return ""
+    @abstractmethod
+    def resolve_exe(self) -> str:
+        """Путь к исполняемому файлу или '' если не найден."""
+
+    @abstractmethod
+    def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
+        """Аргументы командной строки для запуска."""
+
+    @abstractmethod
+    async def run(self, cmd_args: list[str],
+                  on_line: Callable[[str], None],
+                  on_finish: Callable[[int], None]) -> None:
+        """Запустить процесс: on_line на каждую строку вывода, on_finish(код)."""
+
+    @abstractmethod
+    def cancel(self) -> None:
+        """Остановить текущий процесс (без ожидания)."""
+
+    @abstractmethod
+    def parse_progress(self, line: str) -> float | None:
+        """Прогресс 0.0–1.0 из строки вывода или None."""
+
+    @classmethod
+    @abstractmethod
+    def is_valid_url(cls, url: str) -> bool:
+        """Подходит ли ссылка этому провайдеру."""
+
+    # ── С безопасными значениями по умолчанию ─────────────────────────────────
+
+    @classmethod
+    def options_of(cls, snapshot: DownloadSnapshot) -> ProviderOptions:
+        """Опции снимка; чужие (снимок другого провайдера) — дефолты, а не сбой."""
+        return snapshot.options if isinstance(snapshot.options, cls.Options) else cls.Options()
 
     def observe_line(self, line: str) -> None:
-        """По умолчанию провайдеру нечего собирать из вывода."""
+        """Собрать своё из КАЖДОЙ строки вывода (например, финальный путь)."""
 
     def final_path(self) -> str:
-        """По умолчанию финальный путь неизвестен."""
+        """Скачанный файл после успеха; '' — неизвестен (плейлист: остаётся папка)."""
+        return ""
+
+    def failure_reason(self, output: str) -> str:
+        """Семантическая причина сбоя или '' для общего случая."""
+        return ""
+
+    def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
+        """Временная папка загрузки ('' — качает сразу в папку назначения).
+        Из снимка, а не из процесса: её знает и задача в очереди."""
         return ""
 
     @classmethod
     def format_status(cls, line: str) -> str:
-        """По умолчанию — строка как есть. Подклассы переопределяют под свой формат."""
+        """Строка прогресса → человекочитаемый статус для карточки."""
         return line.strip()
+
+    @classmethod
+    def post_processing_tags(cls) -> list[str]:
+        """Метки строк постобработки (карточка показывает «обработка»)."""
+        return []
+
+    @classmethod
+    def is_readout(cls, line: str) -> bool:
+        """Периодическая строка-сводка (шум): при раздаче логируется редко."""
+        return False
 
     @classmethod
     def supports_proxy(cls, proxy_url: str | None) -> bool:
         """Умеет ли инструмент ходить через этот прокси (None — без прокси)."""
         return True
 
-    def failure_reason(self, output: str) -> str:
-        return ""
+    @classmethod
+    def claims_url(cls, url: str) -> bool:
+        """Auto-режим: забирает ли провайдер ссылку себе."""
+        return False
+
+    @classmethod
+    def is_link(cls, text: str) -> bool:
+        """Строка из буфера обмена — ссылка для этого провайдера (а не просто текст)."""
+        return False
+
+    @classmethod
+    def display_name(cls, url: str) -> str:
+        """Имя для карточки/истории до прихода метаданных."""
+        return download_display_name(url)
+
+    @classmethod
+    def seed_dir(cls, download_path: str, file_path: str) -> str:
+        """Папка, где раздача найдёт скачанный контент."""
+        return download_path
+
+    @classmethod
+    def clean_temp(cls, download_dir: str, exclude: set[str],
+                   options: ProviderOptions) -> tuple[int, int]:
+        """Удалить брошенные временные папки (кроме exclude) → (папок, байт)."""
+        return (0, 0)
+
+    async def fetch_thumbnail(self, exe: str, snapshot: DownloadSnapshot,
+                              connect_timeout: float = THUMBNAIL_SOCK_TIMEOUT,
+                              read_timeout: float = THUMBNAIL_TIMEOUT,
+                              meta_timeout: float = 20.0) -> tuple[bytes, dict]:
+        """(JPEG-байты превью, метаданные) — у провайдеров с SUPPORTS_METADATA."""
+        return b"", {}
+
+
+# ── Общая база: запуск/останов внешнего процесса ──────────────────────────────
+
+class SubprocessProvider(DownloadProvider):
+    """
+    Провайдер, гоняющий внешний CLI-процесс: запуск с построчным чтением
+    stdout и отмена всего дерева процессов. PATH дополняется папкой tools,
+    чтобы процесс находил соседние бинарники (ffmpeg для yt-dlp и т.п.).
+    """
+
+    def __init__(self, paths, resolver: ToolResolver | None = None) -> None:
+        super().__init__(paths, resolver)
+        self._proc  = None
+        # Отмена, пришедшая пока процесс ещё создаётся (_proc пуст), — см. run().
+        self._cancel_requested = False
 
     def cancel(self) -> None:
         self._cancel_requested = True
@@ -239,13 +259,84 @@ class _SubprocessProvider:
 
 # ── Реализация: yt-dlp ────────────────────────────────────────────────────────
 
-class YtDlpProvider(_SubprocessProvider):
+@dataclass(frozen=True)
+class YtDlpOptions(ProviderOptions):
+    """Опции yt-dlp в снимке. Флаги и шаблоны — из конфига; пресеты качества
+    и субтитров разрешаются в аргументы в момент снимка (повтор из истории
+    скачает в том же качестве). Имена полей = ключи плоских params ≤ 1.2.x."""
+    cookies_enabled:  bool = False
+    cookies_browser:  str = "none"
+    playlist_enabled: bool = False
+    embed_metadata:   bool = False
+    audio_only:       bool = False
+    yt_dlp_args:      str = ""
+    clean_titles:     bool = False
+    save_to_source:   bool = False
+    cookies_flag:          str = "--cookies-from-browser"
+    playlist_flag_on:      str = "--yes-playlist"
+    playlist_flag_off:     str = "--no-playlist"
+    metadata_flags:        str = "--embed-metadata --embed-thumbnail"
+    audio_flags:           str = "-x --audio-format mp3 --audio-quality 0"
+    quality_args:          str = ""   # '' = best, формат решает extra_args
+    subtitles_args:        str = ""   # '' = без субтитров
+    clean_title_template:  str = "%(title)s.%(ext)s"
+    title_id_template:     str = "%(title)s [%(id)s].%(ext)s"
+    playlist_dir_template: str = "%(playlist_title)s"
+    playlist_idx_prefix:   str = "%(playlist_index)s - "
+    source_dir_template:   str = "%(extractor_key)s"
+
+    @classmethod
+    def from_state(cls, state: "AppState") -> "YtDlpOptions":
+        p = state.ytdlp.parameters
+        return cls(
+            cookies_enabled=p.cookies.state,
+            cookies_browser=p.cookies.browser,
+            playlist_enabled=p.playlist.state,
+            embed_metadata=p.embed_metadata.state,
+            audio_only=p.audio_only.state,
+            yt_dlp_args=p.extra_args.value,
+            clean_titles=p.clean_titles.state,
+            save_to_source=p.save_to_source.state,
+            cookies_flag=p.cookies.flag,
+            playlist_flag_on=p.playlist.flag_on,
+            playlist_flag_off=p.playlist.flag_off,
+            metadata_flags=p.embed_metadata.args,
+            audio_flags=p.audio_only.args,
+            quality_args=p.quality.selected_args(),
+            subtitles_args=p.subtitles.selected_args(state.language),
+            clean_title_template=p.clean_titles.template_on,
+            title_id_template=p.clean_titles.template_off,
+            playlist_dir_template=p.playlist.dir_template,
+            playlist_idx_prefix=p.playlist.idx_prefix,
+            source_dir_template=p.save_to_source.dir_template,
+        )
+
+    def with_live(self, state: "AppState") -> "YtDlpOptions":
+        # После сбоя «войдите в аккаунт» пользователь включает cookies — повтор
+        # должен их взять; на частичные файлы они не влияют.
+        c = state.ytdlp.parameters.cookies
+        return replace(self, cookies_enabled=c.state, cookies_browser=c.browser,
+                       cookies_flag=c.flag)
+
+    def tags(self) -> list[str]:
+        return [key for key, on in (("tag_mp3", self.audio_only),
+                                    ("tag_cookies", self.cookies_enabled)) if on]
+
+    def result_folder(self, download_path: str, extractor: str) -> str:
+        if self.save_to_source and extractor and download_path:
+            return os.path.join(download_path, extractor)
+        return download_path
+
+
+class YtDlpProvider(SubprocessProvider):
     """
     Провайдер загрузок на базе yt-dlp.
     Один экземпляр = одна загрузка.
     """
 
     SOURCE_NAME = "yt-dlp"
+    SUPPORTS_METADATA = True
+    Options = YtDlpOptions
     _POST_TAGS = ["[Merger]", "[Metadata]", "[Thumbnails]", "[ExtractAudio]", "[Modify]"]
     _AUTH_ERROR_MARKERS = (
         "sign in to confirm you",
@@ -283,14 +374,15 @@ class YtDlpProvider(_SubprocessProvider):
     def resolve_exe(self) -> str:
         return self._resolver.resolve("yt-dlp").path
 
-    @staticmethod
-    def _network_args(s: DownloadSnapshot) -> list[str]:
+    @classmethod
+    def _network_args(cls, s: DownloadSnapshot) -> list[str]:
         """Прокси и cookies — общие для загрузки и запроса метаданных."""
+        o = cls.options_of(s)
         args: list[str] = []
         if s.proxy_url:
             args.extend(["--proxy", s.proxy_url])
-        if s.cookies_enabled and s.cookies_browser != "none":
-            args.extend([s.cookies_flag, safe_str(s.cookies_browser)])
+        if o.cookies_enabled and o.cookies_browser != "none":
+            args.extend([o.cookies_flag, safe_str(o.cookies_browser)])
         return args
 
     def _tool_args(self) -> list[str]:
@@ -316,35 +408,36 @@ class YtDlpProvider(_SubprocessProvider):
 
     def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
         s    = snapshot
+        o    = self.options_of(s)
         args = [exe, *self._common_args(s)]
         # Плейлист даёт много файлов — «итоговый путь» у него не один (LSP:
         # final_path — файл одиночной загрузки или пусто). Решаем по снимку:
         # склейка bv+ba тоже печатает несколько строк Destination.
-        self._is_playlist = bool(s.playlist_enabled and is_playlist_url(s.url))
+        self._is_playlist = bool(o.playlist_enabled and is_playlist_url(s.url))
         self._final_path = ""
 
-        args.append(s.playlist_flag_on if s.playlist_enabled else s.playlist_flag_off)
+        args.append(o.playlist_flag_on if o.playlist_enabled else o.playlist_flag_off)
 
-        if s.embed_metadata:
-            args.extend(_split_args(s.metadata_flags))
+        if o.embed_metadata:
+            args.extend(_split_args(o.metadata_flags))
 
-        if s.audio_only:
-            args.extend(_split_args(s.audio_flags))
+        if o.audio_only:
+            args.extend(_split_args(o.audio_flags))
         else:
-            args.extend(_split_args(s.yt_dlp_args))
+            args.extend(_split_args(o.yt_dlp_args))
             # Пресет качества — ПОСЛЕ extra_args: последний -f переопределяет
             # формат, остальные флаги extra_args продолжают действовать.
-            args.extend(_split_args(s.quality_args))
+            args.extend(_split_args(o.quality_args))
             # Субтитры — только для видео (в аудиофайл их не вшить).
-            args.extend(_split_args(s.subtitles_args))
+            args.extend(_split_args(o.subtitles_args))
 
         is_pl  = is_playlist_url(s.url)
-        t_name = s.clean_title_template if s.clean_titles else s.title_id_template
+        t_name = o.clean_title_template if o.clean_titles else o.title_id_template
         t_path = (
-            os.path.join(s.playlist_dir_template, s.playlist_idx_prefix + t_name)
-            if s.playlist_enabled and is_pl else t_name
+            os.path.join(o.playlist_dir_template, o.playlist_idx_prefix + t_name)
+            if o.playlist_enabled and is_pl else t_name
         )
-        if s.save_to_source:  t_path = os.path.join(s.source_dir_template, t_path)
+        if o.save_to_source:  t_path = os.path.join(o.source_dir_template, t_path)
         if s.download_path:   t_path = os.path.join(s.download_path, t_path)
 
         args.extend(["-o", t_path, "--newline", s.url])
@@ -374,6 +467,10 @@ class YtDlpProvider(_SubprocessProvider):
     @classmethod
     def is_valid_url(cls, url: str) -> bool:
         return bool(url.strip())
+
+    @classmethod
+    def is_link(cls, text: str) -> bool:
+        return text.strip().lower().startswith(("http://", "https://"))
 
     @classmethod
     def post_processing_tags(cls) -> list[str]:
@@ -444,7 +541,27 @@ class YtDlpProvider(_SubprocessProvider):
 
 # ── Реализация: aria2c ────────────────────────────────────────────────────────
 
-class Aria2cProvider(_SubprocessProvider):
+@dataclass(frozen=True)
+class Aria2Options(ProviderOptions):
+    """Опции aria2c в снимке: фиксированные флаги из конфига (их назначение
+    важно для логики: summary-interval=0 — парсинг прогресса,
+    auto-save-interval=1 — pause/resume) и имя временной подпапки."""
+    aria2_args:         str = ""
+    aria2_seed_args:    str = ""
+    aria2_part_dirname: str = DEFAULT_ARIA2_PART_DIRNAME
+
+    @classmethod
+    def from_state(cls, state: "AppState") -> "Aria2Options":
+        a = state.aria2c.parameters
+        return cls(aria2_args=a.download, aria2_seed_args=a.seed,
+                   aria2_part_dirname=a.part_dirname)
+
+    def with_live(self, state: "AppState") -> "Aria2Options":
+        # Раздача стартует флагами из ТЕКУЩЕГО конфига (seed-ratio и т.п.).
+        return replace(self, aria2_seed_args=state.aria2c.parameters.seed)
+
+
+class Aria2cProvider(SubprocessProvider):
     """
     Самостоятельный загрузчик прямых ссылок (HTTP/HTTPS/FTP/SFTP/magnet/metalink)
     на базе aria2c. В отличие от yt-dlp, не извлекает медиа со страниц — качает
@@ -453,6 +570,7 @@ class Aria2cProvider(_SubprocessProvider):
 
     SOURCE_NAME = "aria2c"
     SUPPORTS_PAUSE = True    # pause = kill процесс, resume = перезапуск с --continue
+    Options = Aria2Options
     _SCHEMES = ("http://", "https://", "ftp://", "sftp://", "magnet:", "metalink:")
     _FILE_EXTS = (".torrent", ".metalink")   # локальные файлы-задания aria2c
     # Расширения «прямых файлов» — в auto-режиме такие ссылки уходят в aria2c
@@ -491,8 +609,8 @@ class Aria2cProvider(_SubprocessProvider):
     def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
         return self.part_dir_for(snapshot)
 
-    @staticmethod
-    def part_dir_for(snapshot: DownloadSnapshot) -> str:
+    @classmethod
+    def part_dir_for(cls, snapshot: DownloadSnapshot) -> str:
         """Временная папка <download>/<part_dirname>/<id> ('' для раздачи и без
         папки загрузки). id = SHA-256(url)[:16] (64 бита): детерминирован, поэтому
         повторное добавление той же ссылки попадает в ту же папку → aria2
@@ -501,7 +619,8 @@ class Aria2cProvider(_SubprocessProvider):
         if snapshot.seed or not final_dir:
             return ""
         part_id = hashlib.sha256(safe_str(snapshot.url).encode("utf-8")).hexdigest()[:16]
-        return os.path.join(final_dir, _part_dirname(snapshot.aria2_part_dirname), part_id)
+        return os.path.join(final_dir, _part_dirname(cls.options_of(snapshot).aria2_part_dirname),
+                            part_id)
 
     def final_path(self) -> str:
         return self._final_path
@@ -511,6 +630,7 @@ class Aria2cProvider(_SubprocessProvider):
 
     def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
         s    = snapshot
+        o    = self.options_of(s)
         # Страховка для путей мимо оркестратора (возобновление, раздача из
         # истории): с SOCKS-прокси aria2c молча пошёл бы напрямую.
         if not self.supports_proxy(s.proxy_url):
@@ -525,7 +645,7 @@ class Aria2cProvider(_SubprocessProvider):
         if s.seed:
             self._final_dir = ""
             self._part_dir  = ""
-            args = [exe, *_split_args(s.aria2_seed_args)]
+            args = [exe, *_split_args(o.aria2_seed_args)]
             if safe_str(s.download_path):
                 args.append(f"--dir={safe_str(s.download_path)}")
             if s.proxy_url:
@@ -533,10 +653,8 @@ class Aria2cProvider(_SubprocessProvider):
             args.append(s.url)
             return args
 
-        # Фиксированные флаги aria2c берём из конфига (snapshot.aria2_args), а не
-        # из кода. Их назначение важно для логики (summary-interval=0 — парсинг
-        # прогресса, auto-save-interval=1 — pause/resume, continue/seed-time).
-        args = [exe, *_split_args(s.aria2_args)]
+        # Фиксированные флаги aria2c — из конфига (Aria2Options), а не из кода.
+        args = [exe, *_split_args(o.aria2_args)]
 
         # Контент с хешами кусков (торрент/metalink): сверить уже лежащие в
         # .part файлы. Без этого брошенная загрузка без контрольного .aria2
@@ -616,8 +734,8 @@ class Aria2cProvider(_SubprocessProvider):
         except OSError:
             pass  # не пуста (другие докачки) — так и задумано
 
-    @staticmethod
-    def seed_dir(download_path: str, file_path: str) -> str:
+    @classmethod
+    def seed_dir(cls, download_path: str, file_path: str) -> str:
         """--dir для раздачи: aria2 ищет в ней контент по имени из торрента.
         Результат торрента — один элемент (файл или корневая папка), значит нужен
         его родитель: при конфликте имён это «name (N)», а не папка загрузки.
@@ -627,14 +745,12 @@ class Aria2cProvider(_SubprocessProvider):
         return download_path
 
     @classmethod
-    def clean_temp_dirs(cls, download_dir: str, exclude: "set[str] | None" = None,
-                        part_dirname: str = ".part") -> tuple[int, int]:
+    def clean_temp(cls, download_dir: str, exclude: set[str],
+                   options: ProviderOptions) -> tuple[int, int]:
         """Удалить временные подпапки <download_dir>/<part_dirname> (незавершённые/
         отложенные докачки). exclude — абсолютные пути активных загрузок, их пропускаем.
-
-        Возвращает (число удалённых папок, освобождено байт). Имя temp-подпапки берётся
-        из конфига (Aria2cConfig.part_dirname). Очистка только ручная (эта функция).
-        """
+        Очистка только ручная (кнопка в настройках)."""
+        part_dirname = getattr(options, "aria2_part_dirname", DEFAULT_ARIA2_PART_DIRNAME)
         exclude = {os.path.abspath(p) for p in (exclude or set())}
         root = os.path.join(safe_str(download_dir), _part_dirname(part_dirname))
         if not safe_str(download_dir) or not os.path.isdir(root):
@@ -657,6 +773,11 @@ class Aria2cProvider(_SubprocessProvider):
         except OSError:
             pass  # не опустел — так и задумано
         return (removed, freed)
+
+    @classmethod
+    def is_readout(cls, line: str) -> bool:
+        # Сводки aria2 ([#gid …], ~1/с): и SEED, и фаза метаданных magnet.
+        return "[#" in line
 
     @classmethod
     def _is_real_progress(cls, line: str) -> bool:
@@ -714,6 +835,17 @@ class Aria2cProvider(_SubprocessProvider):
         return u.startswith(cls._SCHEMES) or u.endswith(cls._FILE_EXTS)
 
     @classmethod
+    def is_link(cls, text: str) -> bool:
+        return cls.is_valid_url(text)
+
+    @classmethod
+    def display_name(cls, url: str) -> str:
+        """Для .torrent — реальное имя из метаданных (info.name), не имя файла."""
+        if url.lower().endswith(".torrent"):
+            return torrent_name(url) or download_display_name(url)
+        return download_display_name(url)
+
+    @classmethod
     def claims_url(cls, url: str) -> bool:
         """Auto-режим: True если ссылка ведёт на ФАЙЛ/торрент (→ aria2c), иначе это
         страница для извлечения (→ yt-dlp). magnet/metalink и пути с файловым
@@ -724,51 +856,51 @@ class Aria2cProvider(_SubprocessProvider):
         path = u.split("?", 1)[0].split("#", 1)[0]
         return path.endswith(cls._DIRECT_EXTS)
 
-    @classmethod
-    def post_processing_tags(cls) -> list[str]:
-        return []
 
 
 # ── Реестр провайдеров — единственный источник истины ────────────────────────
-#
-# Ключ = SOURCE_NAME провайдера; он же ключ provider_factories в DownloadManager,
-# значение дропдауна выбора загрузчика в UI и поле source в событиях/БД.
-# Добавить провайдер = реализовать класс + строка здесь; UI и менеджер
-# подхватывают его автоматически.
 
-PROVIDERS: dict[str, type] = {
-    YtDlpProvider.SOURCE_NAME:  YtDlpProvider,
-    Aria2cProvider.SOURCE_NAME: Aria2cProvider,
-}
-
-DEFAULT_PROVIDER = YtDlpProvider.SOURCE_NAME
+# Первый — провайдер по умолчанию (auto-режим без claims_url, неизвестный source).
+DEFAULT_PROVIDER_CLASSES: tuple[type[DownloadProvider], ...] = (YtDlpProvider, Aria2cProvider)
 
 
-def provider_factories(
-    paths, resolver: ToolResolver | None = None,
-) -> dict[str, Callable[[], DownloadProvider]]:
-    """Фабрики провайдеров для DownloadManager (один экземпляр = одна загрузка)."""
-    return {key: (lambda cls=cls: cls(paths, resolver)) for key, cls in PROVIDERS.items()}
+class ProviderRegistry:
+    """Провайдеры по ключу SOURCE_NAME — он же значение дропдауна выбора
+    загрузчика и поле source в событиях/БД. Внедряется в менеджер,
+    оркестратор, превью и буфер обмена."""
 
+    def __init__(self, paths, resolver: ToolResolver | None = None,
+                 classes: Iterable[type[DownloadProvider]] = DEFAULT_PROVIDER_CLASSES) -> None:
+        self._paths = paths
+        self._resolver = resolver
+        self._classes = {cls.SOURCE_NAME: cls for cls in classes}
+        self.default = next(iter(self._classes))
 
-def resolve_provider_for_url(url: str) -> str:
-    """Auto-режим: ссылку забирает первый провайдер реестра, заявивший на неё
-    права (classmethod claims_url — например, файл/торрент → aria2c). Никто не
-    заявил → провайдер по умолчанию (yt-dlp, извлечение со страниц). Новый
-    провайдер участвует в auto-выборе, просто объявив claims_url."""
-    for key, cls in PROVIDERS.items():
-        claims = getattr(cls, "claims_url", None)
-        if claims is not None and claims(url):
-            return key
-    return DEFAULT_PROVIDER
+    @property
+    def keys(self) -> tuple[str, ...]:
+        return tuple(self._classes)
 
+    def __contains__(self, key: object) -> bool:
+        return key in self._classes
 
-def extract_download_urls(text: str) -> list:
-    """Строки-ссылки из произвольного текста (буфер обмена): схема загрузки
-    (http/https/ftp/sftp/magnet/metalink) либо файл-задание (.torrent/.metalink).
-    Произвольный текст, числа, обрывки документов — отбрасываются."""
-    from config import parse_url_lines
-    return [u for u in parse_url_lines(text) if Aria2cProvider.is_valid_url(u)]
+    def get(self, key: str | None) -> type[DownloadProvider]:
+        """Класс провайдера; неизвестный/пустой ключ (запись старой версии) → по умолчанию."""
+        return self._classes.get(key or "") or self._classes[self.default]
+
+    def create(self, key: str | None) -> DownloadProvider:
+        """Новый экземпляр (один экземпляр = одна загрузка)."""
+        return self.get(key)(self._paths, self._resolver)
+
+    def resolve_for_url(self, url: str) -> str:
+        """Auto-режим: ссылку забирает первый провайдер, заявивший на неё права
+        (claims_url — например, файл/торрент → aria2c); иначе — по умолчанию."""
+        return next((k for k, cls in self._classes.items() if cls.claims_url(url)), self.default)
+
+    def extract_urls(self, text: str) -> list[str]:
+        """Строки-ссылки из произвольного текста (буфер обмена): то, что хоть один
+        провайдер признаёт ссылкой. Текст, числа, обрывки документов — прочь."""
+        return [u for u in parse_url_lines(text)
+                if any(cls.is_link(u) for cls in self._classes.values())]
 
 
 def _bdecode(data: bytes, i: int = 0):

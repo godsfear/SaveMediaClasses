@@ -1,60 +1,50 @@
-"""Тесты DownloadSnapshot: реконструкция из params, сборка из state, иммутабельность."""
+"""Тесты DownloadSnapshot: общие поля + опции провайдера, формат params истории."""
 
 import dataclasses
+import json
 
 import pytest
 
-from managers.snapshot import DownloadSnapshot
+from managers.providers import Aria2Options, YtDlpOptions
+from managers.snapshot import DownloadSnapshot, PARAMS_VERSION
 from state import AppState
 
 
-def test_from_state_defaults():
+def test_from_state_takes_provider_options():
     st = AppState()
-    snap = DownloadSnapshot.from_state(st, "https://youtu.be/x")
+    snap = DownloadSnapshot.from_state(st, "https://youtu.be/x", YtDlpOptions)
     assert snap.url == "https://youtu.be/x"
     assert snap.download_path == st.download_path
-    assert snap.playlist_flag_on == "--yes-playlist"
-    assert snap.playlist_flag_off == "--no-playlist"
-    # Флаги aria2c протекают из конфига инструмента
-    assert "--continue=true" in snap.aria2_args
-    assert snap.aria2_part_dirname == ".part"
+    assert snap.options.playlist_flag_on == "--yes-playlist"
     assert snap.seed is False
+    # Флаги aria2c протекают из конфига инструмента — в его опции, не в yt-dlp.
+    aria = DownloadSnapshot.from_state(st, "magnet:?x", Aria2Options).options
+    assert "--continue=true" in aria.aria2_args
+    assert aria.aria2_part_dirname == ".part"
 
 
-def test_from_state_resolves_quality_args():
+def test_from_state_resolves_quality_and_subtitles_args():
     st = AppState()
-    assert DownloadSnapshot.from_state(st, "https://x").quality_args == ""   # best
+    assert YtDlpOptions.from_state(st).quality_args == ""        # best
+    assert YtDlpOptions.from_state(st).subtitles_args == ""      # off
     st.ytdlp.parameters.quality.value = "1080p"
-    snap = DownloadSnapshot.from_state(st, "https://x")
-    assert "height<=1080" in snap.quality_args
-
-
-def test_from_state_resolves_subtitles_args():
-    st = AppState()
-    assert DownloadSnapshot.from_state(st, "https://x").subtitles_args == ""   # off
-    st.ytdlp.parameters.subtitles.value = "ru"
-    assert "--sub-langs ru.*" in DownloadSnapshot.from_state(st, "https://x").subtitles_args
     st.ytdlp.parameters.subtitles.value = "auto"
     st.language = "ru"
-    snap = DownloadSnapshot.from_state(st, "https://x")
-    assert "--write-auto-subs" in snap.subtitles_args and "ru.*" in snap.subtitles_args
+    o = YtDlpOptions.from_state(st)
+    assert "height<=1080" in o.quality_args
+    assert "--write-auto-subs" in o.subtitles_args and "ru.*" in o.subtitles_args
 
 
-def test_from_params_filters_unknown_keys():
+def test_from_params_ignores_unknown_keys_and_fills_defaults():
     snap = DownloadSnapshot.from_params(
         "magnet:?xt=urn:btih:abc",
         {"download_path": "C:/dl", "bogus_key": 1, "url": "should-be-ignored"},
-    )
+        YtDlpOptions)
     assert snap.url == "magnet:?xt=urn:btih:abc"   # url из аргумента, не из params
     assert snap.download_path == "C:/dl"
-    assert not hasattr(snap, "bogus_key")
-
-
-def test_from_params_fills_required_defaults():
-    snap = DownloadSnapshot.from_params("https://x", {})
     assert snap.proxy_enabled is False
-    assert snap.cookies_browser == "none"
-    assert snap.yt_dlp_args == ""
+    assert snap.options == YtDlpOptions()          # cookies_browser="none" и т.д.
+    assert DownloadSnapshot.from_params("https://x", None).download_path == ""
 
 
 def test_snapshot_is_frozen():
@@ -63,11 +53,49 @@ def test_snapshot_is_frozen():
         snap.url = "other"     # type: ignore[misc]
 
 
-def test_roundtrip_through_asdict():
-    """Цикл from_state → asdict (как пишет БД) → from_params сохраняет параметры."""
+@pytest.mark.parametrize("options_cls", [YtDlpOptions, Aria2Options])
+def test_params_roundtrip_through_json(options_cls):
+    """Как пишет и читает БД: to_params → JSON → from_params."""
     st = AppState()
-    original = DownloadSnapshot.from_state(st, "https://x")
-    params = dataclasses.asdict(original)
-    params.pop("url")
-    restored = DownloadSnapshot.from_params("https://x", params)
-    assert restored == original
+    st.proxy_enabled, st.proxy_address = True, "http://p:1"
+    original = DownloadSnapshot.from_state(st, "https://x", options_cls)
+    params = json.loads(json.dumps(original.to_params()))
+    assert params["v"] == PARAMS_VERSION
+    assert DownloadSnapshot.from_params("https://x", params, options_cls) == original
+
+
+def test_legacy_flat_params_read_like_new_format():
+    """Записи ≤ 1.2.x (плоский asdict снимка) отображаются и возобновляются так
+    же, как новые: те же опции, теги и папка результата."""
+    legacy = {
+        "download_path": "C:/dl", "proxy_enabled": True, "proxy_address": "http://p:1",
+        "cookies_enabled": True, "cookies_browser": "firefox", "playlist_enabled": False,
+        "embed_metadata": True, "audio_only": True, "yt_dlp_args": "", "clean_titles": False,
+        "save_to_source": True, "aria2_args": "--continue=true", "aria2_seed_args": "",
+        "aria2_part_dirname": ".part", "seed": False, "quality_args": "-f best",
+    }
+    old = DownloadSnapshot.from_params("https://youtu.be/x", legacy, YtDlpOptions)
+    new = DownloadSnapshot.from_params(
+        "https://youtu.be/x", json.loads(json.dumps(old.to_params())), YtDlpOptions)
+    assert new == old
+    assert old.options.audio_only and old.options.quality_args == "-f best"
+    assert sorted(old.tags()) == ["tag_cookies", "tag_mp3", "tag_proxy"]
+    assert old.result_folder("Youtube").replace("\\", "/") == "C:/dl/Youtube"
+    # aria2c из той же плоской записи берёт только свои поля — без «mp3».
+    aria = DownloadSnapshot.from_params("magnet:?x", legacy, Aria2Options)
+    assert aria.options.aria2_args == "--continue=true"
+    assert aria.tags() == ["tag_proxy"]
+    assert aria.result_folder("Youtube") == "C:/dl"
+
+
+def test_with_live_takes_current_proxy_and_cookies_only():
+    st = AppState()
+    st.proxy_enabled, st.proxy_address = True, "http://new:1"
+    st.ytdlp.parameters.cookies.state = True
+    st.ytdlp.parameters.cookies.browser = "edge"
+    old = DownloadSnapshot("https://x", proxy_enabled=False,
+                           options=YtDlpOptions(audio_only=True))
+    live = old.with_live(st)
+    assert live.proxy_url == "http://new:1"
+    assert (live.options.cookies_enabled, live.options.cookies_browser) == (True, "edge")
+    assert live.options.audio_only is True

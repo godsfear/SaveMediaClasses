@@ -41,7 +41,6 @@ from managers.tool_specs import (
 
 if TYPE_CHECKING:
     import httpx
-    from state import AppState
 
 _log = get_logger("tools")
 _UA = {"User-Agent": "Mozilla/5.0"}

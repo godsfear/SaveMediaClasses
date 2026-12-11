@@ -6,8 +6,7 @@ import sqlite3
 import pytest
 
 from events import (
-    DownloadCompletedEvent, DownloadSeedingEvent, DownloadStartedEvent, EventBus,
-    SeedStoppedEvent,
+    DownloadCompletedEvent, DownloadStartedEvent, EventBus,
 )
 from managers.download_repository import DownloadRepository
 from managers.snapshot import DownloadSnapshot

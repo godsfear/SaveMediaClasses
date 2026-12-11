@@ -4,8 +4,8 @@ managers/thumbnails.py — фоновое получение превью и м�
 Раньше эта логика жила в MainScreen (экран сам создавал YtDlpProvider, ходил в
 сеть и писал в репозиторий). Сервис локализует её на сервисном слое:
 
-  • знает, какие провайдеры умеют отдавать превью (supports);
-  • качает превью/метаданные через yt-dlp, пишет их в DownloadRepository;
+  • качает превью/метаданные провайдером загрузки (SUPPORTS_METADATA),
+    пишет их в DownloadRepository;
   • о готовой картинке сообщает шиной (ThumbnailReadyEvent) — экран лишь
     подписан и рисует, без знания, откуда превью взялось.
 """
@@ -17,28 +17,24 @@ from typing import TYPE_CHECKING
 
 from app_logging import get_logger
 from events import AppClosingEvent, EventBus, ThumbnailReadyEvent
-from managers.providers import YtDlpProvider
 
 if TYPE_CHECKING:
     from managers.download_repository import DownloadRepository
+    from managers.providers import ProviderRegistry
     from managers.snapshot import DownloadSnapshot
-    from managers.tool_resolver import ToolResolver
-    from paths import AppPaths
     from state import AppState
 
 
 class ThumbnailService:
 
-    def __init__(self, paths: "AppPaths", bus: EventBus,
-                 db: "DownloadRepository | None", state: "AppState",
-                 resolver: "ToolResolver | None" = None) -> None:
-        """resolver — общий с загрузками (Services.tool_resolver): иначе метаданные
-        запрашивал бы не тот yt-dlp, что выбран проверкой инструментов."""
-        self._paths    = paths
+    def __init__(self, providers: "ProviderRegistry", bus: EventBus,
+                 db: "DownloadRepository | None", state: "AppState") -> None:
+        """providers — общий с загрузками реестр (с тем же ToolResolver): иначе
+        метаданные запрашивал бы не тот yt-dlp, что выбран проверкой инструментов."""
+        self._providers = providers
         self._bus      = bus
         self._db       = db
         self._state    = state
-        self._resolver = resolver
         self._log      = get_logger("app")
         # Идущие запросы превью: при закрытии отменяем — run_process убьёт
         # дерево yt-dlp/deno, иначе они переживали бы приложение.
@@ -49,12 +45,7 @@ class ThumbnailService:
         for task in list(self._tasks):
             task.cancel()
 
-    @staticmethod
-    def supports(provider_key: str) -> bool:
-        """Умеет ли провайдер отдавать превью/метаданные (только yt-dlp)."""
-        return provider_key == YtDlpProvider.SOURCE_NAME
-
-    async def fetch(self, task_id: str, snapshot: "DownloadSnapshot") -> None:
+    async def fetch(self, task_id: str, snapshot: "DownloadSnapshot", tool: str) -> None:
         """Получить превью и метаданные, сохранить в БД и оповестить шину.
         Сеть и авторизация — из снимка загрузки. Ошибки не фатальны: загрузка
         идёт независимо от превью."""
@@ -63,7 +54,7 @@ class ThumbnailService:
         if task is not None:
             self._tasks.add(task)
         try:
-            provider = YtDlpProvider(self._paths, self._resolver)
+            provider = self._providers.create(tool)
             exe = provider.resolve_exe()
             if not exe:
                 return

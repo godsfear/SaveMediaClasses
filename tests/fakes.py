@@ -1,7 +1,10 @@
 """Тестовые двойники оркестратора загрузок (общие для нескольких файлов тестов)."""
 
+import asyncio
+
 from events import EventBus
 from managers.download_orchestrator import DownloadOrchestrator
+from managers.providers import DownloadProvider, ProviderRegistry
 from state import AppState
 
 
@@ -52,11 +55,7 @@ class FakeDB:
 
 
 class FakeThumbs:
-    @staticmethod
-    def supports(provider_key):
-        return provider_key == "yt-dlp"
-
-    async def fetch(self, task_id, snapshot):  # pragma: no cover — не исполняется
+    async def fetch(self, task_id, snapshot, tool):  # pragma: no cover — не исполняется
         pass
 
 
@@ -69,4 +68,57 @@ def make_orch(dm=None, db=None, bus=None, runner_calls=None, state=None):
         db=db if db is not None else FakeDB(),
         thumbs=FakeThumbs(),
         task_runner=lambda *a: runner_calls.append(a),
+        providers=ProviderRegistry(None),
     ), runner_calls
+
+
+# ── Провайдеры загрузки ───────────────────────────────────────────────────────
+
+class FakeProvider(DownloadProvider):
+    """«Процесс» работает, пока тест не выставит release (cancel его не ускоряет)."""
+    SOURCE_NAME = "fake"
+    SUPPORTS_PAUSE = True
+
+    def __init__(self, paths=None, resolver=None, fail_build=False):
+        self.release = asyncio.Event()
+        self.fail_build = fail_build
+        self.rc = 0                      # код возврата «процесса»
+        self.runs = self.running = self.max_running = self.cancels = 0
+
+    def resolve_exe(self):
+        return "fake.exe"
+
+    def build_command(self, exe, snapshot):
+        if self.fail_build:
+            raise ValueError("bad args")
+        return [exe]
+
+    def cancel(self):
+        self.cancels += 1
+
+    def parse_progress(self, line):
+        return None
+
+    @classmethod
+    def is_valid_url(cls, url):
+        return bool(url.strip())
+
+    async def run(self, cmd_args, on_line, on_finish):
+        self.runs += 1
+        self.running += 1
+        self.max_running = max(self.max_running, self.running)
+        await self.release.wait()
+        self.running -= 1
+        on_finish(self.rc)
+
+
+class FakeRegistry:
+    """Реестр для DownloadManager: ключ → экземпляр (один и тот же — тест следит
+    за ним) или класс (новый экземпляр на загрузку)."""
+
+    def __init__(self, providers: dict) -> None:
+        self._providers = providers
+
+    def create(self, key):
+        p = self._providers.get(key) or next(iter(self._providers.values()))
+        return p() if isinstance(p, type) else p

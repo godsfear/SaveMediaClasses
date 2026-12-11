@@ -1,6 +1,7 @@
 """Тесты провайдеров: парсинг прогресса, сборка команд, реестр, торрент-утилиты."""
 
 import asyncio
+import dataclasses
 import hashlib
 import os
 from types import SimpleNamespace
@@ -9,13 +10,14 @@ import pytest
 
 import managers.providers as providers_module
 from managers.providers import (
-    PROVIDERS, DEFAULT_PROVIDER, provider_factories, resolve_provider_for_url,
-    YtDlpProvider, Aria2cProvider,
+    DEFAULT_PROVIDER_CLASSES, DownloadProvider,
+    ProviderRegistry, YtDlpProvider, Aria2cProvider, Aria2Options,
     content_hash, torrent_name, torrent_infohash, _bdecode, _decode_cli_output,
 )
 from managers.snapshot import DownloadSnapshot
 from managers.tool_resolver import ToolLocation, ToolOrigin
 from state import AppState
+from tests.fakes import FakeProvider
 
 
 @pytest.fixture
@@ -23,24 +25,31 @@ def paths():
     return SimpleNamespace(tools_dir="C:/tools", app_dir="C:/app")
 
 
+_REGISTRY = ProviderRegistry(None)
+_COMMON = {f.name for f in dataclasses.fields(DownloadSnapshot)}
+
+
 def snap(url: str, **overrides) -> DownloadSnapshot:
-    base = DownloadSnapshot.from_state(AppState(), url)
-    import dataclasses
-    return dataclasses.replace(base, **overrides) if overrides else base
+    """Снимок дефолтных настроек для провайдера, которому auto отдаст url;
+    overrides — и общие поля, и опции провайдера."""
+    options_cls = _REGISTRY.get(_REGISTRY.resolve_for_url(url)).Options
+    base = DownloadSnapshot.from_state(AppState(), url, options_cls)
+    common = {k: v for k, v in overrides.items() if k in _COMMON}
+    options = {k: v for k, v in overrides.items() if k not in _COMMON}
+    return dataclasses.replace(base, options=dataclasses.replace(base.options, **options),
+                               **common)
 
 
 # ── Реестр ────────────────────────────────────────────────────────────────────
 
-def test_registry_keys_match_source_names():
-    assert set(PROVIDERS) == {"yt-dlp", "aria2c"}
-    for key, cls in PROVIDERS.items():
-        assert cls.SOURCE_NAME == key
-    assert DEFAULT_PROVIDER in PROVIDERS
-
-
-def test_provider_factories_create_fresh_instances(paths):
-    facs = provider_factories(paths)
-    a, b = facs["aria2c"](), facs["aria2c"]()
+def test_registry_keys_match_source_names(paths):
+    registry = ProviderRegistry(paths)
+    assert registry.keys == ("yt-dlp", "aria2c")
+    assert registry.default == "yt-dlp"
+    for key in registry.keys:
+        assert registry.get(key).SOURCE_NAME == key
+    assert registry.get("unknown") is YtDlpProvider        # запись старой версии
+    a, b = registry.create("aria2c"), registry.create("aria2c")
     assert a is not b                       # один экземпляр = одна загрузка
 
 
@@ -53,7 +62,7 @@ def test_provider_factories_create_fresh_instances(paths):
     ("https://ex.com/page",            "yt-dlp"),
 ])
 def test_resolve_provider_for_url(url, expected):
-    assert resolve_provider_for_url(url) == expected
+    assert _REGISTRY.resolve_for_url(url) == expected
 
 
 # ── yt-dlp ────────────────────────────────────────────────────────────────────
@@ -215,7 +224,7 @@ def test_ytdlp_metadata_request_uses_download_proxy_and_cookies(paths, monkeypat
         seen.append(argv)
         raise OSError("stop after argv")    # fetch_thumbnail сбой не пробрасывает
 
-    monkeypatch.setattr(providers_module.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     s = snap("https://youtu.be/x", proxy_enabled=True, proxy_address="http://proxy:3128",
              cookies_enabled=True, cookies_browser="firefox")
 
@@ -247,7 +256,7 @@ def test_cancel_during_process_start_still_kills_process(paths, monkeypatch):
         provider.cancel()                   # убивать ещё нечего
         return FakeProc()
 
-    monkeypatch.setattr(providers_module.asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
     monkeypatch.setattr(providers_module, "request_kill_tree",
                         lambda pid: kills.append(pid) or True)
 
@@ -338,7 +347,7 @@ def test_ytdlp_merged_video_keeps_final_path_but_playlist_has_none(paths):
     """Склейка bv+ba печатает ДВЕ строки Destination — путь при этом один.
     У плейлиста файлов много — «итогового пути» нет (контракт final_path)."""
     single = YtDlpProvider(paths, FakeResolver())
-    single.build_command("yt-dlp.exe", DownloadSnapshot.from_params("https://youtu.be/x", {}))
+    single.build_command("yt-dlp.exe", snap("https://youtu.be/x"))
     for line in (r"[download] Destination: C:\dl\v.f137.mp4",
                  r"[download] Destination: C:\dl\v.f140.m4a",
                  r'[Merger] Merging formats into "C:\dl\v.mp4"'):
@@ -346,8 +355,8 @@ def test_ytdlp_merged_video_keeps_final_path_but_playlist_has_none(paths):
     assert single.final_path() == r"C:\dl\v.mp4"
 
     playlist = YtDlpProvider(paths, FakeResolver())
-    playlist.build_command("yt-dlp.exe", DownloadSnapshot.from_params(
-        "https://www.youtube.com/playlist?list=PL1", {"playlist_enabled": True}))
+    playlist.build_command("yt-dlp.exe", snap(
+        "https://www.youtube.com/playlist?list=PL1", playlist_enabled=True))
     playlist.observe_line(r"[download] Destination: C:\dl\PL\02 - b.mp4")
     assert playlist.final_path() == ""
 
@@ -355,9 +364,9 @@ def test_ytdlp_merged_video_keeps_final_path_but_playlist_has_none(paths):
 def test_ytdlp_output_is_utf8_for_download_and_metadata(paths):
     """Без --encoding utf-8 yt-dlp пишет в pipe в cp1251 и теряет эмодзи/｜ из путей."""
     p = YtDlpProvider(paths, FakeResolver())
-    cmd = p.build_command("yt-dlp.exe", DownloadSnapshot.from_params("https://youtu.be/x", {}))
+    cmd = p.build_command("yt-dlp.exe", snap("https://youtu.be/x"))
     assert cmd[1:3] == ["--encoding", "utf-8"]
-    assert p._common_args(DownloadSnapshot.from_params("https://youtu.be/x", {}))[:2] == \
+    assert p._common_args(snap("https://youtu.be/x"))[:2] == \
         ["--encoding", "utf-8"]
 
 
@@ -434,7 +443,7 @@ def test_aria2_clean_temp_never_leaves_download_dir(tmp_path, escape):
     sibling.mkdir()
     part_dirname = ".." if escape == ".." else str(tmp_path)
 
-    assert Aria2cProvider.clean_temp_dirs(str(downloads), part_dirname=part_dirname) == (0, 0)
+    assert Aria2cProvider.clean_temp(str(downloads), set(), Aria2Options(aria2_part_dirname=part_dirname)) == (0, 0)
     assert downloads.exists() and sibling.exists()
 
 
@@ -445,7 +454,7 @@ def test_aria2_clean_temp_removes_only_inactive_job_dirs(tmp_path):
         folder.mkdir(parents=True)
     (job / "chunk.bin").write_bytes(b"12345")
 
-    assert Aria2cProvider.clean_temp_dirs(str(tmp_path), exclude={str(active)}) == (1, 5)
+    assert Aria2cProvider.clean_temp(str(tmp_path), {str(active)}, Aria2Options()) == (1, 5)
     assert not job.exists() and active.exists() and foreign.exists()
 
 
@@ -494,3 +503,29 @@ def test_cancel_falls_back_to_terminate_when_kill_tree_cannot_start(paths, monke
     monkeypatch.setattr(providers_module, "request_kill_tree", lambda pid: False)
     provider.cancel()
     assert terminated == [77]
+
+
+# ── Контракт: любой провайдер работает с ядром через базовый класс ────────────
+
+@pytest.mark.parametrize("cls", [*DEFAULT_PROVIDER_CLASSES, FakeProvider],
+                         ids=lambda c: c.__name__)
+def test_provider_contract(cls, paths, tmp_path):
+    assert issubclass(cls, DownloadProvider) and cls.SOURCE_NAME
+    # Опции: все поля с дефолтами — старые/частичные записи истории читаются.
+    assert dataclasses.is_dataclass(cls.Options)
+    assert cls.Options.from_params({"unknown": 1}) == cls.Options()
+    provider = cls(paths, FakeResolver())
+    url = "https://ex.com/f.zip"
+    snapshot = DownloadSnapshot.from_state(AppState(), url, cls.Options)
+    assert isinstance(provider.build_command("tool.exe", snapshot), list)
+    # Снимок чужого провайдера — дефолтные опции, а не AttributeError.
+    assert isinstance(provider.build_command("tool.exe", DownloadSnapshot(url)), list)
+    assert provider.parse_progress("not a progress line") is None
+    assert isinstance(provider.format_status("line"), str)
+    assert isinstance(provider.temp_dir_for(snapshot), str)
+    assert isinstance(provider.final_path(), str)
+    assert isinstance(provider.failure_reason("output"), str)
+    assert cls.supports_proxy(None) is True
+    assert cls.display_name(url)
+    assert cls.seed_dir("C:/dl", "") == "C:/dl"
+    assert cls.clean_temp(str(tmp_path), set(), cls.Options()) == (0, 0)
