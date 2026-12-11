@@ -26,6 +26,7 @@ from managers.config_manager import ConfigManager
 from managers.download_manager import DownloadManager
 from managers.download_orchestrator import DownloadOrchestrator
 from managers.download_repository import DownloadRepository
+from managers.history_service import HistoryService
 from managers.notifiers import Notifier, platform_notifier
 from managers.thumbnails import ThumbnailService
 from managers.tools_manager import ToolsManager
@@ -50,6 +51,8 @@ class Services:
     # Оркестратор загрузок: проверки перед запуском, постановка в dm,
     # сопутствующие записи в БД/превью. Экраны зовут его, а не dm/db напрямую.
     downloads:  DownloadOrchestrator
+    # Операции над историей для экранов (удаление с остановкой живой задачи…).
+    history:    HistoryService
     # Доставка системных уведомлений (реализация под ОС; в тестах — двойник).
     notifier:   Notifier
 
@@ -107,6 +110,7 @@ class Services:
             dm=dm,
             thumbs=thumbs,
             downloads=downloads,
+            history=HistoryService(db, dm),
             notifier=platform_notifier(paths),
             db=db,
             state=state,

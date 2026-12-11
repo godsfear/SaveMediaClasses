@@ -64,6 +64,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self._db             = svc.db
         self._dm             = svc.dm
         self._downloads      = svc.downloads
+        self._history        = svc.history
         self._state          = svc.state
         self._bus            = svc.bus
         self._safe_update    = svc.safe_update
@@ -335,7 +336,9 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             tooltip=s.btn_open_folder, disabled=not bool(folder),
             on_click=lambda _, f=folder: open_path(f),
         )
-        btn_delete = ft.IconButton(
+        # Идущую загрузку или раздачу сначала останавливают её же кнопкой —
+        # удаление записи из-под живого процесса оставляло бы его работать.
+        btn_delete = None if rec.status in ("running", "seeding") else ft.IconButton(
             icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
             icon_color=muted_c, icon_size=16,
             tooltip=s.btn_delete_record,
@@ -403,7 +406,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
                 *([btn_seed] if btn_seed else []),
                 *([btn_details] if btn_details else []),
                 *([btn_file] if btn_file else []),
-                btn_folder, btn_delete,
+                btn_folder, *([btn_delete] if btn_delete else []),
             ], vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=2),
             ft.Text(url_short, size=11, color=muted_c,
                     no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS,
@@ -482,7 +485,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self._page.show_dialog(dlg)
 
     def _delete_record(self, task_id: str) -> None:
-        self._db.delete(task_id)
+        self._history.delete_record(task_id)
         self.refresh()
 
     def _resume(self, rec: DownloadRecord) -> None:
