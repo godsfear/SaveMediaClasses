@@ -18,18 +18,23 @@ managers/download_orchestrator.py — оркестрация запуска за
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable
 
 from app_logging import get_logger
-from events import DownloadAcceptedEvent, ResumeDownloadEvent, StatusMessageEvent
+from events import (
+    DownloadAcceptedEvent, DownloadParkedEvent, DownloadPausedEvent, ResumeDownloadEvent,
+    StatusMessageEvent,
+)
 from i18n import Locale
 from managers.snapshot import DownloadSnapshot
 
 if TYPE_CHECKING:
     from events import EventBus
     from managers.download_manager import DownloadManager
-    from managers.download_repository import DownloadRecord, DownloadRepository
+    from managers.download_repository import DownloadRepository
+    from managers.models import DownloadRecord
     from managers.providers import ProviderRegistry
     from managers.thumbnails import ThumbnailService
     from state import AppState
@@ -76,6 +81,8 @@ class DownloadOrchestrator:
         # Возобновление/повтор из истории обрабатывается здесь; навигация
         # (переключение на главный экран) остаётся за подпиской в app.py.
         bus.on(ResumeDownloadEvent, self._on_resume_download)
+        bus.on(DownloadPausedEvent, lambda e: self._task_runner(self._park_if_still_paused,
+                                                                e.task_id))
 
     # ── Выбор провайдера и имени ──────────────────────────────────────────────
 
@@ -217,6 +224,37 @@ class DownloadOrchestrator:
         if self._db is not None:
             self._db.delete(e.task_id)
 
+    # ── Управление идущими задачами (фасад менеджера для экранов) ─────────────
+
+    @property
+    def at_capacity(self) -> bool:
+        return self._dm.at_capacity
+
+    @property
+    def max_parallel(self) -> int:
+        return self._dm.max_parallel
+
+    def cancel(self, task_id: str) -> None:
+        self._dm.cancel(task_id)
+
+    def is_paused(self, task_id: str) -> bool:
+        return self._dm.is_paused(task_id)
+
+    def toggle_pause(self, task_id: str) -> None:
+        """Пауза ↔ продолжение; вид карточки обновят Paused/ResumedEvent."""
+        if self._dm.is_paused(task_id):
+            self._dm.resume(task_id)
+        else:
+            self._dm.pause(task_id)
+
+    async def _park_if_still_paused(self, task_id: str) -> None:
+        """Задача, простоявшая на паузе card_fade секунд, уходит из активных в
+        историю (как завершённая карточка): слот и экран не заняты «вечной» паузой."""
+        await asyncio.sleep(self._state.timeouts.card_fade)
+        if self._dm.is_paused(task_id):     # не возобновили за это время
+            self._dm.drop(task_id)
+            self._bus.emit(DownloadParkedEvent(task_id))
+
     def has_running_processes(self) -> bool:
         """Живые загрузки или раздачи — перезапуск и замена бинарников подождут."""
         return self._dm.has_running_processes()
@@ -239,6 +277,10 @@ class DownloadOrchestrator:
         if self._dm.add(snapshot, provider_key=tool, task_id=rec.task_id) is None:
             return SubmitOutcome("no_exe", tool=tool)
         return SubmitOutcome("started", task_id=rec.task_id, tool=tool)
+
+    def stop_seed(self, task_id: str) -> None:
+        """Остановить раздачу (запись вернётся в 'completed')."""
+        self._dm.cancel(task_id)
 
     def _report_proxy_refusal(self, tool: str) -> None:
         s = Locale.load(self._state.language)

@@ -9,7 +9,7 @@ import pytest
 
 from config import normalize_proxy
 from events import EventBus, ResumeDownloadEvent, StatusMessageEvent, ToolsPanelStateEvent
-from managers.download_repository import DownloadRecord
+from managers.models import DownloadRecord
 from managers.config_manager import ConfigManager
 from managers.providers import Aria2cProvider, YtDlpProvider
 from managers.snapshot import DownloadSnapshot

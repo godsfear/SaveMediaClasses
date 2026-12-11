@@ -96,7 +96,7 @@ class SaveMediaApp:
         svc = Services.create(self._paths, safe_update, page.run_task)
 
         # Срок хранения истории: чистим финальные записи старше лимита при старте.
-        svc.db.purge_older_than(svc.state.history_keep_days)
+        svc.history.purge_older_than(svc.state.history_keep_days)
 
         # ── Экраны ────────────────────────────────────────────────────────────
         main_screen     = MainScreen(page, svc)

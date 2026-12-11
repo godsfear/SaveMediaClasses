@@ -8,7 +8,7 @@ import pytest
 
 from controllers.notification_controller import NotificationController
 from events import DownloadCompletedEvent, EventBus, WindowStateEvent
-from managers.download_repository import DownloadRecord
+from managers.models import DownloadRecord
 from managers.notifiers import (
     PS_LOAD_TOAST_XML, PS_SHOW_TOAST, TOAST_XML_ENV, Notifier, build_toast_xml,
     encode_ps, osascript_argv, toast_process,

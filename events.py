@@ -81,6 +81,12 @@ class DownloadPausedEvent:
     source:  str = "aria2c"
 
 @dataclass(frozen=True)
+class DownloadParkedEvent:
+    """Пауза затянулась: задача выгружена из активных и живёт в истории
+    ('incomplete'), откуда её можно возобновить. Карточка уходит с экрана."""
+    task_id: str
+
+@dataclass(frozen=True)
 class DownloadResumedEvent:
     """Загрузка снята с паузы и снова идёт — БД возвращает статус 'running'."""
     task_id: str

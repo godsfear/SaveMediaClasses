@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from managers.download_manager import DownloadManager
     from managers.download_repository import DownloadRepository
+    from managers.models import DownloadRecord
 
 
 class HistoryService:
@@ -32,3 +33,14 @@ class HistoryService:
         """Удалить запись; живую задачу (загрузка, пауза, раздача) — остановить."""
         self._dm.cancel(task_id)        # не активна — ничего не делает
         self._db.delete(task_id)
+
+    def get(self, task_id: str) -> "DownloadRecord | None":
+        return self._db.get(task_id)
+
+    def stats(self) -> dict:
+        """Сводка для заголовка истории (всего, успешно, ошибок, средняя длительность)."""
+        return self._db.get_stats()
+
+    def purge_older_than(self, keep_days: int) -> None:
+        """Удалить финальные записи старше keep_days (0 — хранить всё)."""
+        self._db.purge_older_than(keep_days)

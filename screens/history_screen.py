@@ -24,7 +24,7 @@ from events import (
     StatusMessageEvent,
 )
 from i18n import Locale, Strings
-from managers.download_repository import DownloadRecord
+from managers.models import DownloadRecord
 from services import Services
 
 # Карта статус → токен темы живёт в config (DOWNLOAD_STATUS_TOKENS);
@@ -49,8 +49,6 @@ class HistoryScreen(ThemeTarget, I18nTarget):
     def __init__(self, page: ft.Page, svc: Services) -> None:
         super().__init__()
         self._page           = page
-        self._db             = svc.db
-        self._dm             = svc.dm
         self._downloads      = svc.downloads
         self._history        = svc.history
         self._search_task    = None   # отложенный поиск (дебаунс ввода)
@@ -88,7 +86,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
     def _on_seed_stopped(self, e: SeedStoppedEvent) -> None:
         """Раздача закончилась. Карточки у неё нет — о сбое сообщаем в статусе."""
         if e.error:
-            rec = self._db.get(e.task_id)
+            rec = self._history.get(e.task_id)
             name = rec.display_name if rec is not None else e.task_id
             self._bus.emit(StatusMessageEvent(
                 self._s().fmt("seed_failed", name=name, error=e.error), "error"))
@@ -504,12 +502,12 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
     def _seed_stop(self, rec: DownloadRecord) -> None:
         """Остановить раздачу: гасим фоновый процесс (запись вернётся в 'completed')."""
-        self._dm.cancel(rec.task_id)
+        self._downloads.stop_seed(rec.task_id)
         self.refresh()
 
     def _render_stats(self) -> None:
         s  = self._s()
-        st = self._db.get_stats()
+        st = self._history.stats()
         if not st or not st.get("total"):
             self._stats_text.value = ""
             return

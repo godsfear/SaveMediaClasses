@@ -59,7 +59,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self._state       = svc.state
         self._bus         = svc.bus
         self._downloads   = svc.downloads
-        self._db          = svc.db
+        self._history     = svc.history
 
         self._s: Strings = Locale.load(self._state.language)
         # Последнее состояние панели инструментов — рисуется целиком (см. ToolsController).
@@ -351,7 +351,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         if keep is not None and str(keep).isdigit():
             self._state.history_keep_days = max(0, int(keep))
         # Применяем сразу: старые финальные записи удаляются, не дожидаясь рестарта.
-        self._db.purge_older_than(self._state.history_keep_days)
+        self._history.purge_older_than(self._state.history_keep_days)
         self._bus.emit(SettingsChangedEvent())
         self._safe_update()
 

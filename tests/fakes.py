@@ -17,6 +17,7 @@ class FakeDM:
         self._paused     = set(paused_ids)
         self.added       = []      # (snapshot, provider_key)
         self.resumed     = []
+        self.dropped     = []
 
     def is_active_url(self, url):
         return url == self._active_url
@@ -30,6 +31,10 @@ class FakeDM:
 
     def resume(self, task_id):
         self.resumed.append(task_id)
+
+    def drop(self, task_id):
+        self._paused.discard(task_id)
+        self.dropped.append(task_id)
 
     def active_temp_dirs(self):
         return set()

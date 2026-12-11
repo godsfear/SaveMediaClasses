@@ -18,6 +18,7 @@ from events import (
     DownloadCancelledEvent,
     DownloadPausedEvent,
     DownloadResumedEvent,
+    DownloadParkedEvent,
     ToolsCheckedEvent,
     ToolsRestoredEvent,
     StatusMessageEvent,
@@ -166,7 +167,6 @@ class MainScreen(ThemeTarget, I18nTarget):
         self._paths       = svc.paths
         self._safe_update = svc.safe_update
         self._state       = svc.state
-        self._dm          = svc.dm
         self._bus         = svc.bus
         self._downloads   = svc.downloads   # решения о запуске — у оркестратора
         # Варианты дропдауна: "auto" (выбор по ссылке) + ключи реестра провайдеров.
@@ -195,6 +195,8 @@ class MainScreen(ThemeTarget, I18nTarget):
             # Пауза/возобновление (кнопка карточки или история) — вид карточки.
             self._bus.on(DownloadPausedEvent,         self._on_paused),
             self._bus.on(DownloadResumedEvent,        self._on_resumed),
+            # Долгая пауза — оркестратор увёл задачу в историю (card_fade).
+            self._bus.on(DownloadParkedEvent,         lambda e: self._remove_card(e.task_id)),
             self._bus.on(ToolsCheckedEvent,           self._on_tools_checked),
             self._bus.on(ToolsRestoredEvent,          self._on_tools_checked),   # статус из кэша
             self._bus.on(CookiesChangedEvent,         self._on_cookies_changed),
@@ -223,8 +225,6 @@ class MainScreen(ThemeTarget, I18nTarget):
         card = self._cards.get(e.task_id)
         if card:
             card.set_paused(True)
-            # Через тот же интервал, что при завершении, карточка уезжает в историю.
-            self._page.run_task(self._close_paused_card_after_delay, e.task_id)
             self._safe_update()
 
     def _on_resumed(self, e: DownloadResumedEvent) -> None:
@@ -638,7 +638,7 @@ class MainScreen(ThemeTarget, I18nTarget):
             self.url_input.border_color = hex_to_flet(self._state.theme.status_error_color)
             self._safe_update()
         elif outcome.status == "at_capacity":
-            self._show_status(s.fmt("err_max_parallel", n=self._dm.max_parallel), "warning")
+            self._show_status(s.fmt("err_max_parallel", n=self._downloads.max_parallel), "warning")
         elif outcome.status == "already_active":
             self._show_status(s.err_already_active, "warning")
         elif outcome.status == "duplicate":
@@ -712,27 +712,12 @@ class MainScreen(ThemeTarget, I18nTarget):
     def _add_card(self, task_id: str, title: str, pausable: bool = False) -> None:
         card = DownloadCard(
             task_id=task_id, title=title,
-            on_cancel=lambda _: self._dm.cancel(task_id),
-            on_pause=(lambda: self._toggle_pause(task_id)) if pausable else None,
+            on_cancel=lambda _: self._downloads.cancel(task_id),
+            on_pause=(lambda: self._downloads.toggle_pause(task_id)) if pausable else None,
             s=self._s(), t=self._state.theme,
         )
         self._cards[task_id] = card
         self._cards_column.controls.append(card.container)
-
-    def _toggle_pause(self, task_id: str) -> None:
-        """Кнопка карточки: команда менеджеру; вид карточки обновят
-        DownloadPaused/ResumedEvent. Источник истины о паузе — dm."""
-        if self._dm.is_paused(task_id):
-            self._dm.resume(task_id)
-        else:
-            self._dm.pause(task_id)
-
-    async def _close_paused_card_after_delay(self, task_id: str) -> None:
-        await asyncio.sleep(self._state.timeouts.card_fade)
-        # Возобновили за это время (в карточке или из истории)? — карточку оставляем.
-        if self._dm.is_paused(task_id):
-            self._dm.drop(task_id)        # убрать из активных — живёт в истории
-            self._remove_card(task_id)
 
     def _remove_card(self, task_id: str) -> None:
         card = self._cards.pop(task_id, None)
@@ -743,9 +728,9 @@ class MainScreen(ThemeTarget, I18nTarget):
 
     def _update_download_btn(self) -> None:
         s = self._s()
-        if self._dm.at_capacity:
+        if self._downloads.at_capacity:
             self.download_btn.disabled = True
-            self.download_btn.tooltip  = s.fmt("err_max_parallel", n=self._dm.max_parallel)
+            self.download_btn.tooltip  = s.fmt("err_max_parallel", n=self._downloads.max_parallel)
         else:
             self.download_btn.disabled = False
             self.download_btn.tooltip  = s.btn_download_tooltip

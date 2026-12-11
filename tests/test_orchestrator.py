@@ -1,7 +1,12 @@
 """Тесты DownloadOrchestrator: проверки перед запуском, исходы, события,
 сопутствующие записи (meta.title, превью), возобновление из истории."""
 
-from events import EventBus, DownloadAcceptedEvent, ResumeDownloadEvent
+import asyncio
+
+from events import (
+    EventBus, DownloadAcceptedEvent, DownloadParkedEvent, DownloadPausedEvent,
+    ResumeDownloadEvent,
+)
 from state import AppState
 from tests.fakes import FakeDB, FakeDM, make_orch
 
@@ -164,3 +169,22 @@ def test_retry_uses_current_cookies_and_proxy_but_keeps_snapshot_format():
         (True, "firefox")
     assert (snapshot.proxy_enabled, snapshot.proxy_address) == (True, "http://proxy:3128")
     assert snapshot.options.audio_only is True   # формат — из исходного снимка
+
+
+def test_long_pause_parks_task_in_history_unless_resumed():
+    """Политика оркестратора: пауза дольше card_fade — задача уходит из активных
+    (DownloadParkedEvent убирает карточку); возобновлённую не трогаем."""
+    bus, parked = EventBus(), []
+    bus.on(DownloadParkedEvent, lambda e: parked.append(e.task_id))
+    state = AppState()
+    state.timeouts.card_fade = 0
+    dm = FakeDM(paused_ids={"still-paused"})
+    orch, runner_calls = make_orch(dm=dm, bus=bus, state=state)
+
+    bus.emit(DownloadPausedEvent(task_id="still-paused"))
+    bus.emit(DownloadPausedEvent(task_id="resumed"))        # к сроку уже не на паузе
+    for fn, *args in runner_calls:
+        asyncio.run(fn(*args))
+
+    assert dm.dropped == ["still-paused"]
+    assert parked == ["still-paused"]

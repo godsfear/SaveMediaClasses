@@ -419,7 +419,7 @@ class NavigationController(I18nTarget):
         s, rel = Locale.load(self._svc.state.language), self._latest_release
         # Перезапуск прервал бы загрузки и раздачи (aria2c держит файлы) —
         # пусть сначала завершатся.
-        if self._svc.dm.has_running_processes():
+        if self._svc.downloads.has_running_processes():
             self._render_update(s.update_busy)
             return
         self._update_throttle.reset()
