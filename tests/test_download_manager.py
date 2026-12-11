@@ -1,13 +1,14 @@
 """Тесты DownloadManager: слоты параллельности и жизненный цикл попыток."""
 
 import asyncio
+from dataclasses import replace
 
 import pytest
 
 from config import DEFAULT_MAX_PARALLEL, MAX_PARALLEL_CEILING
 from events import (
-    AppClosingEvent, DownloadCompletedEvent, DownloadStartedEvent, EventBus,
-    SettingsChangedEvent,
+    AppClosingEvent, DownloadCompletedEvent, DownloadSeedingEvent, DownloadStartedEvent,
+    EventBus, SettingsChangedEvent,
 )
 from managers.download_manager import DownloadManager
 from managers.snapshot import DownloadSnapshot
@@ -244,3 +245,55 @@ def test_history_record_is_created_on_accept():
     task_id = dm.add(_snap())
 
     assert [e.task_id for e in started] == [task_id]
+
+
+# ── Раздача: характеризация ТЕКУЩЕГО поведения ────────────────────────────────
+# Шаг 1.3 плана (docs/refactor-plan.md) меняет его осознанно: остановка раздачи
+# станет SeedStoppedEvent, а раздача перестанет занимать слот. Эти тесты тогда
+# переписываются — изменение поведения должно быть видно в диффе тестов.
+
+def test_seed_stop_reports_completed_download():
+    async def scenario():
+        bus, seeding, done = EventBus(), [], []
+        bus.on(DownloadSeedingEvent, seeding.append)
+        bus.on(DownloadCompletedEvent, done.append)
+        provider = FakeProvider()
+        dm = make_live_dm({"fake": provider}, bus)
+
+        task_id = dm.add(replace(_snap(), seed=True))
+        await _tick()
+        assert [e.task_id for e in seeding] == [task_id]
+        assert provider.runs == 1
+
+        dm.cancel(task_id)
+        assert provider.cancels == 1
+        provider.release.set()
+        await _tick()
+
+        assert [(e.task_id, e.success, e.file_path) for e in done] == [(task_id, True, "")]
+        assert dm.active_count == 0
+
+    asyncio.run(scenario())
+
+
+def test_seed_occupies_download_slot():
+    async def scenario():
+        bus = EventBus()
+        seed, download = FakeProvider(), FakeProvider()
+        dm = make_live_dm({"seed": seed, "dl": download}, bus, limit=1)
+
+        dm.add(replace(_snap("magnet:?xt=urn:btih:abc"), seed=True), provider_key="seed")
+        await _tick()
+        dm.add(_snap(), provider_key="dl")
+        await _tick()
+
+        assert dm.at_capacity
+        assert download.runs == 0          # ждёт слот, занятый раздачей
+
+        seed.release.set()
+        await _tick()
+        assert download.runs == 1          # раздача кончилась — слот освободился
+        download.release.set()
+        await _tick()
+
+    asyncio.run(scenario())

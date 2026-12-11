@@ -1,6 +1,8 @@
 """Тесты ConfigManager: roundtrip save/load и мягкие миграции старых форматов."""
 
 import json
+import shutil
+from pathlib import Path
 
 import pytest
 
@@ -235,3 +237,19 @@ def test_unknown_command_placeholder_falls_back_to_default(mgr):
         "--accept-package-agreements", "--accept-source-agreements",
         "--disable-interactivity",
     )
+
+
+def test_current_format_roundtrip_is_lossless(mgr):
+    """Характеризация формата v1 (как его пишут релизы 1.1.x): загрузка и
+    сохранение не теряют и не меняют ни одного значения. Фикстура — реальный
+    конфиг без личных путей; на ней же будет проверяться миграция схемы (3.1)."""
+    fixture = Path(__file__).parent / "fixtures" / "config_v1.json"
+    original = json.loads(fixture.read_text(encoding="utf-8"))
+    shutil.copy(fixture, mgr.config_file)
+
+    state = mgr.load()
+    assert state.download_path == original["settings"]["download_path"]
+    assert state.managed_overrides == original["settings"]["managed_overrides"]
+
+    mgr.save(state)
+    assert json.loads(Path(mgr.config_file).read_text(encoding="utf-8")) == original

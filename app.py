@@ -14,6 +14,7 @@ from events import (
     ResumeDownloadEvent, AppClosingEvent,
 )
 from i18n import Locale
+from managers.config_persister import ConfigPersister
 from paths import AppPaths
 from screens.history_screen import HistoryScreen
 from screens.main_screen import MainScreen
@@ -102,34 +103,18 @@ class SaveMediaApp:
         # означал бы сохранение на каждое нажатие клавиши без выгоды для
         # консистентности: между коммитами state читают только сами экраны.
         #
-        # Запись на диск ДЕБАУНСИТСЯ: правка hex-цвета шлёт SettingsChangedEvent
-        # на каждый символ — пишем после паузы тишины. Это безопасно: источники
-        # события сами коммитят своё состояние в state ДО эмита, откладывается
-        # только страховочный sync_to_state + сама запись файла. На закрытии
-        # приложения — немедленный flush (AppClosingEvent приходит до destroy).
+        # Запись на диск ДЕБАУНСИТСЯ (ConfigPersister): правка hex-цвета шлёт
+        # SettingsChangedEvent на каждый символ — пишем после паузы тишины. Это
+        # безопасно: источники события сами коммитят своё состояние в state ДО
+        # эмита, откладывается только страховочный sync_to_state + сама запись
+        # файла. На закрытии приложения — немедленный flush (AppClosingEvent
+        # приходит до destroy).
         def write_config() -> None:
             main_screen.sync_to_state()
             settings_screen.sync_to_state()
             svc.config_mgr.save(svc.state)
 
-        pending_save: dict = {"task": None}
-
-        async def _delayed_write() -> None:
-            await asyncio.sleep(PERSIST_DEBOUNCE_SECONDS)
-            write_config()
-
-        def _cancel_pending() -> None:
-            task = pending_save["task"]
-            if task is not None and not task.done():
-                task.cancel()
-
-        def persist(_=None) -> None:
-            _cancel_pending()
-            pending_save["task"] = page.run_task(_delayed_write)
-
-        def flush_config(_=None) -> None:
-            _cancel_pending()
-            write_config()
+        persister = ConfigPersister(write_config, page.run_task, PERSIST_DEBOUNCE_SECONDS)
 
         # ── Контроллеры ───────────────────────────────────────────────────────
         window_ctrl = WindowController(page, svc)
@@ -176,8 +161,8 @@ class SaveMediaApp:
         # карточку нарисует MainScreen (по DownloadAcceptedEvent), а здесь —
         # только переключение на главный экран.
         svc.bus.on(ResumeDownloadEvent, lambda e: nav_ctrl.show_main())
-        svc.bus.on(SettingsChangedEvent, persist)
-        svc.bus.on(AppClosingEvent,      flush_config)
+        svc.bus.on(SettingsChangedEvent, persister.schedule)
+        svc.bus.on(AppClosingEvent,      persister.flush)
         svc.bus.on(LanguageChangedEvent, _on_language_changed)
         svc.bus.on(ThemeChangedEvent,    _on_theme_changed)
         svc.bus.on(ToolsCheckedEvent,    _on_tools_checked)
