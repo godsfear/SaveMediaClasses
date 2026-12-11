@@ -46,6 +46,18 @@ uv sync
 uv run python main.py
 ```
 
+### Where data is stored
+
+Settings (`config.json`), download history (`savemedia.db`), the log
+(`savemedia.log`) and app-managed tools (`tools/`) live next to the program:
+next to `SaveMedia.exe` in a release build, or in the repository root when run
+from source. If that folder is not writable, the app uses a per-user folder
+instead: `%LOCALAPPDATA%\savemediaclasses` on Windows,
+`~/Library/Application Support/savemediaclasses` on macOS,
+`$XDG_DATA_HOME/savemediaclasses` (or `~/.local/share/savemediaclasses`) on Linux.
+
+These files are created on first run and are not part of the repository.
+
 ## 🛠 Requirements
 
 Python 3.12+

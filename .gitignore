@@ -10,7 +10,15 @@ __pycache__/
 .vscode/
 
 *.log
+*.log.*
 *.db
+*.db-wal
+*.db-shm
+
+# Пользовательские данные приложения (в dev-режиме лежат в корне репозитория).
+config.json*
+cache.json
+update_failed.json
 
 .pytest_cache/
 .mypy_cache/

@@ -51,7 +51,9 @@ exclude = [
     "readme.md",
     "__pycache__",
     "**/__pycache__",
-	"Releases"
+    ".flet",
+    "SaveMedia.png",
+    "SaveMedia.ico",
 ]
 
 # Шаблон flet 0.86.5 прибивает jni 1.0.0, а новые jni_flutter (>=1.0.4+1) и
