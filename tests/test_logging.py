@@ -10,11 +10,15 @@ from app_logging import configure_logging, get_logger
 
 @pytest.fixture
 def log_file(tmp_path):
+    root, own = logging.getLogger(), logging.getLogger("savemedia")
+    levels = root.level, own.level
     path = tmp_path / "logs" / "savemedia.log"
     handler = configure_logging(str(path))
     yield path
-    logging.getLogger().removeHandler(handler)
+    root.removeHandler(handler)
     handler.close()
+    root.setLevel(levels[0])
+    own.setLevel(levels[1])
 
 
 def _read(path) -> str:

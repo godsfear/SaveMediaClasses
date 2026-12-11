@@ -4,7 +4,10 @@ import asyncio
 
 from managers.config_persister import ConfigPersister
 
-DELAY = 0.05
+# Запас на дрожание цикла на CI (таймер Windows ~15,6 мс): между правками
+# STEP, до проверки «ещё не записано» проходит ~STEP — много меньше DELAY.
+DELAY = 0.5
+STEP = 0.02
 
 
 def _persister(writes: list) -> ConfigPersister:
@@ -19,9 +22,9 @@ def test_burst_of_changes_writes_once_after_quiet_period():
         p = _persister(writes)
         for _ in range(5):              # посимвольная правка hex-цвета
             p.schedule()
-            await asyncio.sleep(DELAY / 5)
+            await asyncio.sleep(STEP)
         assert writes == []             # пауза тишины ещё не наступила
-        await asyncio.sleep(DELAY * 2)
+        await asyncio.sleep(DELAY * 1.5)
         assert writes == [1]
 
     asyncio.run(scenario())
@@ -34,7 +37,7 @@ def test_flush_writes_now_and_cancels_pending():
         p.schedule()
         p.flush()                       # закрытие приложения
         assert writes == [1]
-        await asyncio.sleep(DELAY * 2)
+        await asyncio.sleep(DELAY * 1.5)
         assert writes == [1]            # отложенная запись не продублировала
 
     asyncio.run(scenario())

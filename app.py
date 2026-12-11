@@ -41,23 +41,36 @@ class SaveMediaApp:
         except Exception as exc:
             # Окно стартует скрытым (hide_window_on_start): без этого сбой при
             # старте оставил бы невидимый процесс без единого признака ошибки.
-            log.exception("Startup failed")
-            self._show_startup_error(page, exc, log)
+            shown = self._show_startup_error(page, exc, log)
+            if not shown and _is_session_closed(exc):
+                # Окно закрыли, пока шёл старт, — это не сбой. Решаем по факту
+                # (показать не удалось), а не только по тексту: текст ошибки
+                # настоящего сбоя тоже может содержать «closed».
+                log.debug("Startup interrupted: session closed (%s)", exc)
+            else:
+                log.exception("Startup failed")
 
-    def _show_startup_error(self, page: ft.Page, exc: Exception, log) -> None:
+    def _show_startup_error(self, page: ft.Page, exc: Exception, log) -> bool:
+        """Показать ошибку старта в окне. True — показано."""
         try:
             text = Locale.load().fmt("err_startup", error=exc, log=self._paths.log_file)
         except Exception:
             text = f"SaveMedia failed to start: {exc}\n\nLog: {self._paths.log_file}"
         try:
+            # Сбой мог случиться после apply_geometry (prevent_close) и до
+            # register_close_handler — без этого окно с ошибкой не закрыть.
+            page.window.prevent_close = False
+            page.window.on_event = None
             page.appbar = None
             page.bottom_appbar = None
             page.controls.clear()
             page.add(ft.Text(text, selectable=True))
             page.window.visible = True
             page.update()
+            return True
         except Exception:
-            log.exception("Failed to show startup error")
+            log.debug("Failed to show startup error", exc_info=True)
+            return False
 
     async def _run(self, page: ft.Page, log) -> None:
 
