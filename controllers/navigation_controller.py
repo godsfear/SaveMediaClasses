@@ -420,8 +420,9 @@ class NavigationController(I18nTarget):
 
     async def _on_install_update(self, _=None) -> None:
         s, rel = Locale.load(self._svc.state.language), self._latest_release
-        # Перезапуск прервал бы загрузки — пусть сначала завершатся.
-        if self._svc.dm.active_count:
+        # Перезапуск прервал бы загрузки и раздачи (aria2c держит файлы) —
+        # пусть сначала завершатся.
+        if self._svc.dm.has_running_processes():
             self._render_update(s.update_busy)
             return
         self._update_pct = -1.0

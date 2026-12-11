@@ -14,7 +14,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app_logging import get_logger
-from config import download_display_name
 from events import DownloadCompletedEvent, EventBus, WindowStateEvent
 from i18n import Locale
 from managers.notifiers import APP_TITLE, Notifier
@@ -69,9 +68,7 @@ class NotificationController:
         try:
             rec = self._db.get(task_id)
             if rec is not None:
-                meta = rec.meta or {}
-                return (meta.get("title") or meta.get("fulltitle")
-                        or download_display_name(rec.url) or rec.url)
+                return rec.display_name
         except Exception:
             self._log.debug("Failed to resolve download name for toast", exc_info=True)
         return APP_TITLE

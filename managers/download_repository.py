@@ -27,6 +27,7 @@ from dataclasses import asdict, fields
 from typing import Any, Dict, Generator, List, Optional
 
 from app_logging import get_logger
+from config import download_display_name
 from managers.providers import content_hash
 from events import (
     EventBus,
@@ -36,6 +37,7 @@ from events import (
     DownloadPausedEvent,
     DownloadResumedEvent,
     DownloadSeedingEvent,
+    SeedStoppedEvent,
     AppClosingEvent,
 )
 
@@ -156,6 +158,13 @@ class DownloadRecord:
         except (json.JSONDecodeError, TypeError):
             self.meta = None
 
+    @property
+    def display_name(self) -> str:
+        """Человекочитаемое имя: заголовок из метаданных, иначе из URL."""
+        meta = self.meta or {}
+        return (meta.get("title") or meta.get("fulltitle")
+                or download_display_name(self.url) or self.url)
+
     def __repr__(self) -> str:
         return f"<DownloadRecord {self.task_id[:8]}… {self.status} {self.url[:40]}>"
 
@@ -218,6 +227,7 @@ class DownloadRepository:
             self._bus.on(DownloadPausedEvent,    self._on_paused),
             self._bus.on(DownloadResumedEvent,   self._on_resumed),
             self._bus.on(DownloadSeedingEvent,   self._on_seeding),
+            self._bus.on(SeedStoppedEvent,       self._on_seed_stopped),
             self._bus.on(AppClosingEvent,        lambda e: self.dispose()),
         ]
 
@@ -270,11 +280,19 @@ class DownloadRepository:
 
     def _on_seeding(self, e: DownloadSeedingEvent) -> None:
         # Раздача: только статус, finished_at не трогаем (запись была completed).
+        self._set_status_only(e.task_id, "seeding")
+
+    def _on_seed_stopped(self, e: SeedStoppedEvent) -> None:
+        # Конец раздачи — снова 'completed'; file_path и finished_at загрузки
+        # не трогаем: следующая раздача ищет контент по сохранённому пути.
+        self._set_status_only(e.task_id, "completed")
+
+    def _set_status_only(self, task_id: str, status: str) -> None:
         try:
             with self._connect() as conn:
-                conn.execute(_UPDATE_STATUS_ONLY, {"task_id": e.task_id, "status": "seeding"})
+                conn.execute(_UPDATE_STATUS_ONLY, {"task_id": task_id, "status": status})
         except Exception:
-            self._log.exception("Failed to set seeding status for %s", e.task_id)
+            self._log.exception("Failed to set status %s for %s", status, task_id)
 
     def _set_status(self, task_id: str, status: str, finished_at: Optional[float]) -> None:
         try:

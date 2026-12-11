@@ -105,6 +105,15 @@ class DownloadSeedingEvent:
     source:  str = "aria2c"
 
 @dataclass(frozen=True)
+class SeedStoppedEvent:
+    """Раздача закончилась: остановлена пользователем или упал процесс.
+    Контент скачан и не меняется — запись снова 'completed', а путь к файлу и
+    время завершения загрузки остаются прежними. Это НЕ завершение загрузки:
+    уведомление «скачано» не показывается."""
+    task_id: str
+    error:   str = ""   # непусто — раздача упала (процесс/ОС), а не остановлена
+
+@dataclass(frozen=True)
 class ThumbnailReadyEvent:
     """Превью загрузки получено (ThumbnailService) — карточка может показать картинку."""
     task_id: str

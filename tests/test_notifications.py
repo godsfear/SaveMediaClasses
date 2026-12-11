@@ -3,12 +3,12 @@
 import base64
 import subprocess
 import sys
-from types import SimpleNamespace
 
 import pytest
 
 from controllers.notification_controller import NotificationController
 from events import DownloadCompletedEvent, EventBus, WindowStateEvent
+from managers.download_repository import DownloadRecord
 from managers.notifiers import (
     PS_LOAD_TOAST_XML, PS_SHOW_TOAST, TOAST_XML_ENV, Notifier, build_toast_xml,
     encode_ps, osascript_argv, toast_process,
@@ -125,7 +125,8 @@ class FakeNotifier(Notifier):
 
 class FakeDb:
     def get(self, task_id):
-        return SimpleNamespace(meta={"title": "Мой клип"}, url="https://ex.com/v")
+        return DownloadRecord(task_id=task_id, url="https://ex.com/v",
+                              meta='{"title": "Мой клип"}')
 
 
 def _controller(**state_kw):

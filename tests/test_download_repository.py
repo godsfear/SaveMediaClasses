@@ -4,7 +4,10 @@ import sqlite3
 
 import pytest
 
-from events import EventBus, DownloadStartedEvent, DownloadCompletedEvent
+from events import (
+    DownloadCompletedEvent, DownloadSeedingEvent, DownloadStartedEvent, EventBus,
+    SeedStoppedEvent,
+)
 from managers.download_repository import DownloadRepository
 from managers.snapshot import DownloadSnapshot
 
@@ -152,3 +155,28 @@ def test_record_search_text_casefold():
 
     bare = SimpleNamespace(url="https://x", meta=None, error_message=None)
     assert record_search_text(bare) == "https://x"
+
+
+def test_seed_stop_keeps_file_path_and_finish_time(repo, bus):
+    """Остановка раздачи возвращает 'completed', но не стирает путь: по нему
+    следующая раздача находит контент (при конфликте имён — «name (1)»)."""
+    _start(bus)
+    bus.emit(DownloadCompletedEvent(task_id="t1", success=True, message="",
+                                    file_path=r"C:\dl\Movie (1)"))
+    finished_at = repo.get_history()[0].finished_at
+
+    bus.emit(DownloadSeedingEvent(task_id="t1"))
+    assert repo.get_history()[0].status == "seeding"
+    bus.emit(SeedStoppedEvent(task_id="t1", error="Exit code 3"))
+
+    rec = repo.get_history()[0]
+    assert rec.status == "completed"
+    assert rec.file_path == r"C:\dl\Movie (1)"
+    assert rec.finished_at == finished_at
+
+
+def test_display_name_prefers_metadata_then_url():
+    from managers.download_repository import DownloadRecord
+    assert DownloadRecord(url="https://x/v", meta='{"title": "Клип"}').display_name == "Клип"
+    assert DownloadRecord(url="magnet:?xt=urn:btih:a&dn=Film", meta=None).display_name == "Film"
+    assert DownloadRecord(url="https://x/v", meta=None).display_name == "https://x/v"

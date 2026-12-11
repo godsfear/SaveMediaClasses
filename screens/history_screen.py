@@ -11,7 +11,7 @@ from typing import Optional
 import flet as ft
 
 from config import (
-    DOWNLOAD_STATUS_TOKENS, hex_to_flet, token_color, download_display_name,
+    DOWNLOAD_STATUS_TOKENS, hex_to_flet, token_color,
 )
 from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
@@ -20,7 +20,8 @@ from ui_utils import fmt_ts, fmt_duration, open_path
 
 from events import (
     DownloadCompletedEvent, DownloadCancelledEvent,
-    ResumeDownloadEvent, DownloadSeedingEvent, AppClosingEvent,
+    ResumeDownloadEvent, DownloadSeedingEvent, AppClosingEvent, SeedStoppedEvent,
+    StatusMessageEvent,
 )
 from i18n import Locale, Strings
 from managers.snapshot import DownloadSnapshot
@@ -79,6 +80,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             self._bus.on(DownloadCompletedEvent, self._on_download_finalized),
             self._bus.on(DownloadCancelledEvent, self._on_download_finalized),
             self._bus.on(DownloadSeedingEvent,   self._on_download_finalized),
+            self._bus.on(SeedStoppedEvent,       self._on_seed_stopped),
             self._bus.on(AppClosingEvent,        lambda e: self.dispose()),
         ]
 
@@ -94,6 +96,15 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         """Загрузка завершилась/отменена — обновить список, только если экран открыт."""
         if getattr(self, "layout", None) is not None and self.layout.visible:
             self.refresh()
+
+    def _on_seed_stopped(self, e: SeedStoppedEvent) -> None:
+        """Раздача закончилась. Карточки у неё нет — о сбое сообщаем в статусе."""
+        if e.error:
+            rec = self._db.get(e.task_id)
+            name = rec.display_name if rec is not None else e.task_id
+            self._bus.emit(StatusMessageEvent(
+                self._s().fmt("seed_failed", name=name, error=e.error), "error"))
+        self._on_download_finalized(e)
 
     # ── Виджеты ───────────────────────────────────────────────────────────────
 
@@ -267,8 +278,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
         # Метаданные из yt-dlp; для magnet имя берём из dn-параметра ссылки.
         meta = rec.meta or {}
-        rec_title     = (meta.get("title") or meta.get("fulltitle")
-                         or download_display_name(rec.url))
+        rec_title     = rec.display_name
         rec_extractor = meta.get("extractor_key") or meta.get("extractor") or ""
         # Если имя совпало с самим URL (нет ни метаданных, ни dn) — заголовка нет.
         if rec_title == rec.url:
@@ -363,10 +373,15 @@ class HistoryScreen(ThemeTarget, I18nTarget):
                 on_click=lambda _, r=rec: self._seed_stop(r),
             )
         elif rec.status == "completed" and rec.content_hash:
+            # Без пути к файлу раздавать опасно: aria2 искал бы контент в папке
+            # загрузки и при совпадении имён писал бы в чужой файл (так теряли
+            # путь записи, остановленные старыми версиями).
+            can_seed = bool(rec.file_path)
             btn_seed = ft.IconButton(
                 icon=ft.Icons.UPLOAD_ROUNDED,
                 icon_color=hex_to_flet(t.status_running_color), icon_size=16,
-                tooltip=s.btn_seed,
+                tooltip=s.btn_seed if can_seed else s.seed_no_path,
+                disabled=not can_seed,
                 on_click=lambda _, r=rec: self._seed_start(r),
             )
         else:
@@ -478,7 +493,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         теми же параметрами), карточку нарисует главный экран, навигация
         переключит на него. Старая запись будет заменена новой; partial у
         aria2c докачивается — .part/<id> детерминирована по URL."""
-        title = (rec.meta or {}).get("title") or download_display_name(rec.url)
+        title = rec.display_name
         self._bus.emit(ResumeDownloadEvent(
             task_id=rec.task_id, url=rec.url, source=rec.source,
             params=rec.params, title=title,

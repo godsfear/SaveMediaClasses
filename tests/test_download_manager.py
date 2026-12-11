@@ -7,8 +7,8 @@ import pytest
 
 from config import DEFAULT_MAX_PARALLEL, MAX_PARALLEL_CEILING
 from events import (
-    AppClosingEvent, DownloadCompletedEvent, DownloadSeedingEvent, DownloadStartedEvent,
-    EventBus, SettingsChangedEvent,
+    AppClosingEvent, DownloadCancelledEvent, DownloadCompletedEvent, DownloadSeedingEvent,
+    DownloadStartedEvent, EventBus, SeedStoppedEvent, SettingsChangedEvent,
 )
 from managers.download_manager import DownloadManager
 from managers.snapshot import DownloadSnapshot
@@ -93,6 +93,7 @@ class FakeProvider:
     def __init__(self, fail_build=False):
         self.release = asyncio.Event()
         self.fail_build = fail_build
+        self.rc = 0                      # код возврата «процесса»
         self.runs = self.running = self.max_running = self.cancels = 0
 
     def resolve_exe(self):
@@ -134,7 +135,7 @@ class FakeProvider:
         self.max_running = max(self.max_running, self.running)
         await self.release.wait()
         self.running -= 1
-        on_finish(0)
+        on_finish(self.rc)
 
 
 def make_live_dm(providers, bus, limit=5):
@@ -247,52 +248,97 @@ def test_history_record_is_created_on_accept():
     assert [e.task_id for e in started] == [task_id]
 
 
-# ── Раздача: характеризация ТЕКУЩЕГО поведения ────────────────────────────────
-# Шаг 1.3 плана (docs/refactor-plan.md) меняет его осознанно: остановка раздачи
-# станет SeedStoppedEvent, а раздача перестанет занимать слот. Эти тесты тогда
-# переписываются — изменение поведения должно быть видно в диффе тестов.
+# ── Раздача ──────────────────────────────────────────────────────────────────
+# Шаг 1.3 плана: конец раздачи — SeedStoppedEvent (не «загрузка завершена»),
+# раздача не занимает слот параллельности.
 
-def test_seed_stop_reports_completed_download():
+def _seed_snap():
+    return replace(_snap("magnet:?xt=urn:btih:abc"), seed=True)
+
+
+def _collect(bus, *event_types):
+    seen = []
+    for et in event_types:
+        bus.on(et, seen.append)
+    return seen
+
+
+def test_seed_stop_is_seed_stopped_not_completed_download():
     async def scenario():
-        bus, seeding, done = EventBus(), [], []
-        bus.on(DownloadSeedingEvent, seeding.append)
-        bus.on(DownloadCompletedEvent, done.append)
+        bus = EventBus()
+        events = _collect(bus, DownloadSeedingEvent, SeedStoppedEvent,
+                          DownloadCompletedEvent, DownloadCancelledEvent)
         provider = FakeProvider()
         dm = make_live_dm({"fake": provider}, bus)
 
-        task_id = dm.add(replace(_snap(), seed=True))
+        task_id = dm.add(_seed_snap())
         await _tick()
-        assert [e.task_id for e in seeding] == [task_id]
-        assert provider.runs == 1
-
         dm.cancel(task_id)
-        assert provider.cancels == 1
+        provider.rc = 1                      # taskkill: код ≠ 0, но это остановка
         provider.release.set()
         await _tick()
 
-        assert [(e.task_id, e.success, e.file_path) for e in done] == [(task_id, True, "")]
-        assert dm.active_count == 0
+        assert [type(e) for e in events] == [DownloadSeedingEvent, SeedStoppedEvent]
+        assert events[1].task_id == task_id and events[1].error == ""
+        assert dm.has_running_processes() is False
 
     asyncio.run(scenario())
 
 
-def test_seed_occupies_download_slot():
+def test_seed_process_failure_reports_error():
+    async def scenario():
+        bus = EventBus()
+        stopped = _collect(bus, SeedStoppedEvent)
+        provider = FakeProvider()
+        provider.rc = 3
+        dm = make_live_dm({"fake": provider}, bus)
+
+        dm.add(_seed_snap())
+        await _tick()
+        provider.release.set()               # процесс упал сам, без остановки
+        await _tick()
+
+        assert [e.error for e in stopped] == ["Exit code 3"]
+
+    asyncio.run(scenario())
+
+
+def test_seed_cancelled_before_start_is_not_a_cancelled_download():
+    """Отмена раздачи до старта процесса не делает запись 'cancelled'
+    (иначе «Повторить» перекачал бы весь торрент)."""
+    async def scenario():
+        bus = EventBus()
+        events = _collect(bus, SeedStoppedEvent, DownloadCancelledEvent)
+        provider = FakeProvider()
+        dm = make_live_dm({"fake": provider}, bus)
+
+        dm.cancel(dm.add(_seed_snap()))      # раньше, чем стартовала корутина
+        await _tick()
+
+        assert [type(e) for e in events] == [SeedStoppedEvent]
+        assert provider.runs == 0
+
+    asyncio.run(scenario())
+
+
+def test_seeds_do_not_take_download_slots():
     async def scenario():
         bus = EventBus()
         seed, download = FakeProvider(), FakeProvider()
         dm = make_live_dm({"seed": seed, "dl": download}, bus, limit=1)
 
-        dm.add(replace(_snap("magnet:?xt=urn:btih:abc"), seed=True), provider_key="seed")
+        dm.add(_seed_snap(), provider_key="seed")
+        dm.add(replace(_seed_snap(), url="magnet:?xt=urn:btih:def"), provider_key="seed")
         await _tick()
+        assert dm.at_capacity is False       # раздачи в лимит не входят
+        assert dm.has_running_processes() is True
+
         dm.add(_snap(), provider_key="dl")
         await _tick()
-
-        assert dm.at_capacity
-        assert download.runs == 0          # ждёт слот, занятый раздачей
+        assert download.runs == 1            # загрузка стартовала сразу
+        assert dm.at_capacity is True
 
         seed.release.set()
-        await _tick()
-        assert download.runs == 1          # раздача кончилась — слот освободился
         download.release.set()
         await _tick()
 

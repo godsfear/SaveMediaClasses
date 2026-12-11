@@ -31,6 +31,7 @@ from events import (
     DownloadPausedEvent,
     DownloadResumedEvent,
     DownloadSeedingEvent,
+    SeedStoppedEvent,
     AppClosingEvent,
 )
 
@@ -142,8 +143,16 @@ class DownloadManager:
 
     @property
     def active_count(self) -> int:
-        # Паузные задачи не качаются и не занимают слот — в счёт ёмкости не идут.
-        return sum(1 for t in self._active.values() if not t.paused)
+        """Загрузки в счёт лимита параллельности. Паузные не качаются, а раздачи
+        бессрочны (seed-ratio 0) и слот не занимают — иначе пять раздач
+        навсегда блокировали бы новые загрузки."""
+        return sum(1 for t in self._active.values() if not t.paused and not t.seed)
+
+    def has_running_processes(self) -> bool:
+        """Есть живые задачи — качаются, ждут слота или раздают (aria2c держит
+        файлы). Перезапуск/замена бинарников прервали бы их. Паузные — нет:
+        их процесс уже убит."""
+        return any(not t.paused for t in self._active.values())
 
     @property
     def at_capacity(self) -> bool:
@@ -253,14 +262,19 @@ class DownloadManager:
     # ── Внутренняя логика ─────────────────────────────────────────────────────
 
     async def _run(self, task: DownloadTask, attempt: int = 0) -> None:
-        async with task._lock, self._slot():
+        # Раздача слот не берёт (см. active_count).
+        slot = contextlib.nullcontext() if task.seed else self._slot()
+        async with task._lock, slot:
             if attempt != task.attempt or self._active.get(task.task_id) is not task:
                 return   # устаревшая попытка или задача уже финализирована
             if task.paused:
                 return   # пауза пришла, пока задача ждала слот — ждём resume()
             if task.cancelled:
                 self._finish(task)
-                self._bus.emit(DownloadCancelledEvent(task_id=task.task_id))
+                # Раздачу остановили до старта процесса — контент цел, это не
+                # отмена загрузки (иначе запись стала бы 'cancelled').
+                self._bus.emit(SeedStoppedEvent(task_id=task.task_id) if task.seed
+                               else DownloadCancelledEvent(task_id=task.task_id))
                 return
 
             provider = task.provider
@@ -320,13 +334,15 @@ class DownloadManager:
                     return
                 self._log.exception("Download process failed: %s", snap.url)
                 self._finish(task)
-                # Сбой раздачи не ошибка контента — запись остаётся завершённой.
+                if task.seed:
+                    # Сбой раздачи не ошибка контента — запись остаётся завершённой.
+                    self._bus.emit(SeedStoppedEvent(task_id=task.task_id,
+                                                    error=f"OS error: {err}"))
+                    return
                 self._bus.emit(DownloadCompletedEvent(
-                    task_id=task.task_id, success=task.seed,
-                    message="" if task.seed else f"OS error: {err}",
-                    error_detail="" if task.seed else str(err),
-                    output_tail="" if task.seed else "\n".join(task._tail),
-                    source=source,
+                    task_id=task.task_id, success=False,
+                    message=f"OS error: {err}", error_detail=str(err),
+                    output_tail="\n".join(task._tail), source=source,
                 ))
                 return
 
@@ -335,11 +351,15 @@ class DownloadManager:
             if attempt != task.attempt:
                 return
 
-            # Раздача завершилась/остановлена — контент цел, запись снова 'completed'.
+            # Раздача закончилась — контент цел, запись снова 'completed'. Код
+            # возврата важен, только если её не останавливали (taskkill даёт ≠ 0).
             if task.seed:
                 self._finish(task)
-                self._bus.emit(DownloadCompletedEvent(
-                    task_id=task.task_id, success=True, message="", source=source))
+                error = ""
+                if not task.cancelled and returncode != 0:
+                    error = f"Exit code {returncode}"
+                    get_logger(source).error("Seeding stopped with return code %s", returncode)
+                self._bus.emit(SeedStoppedEvent(task_id=task.task_id, error=error))
                 return
 
             # Пауза: процесс убит, но задачу НЕ финализируем — она ждёт resume().

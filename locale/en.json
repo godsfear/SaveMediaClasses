@@ -168,6 +168,8 @@
     "status_incomplete": "Incomplete",
     "status_seeding": "Seeding",
     "btn_seed": "Start seeding",
+    "seed_no_path": "File location unknown (record from an older version) — download it again to seed",
+    "seed_failed": "Seeding stopped with an error: {name} ({error})",
     "btn_seed_stop": "Stop seeding",
     "tag_mp3": "MP3",
     "tag_proxy": "Proxy",

@@ -268,6 +268,8 @@ class Strings:
     status_seeding:       str = ""
     btn_seed:             str = ""
     btn_seed_stop:        str = ""
+    seed_no_path:         str = ""
+    seed_failed:          str = ""  # {name}, {error}
     tag_mp3:              str = ""
     tag_proxy:            str = ""
     tag_cookies:          str = ""
