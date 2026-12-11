@@ -241,3 +241,11 @@ class SaveMediaApp:
         await asyncio.sleep(0.3)
         window_ctrl.reveal()
         page.update()
+
+        # Проблема с config.json — после показа окна: шина синхронная, а до этого
+        # момента сообщить было некому; строку статуса перетёрли бы проверки.
+        issue = svc.config_mgr.load_issue
+        if issue is not None:
+            s = Locale.load(svc.state.language)
+            text_key = "config_broken" if issue.kind == "broken" else "config_unreadable"
+            nav_ctrl.show_notice(s.config_issue_title, s.fmt(text_key, path=issue.path))

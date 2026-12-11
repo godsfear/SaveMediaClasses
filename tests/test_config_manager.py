@@ -77,11 +77,57 @@ def test_max_parallel_clamped_on_load(mgr):
     assert mgr.load().max_parallel == 5           # дефолт
 
 
-def test_corrupt_file_falls_back_to_defaults(mgr):
-    with open(mgr.config_file, "w", encoding="utf-8") as f:
-        f.write("{not json!!!")
+@pytest.mark.parametrize("content", ["{not json!!!", "[1, 2, 3]", "\udcff"])
+def test_broken_file_is_moved_aside_not_overwritten(mgr, content):
+    """Битый файл не затирается дефолтами при следующем сохранении: он
+    отложен рядом (*.broken-<время>), пользователю сообщается путь."""
+    cfg = Path(mgr.config_file)
+    raw = content.encode("utf-8", "surrogateescape")    # \udcff → невалидный UTF-8
+    cfg.write_bytes(raw)
+
     state = mgr.load()
-    assert state.theme_mode == "dark"
+
+    assert state.theme_mode == "dark"                   # дефолты
+    issue = mgr.load_issue
+    assert issue is not None and issue.kind == "broken"
+    assert Path(issue.path).read_bytes() == raw         # оригинал цел
+    assert not cfg.exists()
+    mgr.save(state)                                     # сохранение работает
+    assert cfg.exists() and Path(issue.path).read_bytes() == raw
+
+
+def test_bom_is_accepted(mgr):
+    """BOM оставляют Блокнот и PowerShell 5.1 — это не повреждение."""
+    Path(mgr.config_file).write_text('\ufeff{"settings": {"download_tool": "aria2c"}}',
+                                     encoding="utf-8")
+    assert mgr.load().download_tool == "aria2c"
+    assert mgr.load_issue is None
+
+
+def test_unreadable_file_blocks_saving(mgr, monkeypatch):
+    """Файл есть, но не читается (заблокирован) — дефолты в памяти, а запись
+    запрещена: иначе отложенное сохранение затёрло бы настройки пользователя."""
+    cfg = Path(mgr.config_file)
+    original = '{"settings": {"download_path": "D:/mine"}}'
+    cfg.write_text(original, encoding="utf-8")
+    real_open = open
+
+    def locked_open(path, mode="r", *args, **kwargs):
+        if Path(path) == cfg and "r" in mode:
+            raise PermissionError(13, "locked", str(path))
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr("managers.config_manager.open", locked_open, raising=False)
+    state = mgr.load()
+
+    assert mgr.load_issue is not None and mgr.load_issue.kind == "unreadable"
+    mgr.save(state)
+    assert cfg.read_text(encoding="utf-8") == original
+
+
+def test_missing_file_is_not_an_issue(mgr):
+    mgr.load()
+    assert mgr.load_issue is None
 
 
 def _write(mgr, data: dict) -> None:

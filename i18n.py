@@ -242,6 +242,9 @@ class Strings:
     err_max_parallel:     str = ""  # {n}
     err_already_active:   str = ""
     err_startup:          str = ""  # {error}, {log}
+    config_issue_title:   str = ""
+    config_broken:        str = ""  # {path}
+    config_unreadable:    str = ""  # {path}
     err_check_downloader: str = ""
     dup_warning_title:    str = ""
     dup_warning:          str = ""  # {when}

@@ -451,6 +451,18 @@ class NavigationController(I18nTarget):
     def _close_dlg(self, dlg: ft.AlertDialog) -> None:
         self._page.pop_dialog()
 
+    def show_notice(self, title: str, message: str) -> None:
+        """Модальное сообщение, которое нельзя пропустить (строку статуса
+        перетирают проверки при старте)."""
+        dlg = ft.AlertDialog(
+            modal=True,
+            bgcolor=hex_to_flet(self._svc.state.theme.card_color),
+            title=ft.Text(title),
+            content=ft.Text(message, selectable=True, width=420),
+            actions=[ft.TextButton("OK", on_click=lambda e: self._close_dlg(dlg))],
+        )
+        self._page.show_dialog(dlg)
+
     def _bind_toolbar(self) -> None:
         self.theme_btn.on_click     = self._toggle_theme_mode
         self.folder_btn.on_click    = self._open_folder_picker

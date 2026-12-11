@@ -1,5 +1,7 @@
 import json
 import os
+import time
+from dataclasses import dataclass
 from typing import Any, Dict
 
 from app_logging import get_logger
@@ -13,11 +15,28 @@ from i18n import Locale
 from state import AppState
 
 
+@dataclass(frozen=True)
+class ConfigLoadIssue:
+    """Что пошло не так при загрузке — чтобы сообщить пользователю.
+
+    kind="broken"     — файл не разобран и отложен в path (*.broken-<время>);
+                        загружены дефолты, сохранение работает.
+    kind="unreadable" — файл есть, но прочитать его не удалось (path — он сам);
+                        загружены дефолты, сохранение ЗАБЛОКИРОВАНО, чтобы не
+                        затереть настройки пользователя дефолтами."""
+    kind: str
+    path: str
+
+
 class ConfigManager:
 
     def __init__(self, config_file: str) -> None:
         self.config_file = config_file
         self._log = get_logger("app")
+        # Итог последней load(): None — всё в порядке. Публикует его app.py,
+        # когда интерфейс готов (шина синхронная, подписчиков ещё нет).
+        self.load_issue: ConfigLoadIssue | None = None
+        self._save_blocked = False
 
     # ── Загрузка ──────────────────────────────────────────────────────────────
 
@@ -156,17 +175,14 @@ class ConfigManager:
                             versions[bin_name] = VersionState.from_dict(bin_data)
         return versions
 
-    def load_window_geometry(self) -> WindowConfig:
-        """Быстрое чтение только геометрии окна до полной загрузки."""
-        raw = self._read_raw()
-        if raw and isinstance(raw.get("window"), dict):
-            return WindowConfig.from_dict(raw["window"])
-        return WindowConfig()
-
     # ── Сохранение ────────────────────────────────────────────────────────────
 
     def save(self, state: AppState) -> None:
         """Сериализует AppState → config.json."""
+        if self._save_blocked:
+            self._log.warning("Config not saved: %s could not be read at startup",
+                              self.config_file)
+            return
         data = {
             "settings": {
                 "download_path":     state.download_path,
@@ -200,6 +216,10 @@ class ConfigManager:
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
+                # Данные на диске ДО подмены: иначе сбой питания после replace
+                # может оставить пустой/рваный config.json.
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp_path, self.config_file)
         except OSError:
             self._log.exception("Failed to save config: %s", self.config_file)
@@ -207,12 +227,43 @@ class ConfigManager:
     # ── Приватное ─────────────────────────────────────────────────────────────
 
     def _read_raw(self) -> Dict[str, Any] | None:
+        """Сырые данные config.json; None — файла нет или он непригоден.
+
+        Файл пользователя никогда не перезаписывается молча: непригодный
+        откладывается в сторону, нечитаемый — блокирует сохранение."""
+        self.load_issue = None
+        self._save_blocked = False
         if not os.path.exists(self.config_file):
             return None
         try:
-            with open(self.config_file, "r", encoding="utf-8") as f:
+            # utf-8-sig: BOM оставляют Блокнот и PowerShell 5.1 (Set-Content -Encoding UTF8).
+            with open(self.config_file, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
-                return data if isinstance(data, dict) else None
-        except Exception:
-            self._log.exception("Failed to read config: %s", self.config_file)
+        except (ValueError, UnicodeDecodeError):   # JSONDecodeError — подкласс ValueError
+            self._log.warning("Config is not valid JSON: %s", self.config_file, exc_info=True)
+            return self._quarantine()
+        except OSError:
+            self._log.warning("Config could not be read: %s", self.config_file, exc_info=True)
+            self._block_saving()
             return None
+        if not isinstance(data, dict):
+            self._log.warning("Config is not a JSON object: %s", self.config_file)
+            return self._quarantine()
+        return data
+
+    def _quarantine(self) -> None:
+        """Отложить непригодный файл рядом (*.broken-<время>) для разбора/восстановления."""
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        broken = f"{self.config_file}.broken-{stamp}"
+        try:
+            os.replace(self.config_file, broken)
+        except OSError:
+            self._log.warning("Failed to move aside %s", self.config_file, exc_info=True)
+            self._block_saving()
+            return None
+        self.load_issue = ConfigLoadIssue("broken", broken)
+        return None
+
+    def _block_saving(self) -> None:
+        self._save_blocked = True
+        self.load_issue = ConfigLoadIssue("unreadable", str(self.config_file))
