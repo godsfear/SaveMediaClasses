@@ -49,22 +49,29 @@ class FakeTool(BaseTool):
 
 
 class StubResolver:
-    """Системный «бинарник» — текущий интерпретатор (или отсутствует)."""
+    """Системный «бинарник» — текущий интерпретатор (или отсутствует);
+    управляемая копия — по желанию теста."""
 
-    def __init__(self, path: str):
+    def __init__(self, path: str, managed_path: str = ""):
         self.path = path
+        self.managed_path = managed_path
+        self.overrides: set[str] = set()
 
     def configure(self, detectors) -> None:
         pass
 
-    def resolve(self, filename: str) -> ToolLocation:
+    def system(self, filename: str) -> ToolLocation:
         return ToolLocation(path=self.path, origin=ToolOrigin.SYSTEM) if self.path else ToolLocation()
 
+    def resolve(self, filename: str) -> ToolLocation:
+        return self.system(filename)
+
     def managed(self, filename: str) -> ToolLocation:
-        return ToolLocation()
+        return (ToolLocation(path=self.managed_path, origin=ToolOrigin.MANAGED)
+                if self.managed_path else ToolLocation())
 
     def prefer_managed(self, filename: str, enabled: bool = True) -> None:
-        pass
+        (self.overrides.add if enabled else self.overrides.discard)(filename)
 
     def process_env(self) -> dict:
         return dict(os.environ)
@@ -132,3 +139,53 @@ def test_slow_binary_times_out_without_reinstall(tmp_path):
         on_remote_done=lambda *a: None))
     assert local == {"fake": VersionError.TIMEOUT}
     assert manager.needs_update is False
+
+
+# ── Выбор между системной и управляемой копией ────────────────────────────────
+
+from managers.tools_manager import prefer_managed_copy   # noqa: E402
+
+
+@pytest.mark.parametrize("system,managed,expected", [
+    ("1.0", "1.1", True),                         # управляемая новее
+    ("1.1", "1.1", False),                        # равные — система первой
+    ("1.2", "1.1", False),
+    (VersionError.CALL_ERROR, "1.0", True),       # система сломана
+    ("1.0", VersionError.CALL_ERROR, False),      # управляемая сломана
+    (VersionError.TIMEOUT, VersionError.CALL_ERROR, False),
+])
+def test_prefer_managed_copy(system, managed, expected):
+    assert prefer_managed_copy(system, managed) is expected
+
+
+def _check_with(tmp_path, tool, resolver):
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), resolver)
+    asyncio.run(manager.check_all([tool], AppState(), None,
+                                  on_local_version=lambda *a: None,
+                                  on_remote_done=lambda *a: None))
+
+
+def test_updated_system_copy_takes_over_from_managed(tmp_path):
+    """Систему обновили (winget) — управляемая копия больше не нужна."""
+    resolver = StubResolver(sys.executable, managed_path=sys.executable)
+    resolver.overrides.add("fake")
+    _check_with(tmp_path, FakeTool(remote="1.2.3"), resolver)
+    assert resolver.overrides == set()
+
+
+def test_offline_check_keeps_newer_managed_copy(tmp_path):
+    """Без сети удалённая версия неизвестна — выбор не «прыгает» на старую систему."""
+    resolver = StubResolver(sys.executable, managed_path=str(tmp_path / "fake.exe"))
+    resolver.overrides.add("fake")
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), resolver)
+
+    async def probe(spec, binary, timeout, location=None):
+        managed = location is not None and location.origin == ToolOrigin.MANAGED
+        return "2.0" if managed else "1.0"
+
+    manager._probe_local_version = probe
+    asyncio.run(manager.check_all([FakeTool(remote=httpx.ConnectError("offline"))],
+                                  AppState(), None,
+                                  on_local_version=lambda *a: None,
+                                  on_remote_done=lambda *a: None))
+    assert resolver.overrides == {"fake"}

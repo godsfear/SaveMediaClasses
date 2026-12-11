@@ -21,6 +21,7 @@ from __future__ import annotations
 from typing import Any, Callable, Literal
 
 from app_logging import get_logger
+from ui_utils import ProgressThrottle
 from config import VersionState
 from events import (
     ToolsCheckedEvent, ToolsActionRequestedEvent,
@@ -135,8 +136,13 @@ class ToolsController:
         def on_status(tool_name: str, code: str, detail: str) -> None:
             self._bus.emit(ToolInstallStatusEvent(tool_name, code, detail))
 
+        # Прогресс приходит на каждый чанк (16 КБ) — без троттлинга тысячи
+        # перерисовок страницы тормозили бы весь интерфейс.
+        throttle = ProgressThrottle()
+
         def on_progress(pct: float | None) -> None:
-            self._bus.emit(ToolProgressEvent(pct, True))
+            if throttle.should_emit(pct):
+                self._bus.emit(ToolProgressEvent(pct, True))
 
         def on_done(had_errors: bool, critical_err: str = "") -> None:
             had_errors_box[0]   = had_errors

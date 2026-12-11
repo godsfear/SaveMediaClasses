@@ -50,7 +50,7 @@ from config import (
 )
 from managers.tool_specs import (
     ToolBinary, ToolSpec, InstallContext, ManualInstallRequired,
-    STATUS_OK, classify_version, status_needs_update,
+    STATUS_OK, STATUS_OUTDATED, classify_version, status_needs_update,
 )
 from managers.infra.process import run_process
 from managers.tool_resolver import ToolLocation, ToolOrigin, ToolResolver
@@ -68,6 +68,18 @@ OnRemoteDone   = Callable[[str, str, str, str], None]    # (binary_name, local, 
 OnToolStatus = Callable[[str, str, str], None]           # (tool_name, code, detail)
 OnProgress   = Callable[[Optional[float]], None]         # pct 0..1, или None = индетерминированный
 OnDone       = Callable[..., None]                       # (had_errors: bool, critical_err: str = "")
+
+
+def prefer_managed_copy(system_ver: Version, managed_ver: Version) -> bool:
+    """Запускать управляемую копию вместо неактуальной системной?
+
+    Да — если системная не работает, а управляемая работает, или управляемая
+    строго новее. Равные — система (политика «система первой»)."""
+    if isinstance(managed_ver, VersionError):
+        return False
+    if isinstance(system_ver, VersionError):
+        return True
+    return classify_version(system_ver, managed_ver) == STATUS_OUTDATED
 
 
 class ToolsManager:
@@ -134,7 +146,11 @@ class ToolsManager:
             locations: dict[str, ToolLocation] = {}
             for spec in specs:
                 for b in spec.binaries(state):
-                    location = self._binary_location(b)
+                    # Политика «система первой»: системная копия проверяется при
+                    # КАЖДОЙ проверке, даже если раньше выбрали управляемую, —
+                    # иначе обновлённая через winget система не вернулась бы.
+                    system = self._resolver.system(b.filename)
+                    location = system if system.found else self._resolver.managed(b.filename)
                     ver = await self._probe_local_version(
                         spec, b, timeout=state.timeouts.version_probe,
                         location=location)
@@ -177,20 +193,21 @@ class ToolsManager:
                         status = classify_version(loc, remote)
                         location = locations.get(b.name, ToolLocation())
 
-                        # Системная копия проверяется первой. Если она неактуальна,
-                        # уже имеющаяся managed-копия может быть рабочим fallback.
+                        # Системная копия не актуальна — управляемая может быть рабочим
+                        # fallback. Решает сравнение ДВУХ ЛОКАЛЬНЫХ версий, а не с
+                        # удалённой: без сети выбор не должен «прыгать» на систему.
                         if location.origin == ToolOrigin.SYSTEM and status != STATUS_OK:
                             managed = self._resolver.managed(b.filename)
+                            use_managed = False
                             if managed.found:
                                 managed_ver = await self._probe_local_version(
                                     spec, b, timeout=state.timeouts.version_probe,
                                     location=managed)
-                                managed_status = classify_version(managed_ver, remote)
-                                if managed_status == STATUS_OK:
-                                    self._resolver.prefer_managed(b.filename)
-                                    loc, status, location = managed_ver, managed_status, managed
-                                else:
-                                    self._resolver.prefer_managed(b.filename, False)
+                                use_managed = prefer_managed_copy(loc, managed_ver)
+                            self._resolver.prefer_managed(b.filename, use_managed)
+                            if use_managed:
+                                loc, location = managed_ver, managed
+                                status = classify_version(loc, remote)
                         elif location.origin == ToolOrigin.SYSTEM:
                             self._resolver.prefer_managed(b.filename, False)
 

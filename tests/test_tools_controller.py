@@ -48,3 +48,19 @@ def test_partial_failure_still_rechecks_and_keeps_error_summary():
     assert tools.calls == ["update", "check"]           # перепроверка всегда
     assert messages[-1] == "done_errors"                # итог установки не затёрт
     assert svc.state.managed_overrides == ["ffmpeg"]    # выбор копий сохранён
+
+
+def test_install_progress_is_throttled():
+    from events import ToolProgressEvent
+
+    class ChunkyTools(FakeTools):
+        async def update_all(self, specs, state, proxy, on_status, on_progress, on_done):
+            for i in range(1, 6001):                 # ~100 МБ чанками по 16 КБ
+                on_progress(i / 6000)
+            on_done(False)
+
+    ctrl, _messages, svc = _controller(ChunkyTools())
+    progress = []
+    svc.bus.on(ToolProgressEvent, progress.append)
+    asyncio.run(ctrl._update_tools())
+    assert len(progress) < 130                       # ~100 шагов по 1% + края
