@@ -139,7 +139,7 @@ class SaveMediaApp:
 
         tools_ctrl     = ToolsController(svc, task_runner=page.run_task)
         clipboard_ctrl = ClipboardController(page, svc)
-        NotificationController(page, svc)   # живёт подпиской на шину
+        NotificationController(svc.bus, svc.state, svc.db, svc.notifier)  # живёт подпиской на шину
 
         nav_ctrl = NavigationController(
             page, svc,

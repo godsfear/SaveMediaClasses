@@ -5,7 +5,7 @@ Services создаётся один раз в app.py и передаётся в
 Добавление новой зависимости: поле в Services — подписи экранов не меняются.
 
 Что входит:
-  Инфраструктура  — bus, config_mgr, tools, tool_resolver, dm, thumbs, downloads
+  Инфраструктура  — bus, config_mgr, tools, tool_resolver, dm, thumbs, downloads, notifier
   Персистентность — db (история загрузок)
   Состояние       — state (изменяемый dataclass, это нормально)
   Окружение       — paths (единый источник путей), safe_update
@@ -26,6 +26,7 @@ from managers.config_manager import ConfigManager
 from managers.download_manager import DownloadManager
 from managers.download_orchestrator import DownloadOrchestrator
 from managers.download_repository import DownloadRepository
+from managers.notifiers import Notifier, platform_notifier
 from managers.thumbnails import ThumbnailService
 from managers.tools_manager import ToolsManager
 from managers.tool_resolver import ToolResolver
@@ -49,6 +50,8 @@ class Services:
     # Оркестратор загрузок: проверки перед запуском, постановка в dm,
     # сопутствующие записи в БД/превью. Экраны зовут его, а не dm/db напрямую.
     downloads:  DownloadOrchestrator
+    # Доставка системных уведомлений (реализация под ОС; в тестах — двойник).
+    notifier:   Notifier
 
     # ── Персистентность ──────────────────────────────────────────────────────
     db: DownloadRepository
@@ -104,6 +107,7 @@ class Services:
             dm=dm,
             thumbs=thumbs,
             downloads=downloads,
+            notifier=platform_notifier(paths),
             db=db,
             state=state,
         )

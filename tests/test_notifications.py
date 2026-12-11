@@ -3,13 +3,17 @@
 import base64
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
-from controllers.notification_controller import (
-    PS_LOAD_TOAST_XML, PS_SHOW_TOAST, TOAST_XML_ENV, build_toast_xml, encode_ps,
-    osascript_argv, toast_process,
+from controllers.notification_controller import NotificationController
+from events import DownloadCompletedEvent, EventBus, WindowStateEvent
+from managers.notifiers import (
+    PS_LOAD_TOAST_XML, PS_SHOW_TOAST, TOAST_XML_ENV, Notifier, build_toast_xml,
+    encode_ps, osascript_argv, toast_process,
 )
+from state import AppState
 from controllers.window_controller import window_event_visibility
 
 
@@ -106,3 +110,55 @@ def test_osascript_gets_text_as_arguments():
 ])
 def test_window_event_visibility(ev, expected):
     assert window_event_visibility(ev) is expected
+
+
+
+# ── NotificationController: решение «показывать ли» (доставка — двойник) ──────
+
+class FakeNotifier(Notifier):
+    def __init__(self):
+        self.shown = []
+
+    def show(self, text):
+        self.shown.append(text)
+
+
+class FakeDb:
+    def get(self, task_id):
+        return SimpleNamespace(meta={"title": "Мой клип"}, url="https://ex.com/v")
+
+
+def _controller(**state_kw):
+    bus, notifier = EventBus(), FakeNotifier()
+    state = AppState(language="ru", **state_kw)
+    NotificationController(bus, state, FakeDb(), notifier)
+    return bus, notifier
+
+
+def test_completed_download_notifies_with_title_when_window_hidden():
+    bus, notifier = _controller()
+    bus.emit(WindowStateEvent(in_view=False))
+    bus.emit(DownloadCompletedEvent(task_id="t1", success=True, message=""))
+    [text] = notifier.shown
+    assert "Мой клип" in text
+
+
+def test_no_notification_when_window_in_view_or_disabled():
+    bus, notifier = _controller()
+    bus.emit(WindowStateEvent(in_view=True))
+    bus.emit(DownloadCompletedEvent(task_id="t1", success=True, message=""))
+
+    bus2, notifier2 = _controller(notify_on_complete=False)
+    bus2.emit(DownloadCompletedEvent(task_id="t1", success=True, message=""))
+
+    assert notifier.shown == [] and notifier2.shown == []
+
+
+def test_notifier_failure_does_not_break_event_handling():
+    class Broken(Notifier):
+        def show(self, text):
+            raise FileNotFoundError("notify-send")
+
+    bus = EventBus()
+    NotificationController(bus, AppState(), FakeDb(), Broken())
+    bus.emit(DownloadCompletedEvent(task_id="t1", success=False, message="x"))   # не бросает
