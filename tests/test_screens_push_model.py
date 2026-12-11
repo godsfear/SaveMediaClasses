@@ -64,3 +64,16 @@ def test_main_screen_switches_write_state_immediately(svc):
     _type(screen.audio_only_switch, True)
     assert p.audio_only.state is True
     assert screen.quality_dropdown.disabled is True
+
+
+def test_theme_change_from_toolbar_refreshes_color_editor(svc):
+    """Переключение тёмная/светлая (в т.ч. с панели) показывает в редакторе
+    цвета новой палитры, а не прежней."""
+    screen = SettingsScreen(_page(), svc)
+    row = next(r for r in screen._color_rows
+               if getattr(svc.state.theme_dark, r.field_key)
+               != getattr(svc.state.theme_light, r.field_key))
+    svc.state.theme_mode = "light"             # как _toggle_theme_mode на панели
+    screen.apply_theme(svc.state.theme)        # ThemeChangedEvent → ThemeController
+    expected = getattr(svc.state.theme_light, row.field_key).upper().lstrip("#")
+    assert row._field.value == expected

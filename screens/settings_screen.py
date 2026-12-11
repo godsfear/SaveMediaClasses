@@ -178,6 +178,9 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         for name, token in self._tool_tokens.items():
             self._color_tool(name, token)
         self.progress_text.color = severity_color(t, self._progress_severity)
+        # Редактор цветов показывает активную палитру: при ЛЮБОЙ смене темы
+        # (в т.ч. переключателем на панели) — её значения, а не прежней.
+        self.refresh_theme_fields()
 
     # ── Виджеты ───────────────────────────────────────────────────────────────
 
@@ -551,7 +554,6 @@ class SettingsScreen(ThemeTarget, I18nTarget):
             return
         self._state.theme_mode = mode
         self._rebuild_mode_buttons()
-        self.refresh_theme_fields()
         self._bus.emit(ThemeChangedEvent())
         self._bus.emit(SettingsChangedEvent())
         self._safe_update()
@@ -568,7 +570,6 @@ class SettingsScreen(ThemeTarget, I18nTarget):
             self._state.theme_dark = new_cfg
         self._state.theme_mode = nt.mode
         self._rebuild_mode_buttons()
-        self.refresh_theme_fields()
         self._bus.emit(ThemeChangedEvent())
         self._bus.emit(SettingsChangedEvent())
         self._safe_update()
@@ -620,7 +621,6 @@ class SettingsScreen(ThemeTarget, I18nTarget):
             else ThemeConfig.light_default()
         for key in vars(defaults):
             setattr(self._state.theme, key, getattr(defaults, key))
-        self.refresh_theme_fields()
         self._bus.emit(ThemeChangedEvent())
         self._bus.emit(SettingsChangedEvent())
 

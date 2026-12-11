@@ -104,7 +104,6 @@ class SaveMediaApp:
 
         main_screen.sync_from_state()
         settings_screen.sync_from_state()
-        settings_screen.refresh_theme_fields()
 
         # ── Сохранение: единый обработчик SettingsChangedEvent ───────────────
         # Push-модель: поля экранов пишут в state сразу при правке (bind_field),
