@@ -68,6 +68,21 @@ def test_save_load_roundtrip(mgr):
     assert mgr._serialize(restored) == mgr._serialize(state)
 
 
+def test_language_is_saved_even_when_it_equals_the_os_default(mgr):
+    state = mgr.defaults()
+    mgr.save(state)
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    assert saved["language"] == state.language
+
+
+def test_release_url_is_ignored_for_tools_with_direct_links(mgr):
+    """API-URL релизов у yt-dlp подменил бы прямую ссылку на бинарник."""
+    _write(mgr, {"schema": 2, "tools": {"yt-dlp": {"release_url": "https://api/x"}}})
+    state = mgr.load()
+    assert state.ytdlp.release_url == ""
+    assert state.ytdlp.download_url == mgr.defaults().ytdlp.download_url
+
+
 def test_unchanged_defaults_follow_new_release(tmp_path):
     """Не переопределённое пользователем обновляется вместе с релизом: в
     config.json его нет, при загрузке берётся дефолт ТЕКУЩЕГО кода."""
@@ -357,7 +372,8 @@ def test_schema_1_config_migrates_without_losing_choices(mgr):
     assert state.language == original["language"]
     assert cache.managed_overrides == original["settings"]["managed_overrides"]
     assert cache.last_check_time == original["settings"]["last_check_time"]
-    assert set(cache.tool_versions) == set(original["tool_versions"])
+    # ffplay больше не бинарник приложения — в кэш не переносится.
+    assert set(cache.tool_versions) == set(original["tool_versions"]) - {"ffplay"}
     backup = Path(f"{mgr.config_file}.v1.bak")
     assert json.loads(backup.read_text(encoding="utf-8")) == original
 

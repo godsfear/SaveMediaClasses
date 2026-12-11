@@ -81,8 +81,10 @@ class DownloadOrchestrator:
         # Возобновление/повтор из истории обрабатывается здесь; навигация
         # (переключение на главный экран) остаётся за подпиской в app.py.
         bus.on(ResumeDownloadEvent, self._on_resume_download)
-        bus.on(DownloadPausedEvent, lambda e: self._task_runner(self._park_if_still_paused,
-                                                                e.task_id))
+        bus.on(DownloadPausedEvent, self._on_paused)
+        # Номер последней паузы задачи: таймер прежней паузы (задачу успели
+        # возобновить и снова поставить на паузу) её не трогает.
+        self._pause_gen: dict[str, int] = {}
 
     # ── Выбор провайдера и имени ──────────────────────────────────────────────
 
@@ -247,10 +249,17 @@ class DownloadOrchestrator:
         else:
             self._dm.pause(task_id)
 
-    async def _park_if_still_paused(self, task_id: str) -> None:
+    def _on_paused(self, e: DownloadPausedEvent) -> None:
+        gen = self._pause_gen[e.task_id] = self._pause_gen.get(e.task_id, 0) + 1
+        self._task_runner(self._park_if_still_paused, e.task_id, gen)
+
+    async def _park_if_still_paused(self, task_id: str, gen: int) -> None:
         """Задача, простоявшая на паузе card_fade секунд, уходит из активных в
         историю (как завершённая карточка): слот и экран не заняты «вечной» паузой."""
         await asyncio.sleep(self._state.timeouts.card_fade)
+        if self._pause_gen.get(task_id) != gen:     # с тех пор была новая пауза
+            return
+        self._pause_gen.pop(task_id, None)
         if self._dm.is_paused(task_id):     # не возобновили за это время
             self._dm.drop(task_id)
             self._bus.emit(DownloadParkedEvent(task_id))
@@ -266,7 +275,12 @@ class DownloadOrchestrator:
         перейдёт в 'seeding'). Снимок — из params, но прокси/cookies текущие
         (как у повтора); контент ищется там, где он реально лежит (при конфликте
         имён — «name (N)»), а не в исходной папке загрузки."""
-        tool = rec.source if rec.source in self._providers else self._providers.default
+        # Раздаёт тот, кто умеет (запись могла прийти от неизвестного/другого
+        # провайдера): загрузчик без раздачи просто скачал бы ссылку заново.
+        tool = next((k for k in (rec.source, *self._providers.keys)
+                     if k in self._providers and self._providers.get(k).SUPPORTS_SEED), "")
+        if not tool:
+            return SubmitOutcome("no_exe", tool="aria2c")
         provider = self._providers.get(tool)
         snapshot = DownloadSnapshot.from_params(
             rec.url, rec.params, provider.Options).with_live(self._state)

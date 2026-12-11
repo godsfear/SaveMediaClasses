@@ -23,7 +23,7 @@ from config.constants import (
     DEFAULT_YT_DLP_ARGS, _LEGACY_YT_DLP_ARGS,
 )
 from config.tooling import CommandSpec
-from config.utils import get_fallback_bool, safe_int, safe_str
+from config.utils import get_fallback_bool, safe_str
 
 
 class VersionError(Enum):
@@ -432,7 +432,8 @@ class ToolConfig:
     Все бинарники инструмента (включая primary) единообразно описаны в `binaries`.
     Единственное инструмент-специфичное расширение — YtDlpConfig.parameters.
     Runtime-версии (current/latest/status) тут НЕ хранятся — они в
-    state.tool_versions (VersionState), ключ совпадает с ключом в `binaries`.
+    ToolsStatus.versions (итог проверки) и RuntimeCache.tool_versions (cache.json),
+    ключ совпадает с ключом в `binaries`.
 
     Полиморфизм сериализации: подкласс расширяет to_dict()/from_dict().
     Загрузчик диспетчеризует по типу дефолта: type(default).from_dict(raw, default).
@@ -483,9 +484,10 @@ class ToolConfig:
                         release_url=safe_str(d.get("release_url")) or legacy
                                     or def_.release_url)
         else:
+            # release_url — только у инструментов, где он задан по умолчанию:
+            # иначе API-ответ JSON скачался бы вместо бинарника.
             urls = dict(version_url  = safe_str(d.get("version_url"))  or def_.version_url,
-                        download_url = safe_str(d.get("download_url")) or def_.download_url,
-                        release_url  = safe_str(d.get("release_url")))
+                        download_url = safe_str(d.get("download_url")) or def_.download_url)
         return dict(
             **urls,
             binaries     = ToolConfig._merge_binaries(d, def_),

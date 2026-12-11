@@ -66,3 +66,38 @@ def test_install_waits_for_running_downloads(monkeypatch):
     asyncio.run(ctrl.check())
     asyncio.run(ctrl.install())
     assert views[-1].message.key == "update_busy"
+
+
+def test_install_downloads_shows_progress_and_exits(monkeypatch):
+    ctrl, views, _ = _controller(monkeypatch, _release("1.3.0"))
+    installed, exited = [], []
+
+    async def download(rel, proxy, timeout, on_progress):
+        on_progress(0.5)
+        return "new-dir"
+
+    async def exit_app():
+        exited.append(True)
+
+    monkeypatch.setattr(module, "download_release", download)
+    monkeypatch.setattr(module, "start_install",
+                        lambda new_dir, app_dir, marker: installed.append(new_dir))
+    ctrl._exit_app = exit_app
+    ctrl._paths = SimpleNamespace(app_dir="app", update_marker="marker")
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())
+    assert any(v.progress_visible and v.progress == 0.5 for v in views)
+    assert installed == ["new-dir"] and exited == [True]
+
+
+def test_failed_install_reports_error_and_hides_progress(monkeypatch):
+    ctrl, views, _ = _controller(monkeypatch, _release("1.3.0"))
+
+    async def download(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(module, "download_release", download)
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())
+    assert views[-1].message.key == "update_failed" and not views[-1].progress_visible
+    assert not views[-1].busy

@@ -195,6 +195,17 @@ def test_seed_uses_current_proxy_not_the_one_saved_with_download():
     assert snapshot.download_path == r"D:\dl\Film (1)"     # там, где лежит контент
 
 
+def test_seed_of_unknown_source_goes_to_a_seeding_provider():
+    """Запись от неизвестного провайдера раздаёт aria2c, а не загрузчик по
+    умолчанию (yt-dlp скачал бы ссылку заново вместо раздачи)."""
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm)
+    rec = _torrent_record({"download_path": r"D:\dl"})
+    rec.source = "old-tool"
+    assert orch.seed(rec).status == "started"
+    assert [tool for _, tool in dm.added] == ["aria2c"]
+
+
 def test_seed_refused_with_socks_proxy():
     dm = FakeDM()
     orch, _ = make_orch(dm=dm, state=_socks_state())

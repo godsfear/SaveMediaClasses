@@ -85,6 +85,8 @@ class DownloadProvider(ABC):
     SUPPORTS_PAUSE: ClassVar[bool] = False
     # Превью и метаданные (fetch_thumbnail); без них имя пишет оркестратор.
     SUPPORTS_METADATA: ClassVar[bool] = False
+    # Раздача скачанного (snapshot.seed): торрент/metalink.
+    SUPPORTS_SEED: ClassVar[bool] = False
     # Опции снимка этого провайдера (флаги, шаблоны — из настроек).
     Options: ClassVar[type[ProviderOptions]] = ProviderOptions
 
@@ -570,6 +572,7 @@ class Aria2cProvider(SubprocessProvider):
 
     SOURCE_NAME = "aria2c"
     SUPPORTS_PAUSE = True    # pause = kill процесс, resume = перезапуск с --continue
+    SUPPORTS_SEED  = True
     Options = Aria2Options
     _SCHEMES = ("http://", "https://", "ftp://", "sftp://", "magnet:", "metalink:")
     _FILE_EXTS = (".torrent", ".metalink")   # локальные файлы-задания aria2c

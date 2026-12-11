@@ -231,7 +231,10 @@ class ConfigManager:
                               self.config_file)
             return
         diff = dict_diff(self._serialize(state), self._serialize(self.defaults()))
-        self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **diff})
+        # Язык — всегда: его дефолт зависит от языка ОС, и выбор, совпавший с
+        # ним, иначе не сохранился бы (смена языка Windows меняла бы и наш).
+        self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **diff,
+                                            "language": state.language})
 
     def load_cache(self) -> RuntimeCache:
         """cache.json → RuntimeCache. Нет файла — кэш из конфига схемы 1 (если
@@ -305,8 +308,11 @@ class ConfigManager:
                 self._log.warning("Failed to back up %s", self.config_file, exc_info=True)
         cfg = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
         overrides = cfg.get("managed_overrides")
+        # Бинарники, которых в приложении больше нет (ffplay), — не переносим.
+        known = {name for tool in self._tool_defaults().values() for name in tool.binaries}
+        versions = self._load_tool_versions(raw, raw.get("tools", {}))
         self._legacy_cache = RuntimeCache(
-            tool_versions=self._load_tool_versions(raw, raw.get("tools", {})),
+            tool_versions={k: v for k, v in versions.items() if k in known},
             last_check_time=safe_float(cfg.get("last_check_time"), 0.0),
             last_needs_update=bool(cfg.get("last_needs_update", False)),
             managed_overrides=[n for n in overrides if isinstance(n, str)]

@@ -188,3 +188,19 @@ def test_long_pause_parks_task_in_history_unless_resumed():
 
     assert dm.dropped == ["still-paused"]
     assert parked == ["still-paused"]
+
+
+def test_timer_of_an_earlier_pause_does_not_park_a_repaused_task():
+    """Пауза → продолжение → снова пауза: срок считается от последней паузы."""
+    bus = EventBus()
+    state = AppState()
+    state.timeouts.card_fade = 0
+    dm = FakeDM(paused_ids={"t"})
+    orch, runner_calls = make_orch(dm=dm, bus=bus, state=state)
+    bus.emit(DownloadPausedEvent(task_id="t"))
+    bus.emit(DownloadPausedEvent(task_id="t"))     # повторная пауза
+    first, second = runner_calls
+    asyncio.run(first[0](*first[1:]))
+    assert dm.dropped == []                         # таймер первой паузы устарел
+    asyncio.run(second[0](*second[1:]))
+    assert dm.dropped == ["t"]
