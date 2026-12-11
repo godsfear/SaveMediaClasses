@@ -27,6 +27,11 @@ ARIA2_CHUNK_SIZE       = 16_384  # байт/итерацию при скачив
 DENO_CHUNK_SIZE        = 16_384  # байт/итерацию при скачивании Deno zip
 THUMBNAIL_TIMEOUT      = 15.0    # секунд — общий async-таймаут скачивания thumbnail
 THUMBNAIL_SOCK_TIMEOUT = 10      # секунд — connect-таймаут httpx для thumbnail
+# Пакетные менеджеры (winget, uv) и self-update (deno upgrade) качают сами и
+# ставят — это минуты, а не сетевой таймаут фазы. Обрыв на середине мог
+# оставить системный пакет полуустановленным.
+PACKAGE_CHECK_TIMEOUT   = 120.0  # секунд — winget upgrade (список обновлений)
+PACKAGE_UPGRADE_TIMEOUT = 900.0  # секунд — обновление системной копии целиком
 
 DEFAULT_DOWNLOAD_PATH = os.path.join(os.path.expanduser("~"), "Downloads")
 DEFAULT_PROXY_ADDRESS = "socks5://127.0.0.1:1080"

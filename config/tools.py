@@ -453,15 +453,16 @@ class ToolConfig:
     def _merge_binaries(d: Dict[str, Any], def_: "ToolConfig") -> Dict[str, BinaryDef]:
         """Бинарники = копия дефолтов, поверх — пользовательские правки из raw.
 
-        Дефолты гарантируют присутствие всех бинарников (в т.ч. primary), даже
-        если в сохранённом конфиге их нет — это и есть мягкая миграция формата.
+        НАБОР бинарников — знание кода: дефолты гарантируют присутствие всех
+        (в т.ч. primary), а сохранённые описания тех, которых в коде больше нет
+        (ffplay), отбрасываются — иначе они вечно числились бы «отсутствующими».
         """
         binaries: Dict[str, BinaryDef] = {k: replace(v) for k, v in def_.binaries.items()}
         raw_bins = d.get("binaries", {})
         if isinstance(raw_bins, dict):
             for name, bd in raw_bins.items():
-                if isinstance(bd, dict):
-                    binaries[name] = BinaryDef.from_dict(bd, def_.binaries.get(name))
+                if isinstance(bd, dict) and name in binaries:
+                    binaries[name] = BinaryDef.from_dict(bd, def_.binaries[name])
         return binaries
 
     @staticmethod

@@ -214,8 +214,17 @@ def test_user_tool_overrides_survive_defaults_merge(mgr):
     }})
     state = mgr.load()
     assert state.ffmpeg.version_url == "https://my.mirror/ver"
-    assert set(state.ffmpeg.binaries) == {"ffmpeg", "ffplay", "ffprobe"}
+    assert set(state.ffmpeg.binaries) == {"ffmpeg", "ffprobe"}
     assert state.deno.download_url == "https://my.mirror/deno-release"
+
+
+def test_saved_binary_unknown_to_code_is_dropped(mgr):
+    """ffplay из старого конфига больше не числится «отсутствующим» навсегда."""
+    _write(mgr, {"tools": {"ffmpeg": {"binaries": {
+        "ffplay": {"filename": "ffplay", "version_probe": {"args": ["-version"]}},
+        "ffmpeg": {"filename": "ffmpeg", "version_probe": {"args": ["-version"]}},
+    }}}})
+    assert set(mgr.load().ffmpeg.binaries) == {"ffmpeg", "ffprobe"}
 
 
 def test_version_probe_argv_roundtrip(mgr):
@@ -298,4 +307,7 @@ def test_current_format_roundtrip_is_lossless(mgr):
     assert state.managed_overrides == original["settings"]["managed_overrides"]
 
     mgr.save(state)
-    assert json.loads(Path(mgr.config_file).read_text(encoding="utf-8")) == original
+    # Единственное осознанное отличие: ffplay больше не бинарник приложения (шаг 2.5).
+    expected = json.loads(json.dumps(original))
+    del expected["tools"]["ffmpeg"]["binaries"]["ffplay"]
+    assert json.loads(Path(mgr.config_file).read_text(encoding="utf-8")) == expected

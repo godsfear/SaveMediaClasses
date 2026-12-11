@@ -45,7 +45,9 @@ from typing import TYPE_CHECKING, Callable, Optional
 import httpx
 
 from app_logging import get_logger
-from config import Version, VersionError
+from config import (
+    PACKAGE_CHECK_TIMEOUT, PACKAGE_UPGRADE_TIMEOUT, Version, VersionError,
+)
 from managers.tool_specs import (
     ToolBinary, ToolSpec, InstallContext, ManualInstallRequired,
     STATUS_OK, classify_version, status_needs_update,
@@ -146,7 +148,7 @@ class ToolsManager:
                                     write=to.connect, pool=to.connect)
             package_remotes = await self._fetch_package_remotes(
                 locations.values(),
-                timeout=state.timeouts.tool_download,
+                timeout=PACKAGE_CHECK_TIMEOUT,
                 proxy_url=proxy_url,
                 package_managers=state.tooling.package_managers,
             )
@@ -321,7 +323,7 @@ class ToolsManager:
                         upgraded = False
                         if location.origin == ToolOrigin.SYSTEM:
                             upgraded = await self._try_system_upgrade(
-                                spec, state, location.path, state.timeouts.tool_download,
+                                spec, state, location.path, PACKAGE_UPGRADE_TIMEOUT,
                                 proxy_url, location.manager, location.package_id)
                             if upgraded:
                                 refreshed = await self._probe_local_version(

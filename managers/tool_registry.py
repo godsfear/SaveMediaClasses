@@ -190,7 +190,7 @@ class DenoTool(BaseTool):
         return f"deno-{arch}-{target}.zip"
 
 
-# ── ffmpeg-комплект (ffmpeg + ffplay + ffprobe) ──────────────────────────────
+# ── ffmpeg-комплект (ffmpeg + ffprobe; ffplay приложению не нужен) ──────────────────────────────
 
 class FfmpegTool(BaseTool):
     """
@@ -212,8 +212,6 @@ class FfmpegTool(BaseTool):
                 self.name: BinaryDef(filename="ffmpeg",
                                      version_probe=CommandSpec(("-version",)),
                                      is_primary=True),
-                "ffplay":  BinaryDef(filename="ffplay",
-                                      version_probe=CommandSpec(("-version",))),
                 "ffprobe": BinaryDef(filename="ffprobe",
                                       version_probe=CommandSpec(("-version",))),
             },

@@ -63,7 +63,7 @@ class AppState:
     tooling: ToolingConfig = field(default_factory=ToolingConfig)
 
     # ── Инструменты: RUNTIME-состояние версий, ключ — имя бинарника ───────────
-    # (yt-dlp, deno, ffmpeg, ffplay, ffprobe, aria2c). Отделено от конфига; заполняется
+    # (yt-dlp, deno, ffmpeg, ffprobe, aria2c). Отделено от конфига; заполняется
     # проверкой версий, персистится в секции "tool_versions" config.json.
     tool_versions: Dict[str, VersionState] = field(default_factory=dict)
 
