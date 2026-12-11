@@ -155,6 +155,7 @@
     "close_confirm_title": "Downloads are running",
     "close_confirm_text": "Closing stops all downloads and seeding. Unfinished downloads can be resumed from History.",
     "btn_exit_anyway": "Close anyway",
+    "already_running": "SaveMedia is already running.",
     "err_startup": "SaveMedia failed to start: {error}\n\nDetails are in the log: {log}",
     "err_already_active": "This link is already downloading",
     "err_check_downloader": "Download failed — check the selected downloader (auto / yt-dlp / aria2c)",

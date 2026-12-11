@@ -155,6 +155,7 @@
     "close_confirm_title": "Идут загрузки",
     "close_confirm_text": "Закрытие остановит все загрузки и раздачи. Незавершённые загрузки можно будет продолжить из истории.",
     "btn_exit_anyway": "Закрыть всё равно",
+    "already_running": "SaveMedia уже запущен.",
     "err_startup": "SaveMedia не удалось запустить: {error}\n\nПодробности в логе: {log}",
     "err_already_active": "Эта ссылка уже загружается",
     "err_check_downloader": "Ошибка загрузки — проверьте выбор загрузчика (auto / yt-dlp / aria2c)",

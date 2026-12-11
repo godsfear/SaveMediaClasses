@@ -244,6 +244,7 @@ class Strings:
     err_max_parallel:     str = ""  # {n}
     err_already_active:   str = ""
     err_startup:          str = ""  # {error}, {log}
+    already_running:      str = ""
     close_confirm_title:  str = ""
     update_failed_title:  str = ""
     update_install_failed: str = ""  # {code}, {log}

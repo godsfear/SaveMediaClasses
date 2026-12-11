@@ -1,5 +1,8 @@
+import os
+
 import flet as ft
 
+import single_instance
 from app import SaveMediaApp
 from app_logging import configure_logging
 from i18n import Locale
@@ -10,6 +13,14 @@ from paths import AppPaths
 paths = AppPaths.detect()
 configure_logging(paths.log_file)
 Locale.configure(paths)
+
+# Второй экземпляр — поднять окно первого и выйти. os._exit, а не return:
+# в сборке Python живёт внутри SaveMedia.exe с изначально скрытым окном —
+# без явного выхода остался бы невидимый процесс.
+if not single_instance.acquire():
+    if not single_instance.activate_existing():
+        single_instance.show_message(Locale.load().already_running)
+    os._exit(0)
 
 # `flet run` исполняет файл как __main__, а production bundle импортирует модуль
 # `main`. Поэтому запуск нельзя прятать за `if __name__ == "__main__"`: в сборке
