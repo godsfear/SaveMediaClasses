@@ -21,6 +21,13 @@ class HistoryService:
         self._db = db
         self._dm = dm
 
+    def search(self, text: str, status: str | None = None,
+               limit: int = 200) -> list:
+        """Пустой запрос — последние записи; иначе поиск (см. DownloadRepository.search)."""
+        if not text.strip():
+            return self._db.get_history(limit=limit, status=status)
+        return self._db.search(text, status=status, limit=limit)
+
     def delete_record(self, task_id: str) -> None:
         """Удалить запись; живую задачу (загрузка, пауза, раздача) — остановить."""
         self._dm.cancel(task_id)        # не активна — ничего не делает

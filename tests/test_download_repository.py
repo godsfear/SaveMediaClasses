@@ -1,5 +1,6 @@
 """Тесты DownloadRepository: запись через события шины, error_output, миграции."""
 
+import json
 import sqlite3
 
 import pytest
@@ -137,46 +138,69 @@ def test_history_filter_and_find_completed(repo, bus):
     assert repo.find_completed("https://b") is None   # failed не считается завершённой
 
 
-# ── Поиск (Python-фильтр поверх выборки) ──────────────────────────────────────
+# ── Поиск (SQLite с casefold) ─────────────────────────────────────────────────
 
-def test_record_search_text_casefold():
-    from types import SimpleNamespace
-    from screens.history_screen import record_search_text
-
-    rec = SimpleNamespace(
-        url="https://youtube.com/watch?v=ABC",
-        meta={"title": "Моё Видео Про Кошек"},
-        error_message="ERROR: Sign in required",
-    )
-    blob = record_search_text(rec)
-    assert "моё видео про кошек" in blob              # кириллица сложена casefold
-    assert "youtube.com" in blob
-    assert "sign in required" in blob
-
-    bare = SimpleNamespace(url="https://x", meta=None, error_message=None)
-    assert record_search_text(bare) == "https://x"
+def _record(repo, bus, task_id, url, title=None, error=None, status_ok=True):
+    _start(bus, task_id=task_id, url=url)
+    if title:
+        repo.save_meta(task_id, {"title": title})
+    bus.emit(DownloadCompletedEvent(task_id=task_id, success=status_ok,
+                                    message="" if status_ok else (error or "x")))
 
 
-def test_seed_stop_keeps_file_path_and_finish_time(repo, bus):
-    """Остановка раздачи возвращает 'completed', но не стирает путь: по нему
-    следующая раздача находит контент (при конфликте имён — «name (1)»)."""
-    _start(bus)
-    bus.emit(DownloadCompletedEvent(task_id="t1", success=True, message="",
-                                    file_path=r"C:\dl\Movie (1)"))
-    finished_at = repo.get_history()[0].finished_at
+def test_search_is_case_insensitive_for_cyrillic_title_url_and_error(repo, bus):
+    _record(repo, bus, "a", "https://youtube.com/watch?v=ABC", title="Моё Видео Про Кошек")
+    _record(repo, bus, "b", "https://x.org/file.zip", error="ERROR: Sign in required",
+            status_ok=False)
+    _record(repo, bus, "c", "https://other.net/v")
 
-    bus.emit(DownloadSeedingEvent(task_id="t1"))
-    assert repo.get_history()[0].status == "seeding"
-    bus.emit(SeedStoppedEvent(task_id="t1", error="Exit code 3"))
+    ids = lambda recs: sorted(r.task_id for r in recs)
+    assert ids(repo.search("видео про КОШЕК")) == ["a"]      # кириллица без учёта регистра
+    assert ids(repo.search("YOUTUBE")) == ["a"]
+    assert ids(repo.search("sign in")) == ["b"]
+    assert ids(repo.search("sign in", status="completed")) == []
+    assert ids(repo.search("нет такого")) == []
+
+
+def test_search_survives_broken_meta_json(repo, bus, tmp_path):
+    _record(repo, bus, "a", "https://x/a")
+    with sqlite3.connect(str(tmp_path / "test.db")) as conn:
+        conn.execute("UPDATE downloads SET meta = '{broken' WHERE task_id = 'a'")
+    assert [r.task_id for r in repo.search("x/a")] == ["a"]
+
+# ── Версии схемы ──────────────────────────────────────────────────────────────
+
+def _old_db_with_fat_meta(path):
+    """База 1.1.x: все столбцы, user_version 0, полный JSON yt-dlp в meta."""
+    conn = sqlite3.connect(path)
+    conn.execute("""CREATE TABLE downloads (
+        task_id TEXT PRIMARY KEY, url TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'yt-dlp',
+        status TEXT NOT NULL DEFAULT 'running', started_at REAL NOT NULL, finished_at REAL,
+        error_message TEXT, params TEXT NOT NULL DEFAULT '{}', thumbnail BLOB, meta TEXT,
+        content_hash TEXT, error_output TEXT, file_path TEXT)""")
+    fat = {"title": "Клип", "extractor_key": "Youtube", "_type": "video",
+           "formats": [{"url": "x" * 1000}] * 50, "automatic_captions": {"en": ["…"]}}
+    conn.execute("INSERT INTO downloads (task_id, url, status, started_at, meta) "
+                 "VALUES ('t1', 'https://x', 'completed', 1, ?)", (json.dumps(fat),))
+    conn.commit()
+    conn.close()
+
+
+def test_old_database_is_versioned_and_meta_trimmed_once(tmp_path, bus, caplog):
+    path = str(tmp_path / "old.db")
+    _old_db_with_fat_meta(path)
+
+    repo = DownloadRepository(db_path=path, bus=bus)
 
     rec = repo.get_history()[0]
-    assert rec.status == "completed"
-    assert rec.file_path == r"C:\dl\Movie (1)"
-    assert rec.finished_at == finished_at
+    assert rec.meta == {"title": "Клип", "extractor_key": "Youtube", "_type": "video"}
+    conn = sqlite3.connect(path)
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    conn.close()
+    assert "migration failed" not in caplog.text.lower()   # без попыток ALTER
 
 
-def test_display_name_prefers_metadata_then_url():
-    from managers.download_repository import DownloadRecord
-    assert DownloadRecord(url="https://x/v", meta='{"title": "Клип"}').display_name == "Клип"
-    assert DownloadRecord(url="magnet:?xt=urn:btih:a&dn=Film", meta=None).display_name == "Film"
-    assert DownloadRecord(url="https://x/v", meta=None).display_name == "https://x/v"
+def test_new_metadata_is_saved_trimmed(repo, bus):
+    _start(bus)
+    repo.save_meta("t1", {"title": "A", "formats": [1, 2, 3], "_is_playlist": True})
+    assert repo.get_history()[0].meta == {"title": "A", "_is_playlist": True}

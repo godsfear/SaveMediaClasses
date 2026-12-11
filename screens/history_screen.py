@@ -5,6 +5,7 @@ Pull-модель: данные читаются из БД при открыти
 Фильтрация по статусу, статистика, теги из JSON-params.
 """
 
+import asyncio
 import os
 from typing import Optional
 
@@ -38,22 +39,9 @@ _STATUS_ICON = {
 }
 
 
-# Сколько записей тянуть из БД, когда активен поиск (шире обычной страницы).
-_SEARCH_FETCH_LIMIT = 500
-
-
-def record_search_text(rec) -> str:
-    """Поисковый текст записи: URL + название из метаданных + текст ошибки.
-    Фильтрация в Python (casefold), а не SQL LIKE: SQLite не умеет
-    регистронезависимое сравнение для кириллицы."""
-    meta = rec.meta or {}
-    parts = [
-        rec.url,
-        str(meta.get("title") or ""),
-        str(meta.get("fulltitle") or ""),
-        rec.error_message or "",
-    ]
-    return " ".join(p for p in parts if p).casefold()
+# Пауза после последнего символа, прежде чем искать: поиск на каждое нажатие
+# перегружал цикл событий (а с ним и прогресс загрузок).
+_SEARCH_DEBOUNCE_SECONDS = 0.3
 
 
 class HistoryScreen(ThemeTarget, I18nTarget):
@@ -65,6 +53,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self._dm             = svc.dm
         self._downloads      = svc.downloads
         self._history        = svc.history
+        self._search_task    = None   # отложенный поиск (дебаунс ввода)
         self._state          = svc.state
         self._bus            = svc.bus
         self._safe_update    = svc.safe_update
@@ -119,7 +108,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             prefix_icon=ft.Icons.SEARCH_ROUNDED,
             border_radius=8, text_size=13, dense=True,
             content_padding=ft.Padding.symmetric(horizontal=10, vertical=8),
-            on_change=lambda _: self.refresh(),
+            on_change=lambda _: self._schedule_search(),
         ))
         self.register_i18n(self._search_input, hint_text="history_search_hint")
         self._stats_text = self.register_muted_text(ft.Text("", size=12, color=ft.Colors.GREY_500))
@@ -212,12 +201,19 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
     # ── Публичный API ─────────────────────────────────────────────────────────
 
+    def _schedule_search(self) -> None:
+        """Искать после паузы в наборе: новая буква переносит поиск."""
+        if self._search_task is not None and not self._search_task.done():
+            self._search_task.cancel()
+        self._search_task = self._page.run_task(self._search_after_pause)
+
+    async def _search_after_pause(self) -> None:
+        await asyncio.sleep(_SEARCH_DEBOUNCE_SECONDS)
+        self.refresh()
+
     def refresh(self) -> None:
-        query   = (self._search_input.value or "").strip().casefold()
-        limit   = _SEARCH_FETCH_LIMIT if query else 200
-        records = self._db.get_history(limit=limit, status=self._current_filter)
-        if query:
-            records = [r for r in records if query in record_search_text(r)]
+        records = self._history.search(self._search_input.value or "",
+                                       status=self._current_filter)
         self._render_list(records)
         self._render_stats()
         self._safe_update()

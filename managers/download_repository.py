@@ -62,25 +62,28 @@ CREATE TABLE IF NOT EXISTS downloads (
 );
 """
 
-_MIGRATE_THUMBNAIL = """
-ALTER TABLE downloads ADD COLUMN thumbnail BLOB;
-"""
+# Версия схемы — PRAGMA user_version. 0 — база до версионирования (≤ 1.1.x).
+#   1 — все столбцы _CREATE_TABLE (старым базам добавляются ОДИН раз);
+#   2 — meta обрезана до META_KEYS (раньше хранился весь JSON yt-dlp —
+#       сотни КБ на видео, которые грузились при каждом поиске).
+_SCHEMA_VERSION = 2
 
-_MIGRATE_META = """
-ALTER TABLE downloads ADD COLUMN meta TEXT;
-"""
+# Столбцы, появившиеся после первой версии таблицы (для баз user_version 0).
+_COLUMNS_ADDED = {
+    "thumbnail":    "ALTER TABLE downloads ADD COLUMN thumbnail BLOB",
+    "meta":         "ALTER TABLE downloads ADD COLUMN meta TEXT",
+    "content_hash": "ALTER TABLE downloads ADD COLUMN content_hash TEXT",
+    "error_output": "ALTER TABLE downloads ADD COLUMN error_output TEXT",
+    "file_path":    "ALTER TABLE downloads ADD COLUMN file_path TEXT",
+}
 
-_MIGRATE_CONTENT_HASH = """
-ALTER TABLE downloads ADD COLUMN content_hash TEXT;
-"""
+# Ключи метаданных yt-dlp, которые приложение читает (имя, источник, плейлист).
+META_KEYS = ("title", "fulltitle", "extractor", "extractor_key", "_type", "_is_playlist")
 
-_MIGRATE_ERROR_OUTPUT = """
-ALTER TABLE downloads ADD COLUMN error_output TEXT;
-"""
 
-_MIGRATE_FILE_PATH = """
-ALTER TABLE downloads ADD COLUMN file_path TEXT;
-"""
+def trim_meta(meta: dict) -> dict:
+    return {k: meta[k] for k in META_KEYS if k in meta}
+
 
 _CREATE_INDEXES = [
     "CREATE INDEX IF NOT EXISTS idx_downloads_status       ON downloads (status);",
@@ -124,6 +127,10 @@ UPDATE downloads SET thumbnail = :thumbnail WHERE task_id = :task_id;
 _UPDATE_META = """
 UPDATE downloads SET meta = :meta WHERE task_id = :task_id;
 """
+
+
+def _casefold(value):
+    return value.casefold() if isinstance(value, str) else value
 
 
 # ── Модель записи ─────────────────────────────────────────────────────────────
@@ -185,27 +192,42 @@ class DownloadRepository:
     def _init_db(self) -> None:
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute(_CREATE_TABLE)
-            # Миграции — ДО индексов: индекс по content_hash требует наличия колонки.
-            for migration in (_MIGRATE_THUMBNAIL, _MIGRATE_META,
-                              _MIGRATE_CONTENT_HASH, _MIGRATE_ERROR_OUTPUT,
-                              _MIGRATE_FILE_PATH):
-                try:
-                    conn.execute(migration)
-                except sqlite3.OperationalError as err:
-                    if "duplicate column name" not in str(err).lower():
-                        self._log.exception("Database migration failed")
-                except Exception:
-                    self._log.exception("Database migration failed")
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            conn.execute(_CREATE_TABLE)            # новая база — сразу полная схема
+            if version < 1:
+                # Базовая линия: недостающие столбцы — один раз, а не попытка
+                # ALTER на каждом старте (раньше падала и глушилась).
+                existing = {row[1] for row in conn.execute("PRAGMA table_info(downloads)")}
+                for column, ddl in _COLUMNS_ADDED.items():
+                    if column not in existing:
+                        conn.execute(ddl)
+                self._backfill_content_hash(conn)
+            if version < 2:
+                self._trim_stored_meta(conn)
+            if version < _SCHEMA_VERSION:
+                conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+            # Индексы — после столбцов: индекс по content_hash требует колонки.
             for idx in _CREATE_INDEXES:
                 conn.execute(idx)
             conn.execute(_FIX_STALE_SEEDING)
             conn.execute(_FIX_STALE_RUNNING)
-            self._backfill_content_hash(conn)
+
+    def _trim_stored_meta(self, conn) -> None:
+        """Миграция 2: обрезать сохранённый JSON yt-dlp до META_KEYS."""
+        rows = conn.execute("SELECT task_id, meta FROM downloads WHERE meta IS NOT NULL").fetchall()
+        for task_id, raw in rows:
+            try:
+                meta = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(meta, dict) and meta.keys() - set(META_KEYS):
+                conn.execute("UPDATE downloads SET meta = ? WHERE task_id = ?",
+                             (json.dumps(trim_meta(meta), ensure_ascii=False), task_id))
 
     def _backfill_content_hash(self, conn) -> None:
-        """Однократно проставить content_hash старым magnet-записям (btih из URL).
-        .torrent не бэкфиллим — файла может уже не быть. Идемпотентно (потом — пусто)."""
+        """Миграция 1: проставить content_hash старым magnet-записям (btih из URL).
+        Новые записи получают его при вставке. .torrent не бэкфиллим — файла
+        может уже не быть."""
         try:
             rows = conn.execute(
                 "SELECT task_id, url FROM downloads "
@@ -321,6 +343,25 @@ class DownloadRepository:
 
     # ── Публичный API ─────────────────────────────────────────────────────────
 
+    def search(self, text: str, status: Optional[str] = None,
+               limit: int = 200) -> List[DownloadRecord]:
+        """Записи, где text встречается (без учёта регистра, и для кириллицы)
+        в URL, названии или тексте ошибки. Фильтрует SQLite: в Python приходят
+        только совпавшие строки, без разбора JSON всей истории."""
+        query = ("SELECT * FROM downloads WHERE instr(casefold("
+                 "url || ' ' || coalesce(error_message, '') || ' ' || "
+                 "CASE WHEN json_valid(meta) THEN "
+                 "coalesce(json_extract(meta, '$.title'), '') || ' ' || "
+                 "coalesce(json_extract(meta, '$.fulltitle'), '') ELSE '' END"
+                 "), ?) > 0")
+        params: list = [text.strip().casefold()]
+        if status:
+            query += " AND status = ?"
+            params.append(status)
+        query += " ORDER BY started_at DESC LIMIT ?"
+        params.append(limit)
+        return self._fetch(query, params)
+
     def get_history(self, limit: int = 100,
                     status: Optional[str] = None) -> List[DownloadRecord]:
         query  = "SELECT * FROM downloads"
@@ -396,7 +437,8 @@ class DownloadRepository:
             with self._connect() as conn:
                 conn.execute(_UPDATE_META, {
                     "task_id": task_id,
-                    "meta":    json.dumps(meta, ensure_ascii=False),
+                    # Только читаемые ключи: полный JSON yt-dlp — сотни КБ.
+                    "meta":    json.dumps(trim_meta(meta), ensure_ascii=False),
                 })
         except Exception:
             self._log.exception("Failed to save metadata: %s", task_id)
@@ -449,6 +491,8 @@ class DownloadRepository:
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection, None, None]:
         conn = sqlite3.connect(self._db_path, timeout=5)
+        # LIKE/lower() в SQLite не знают регистр кириллицы — для поиска своя функция.
+        conn.create_function("casefold", 1, _casefold, deterministic=True)
         try:
             yield conn
             conn.commit()
