@@ -1,13 +1,15 @@
-"""Реестр внешних инструментов и спецификация Deno."""
+"""Реестр внешних инструментов: состав, Deno, инструменты из GitHub Releases."""
 
 import asyncio
+import json as _json
 import os
+from types import SimpleNamespace
 
 import httpx
 import pytest
 
-from config import DEFAULT_FFMPEG_DOWNLOAD_URL
-from managers.tool_registry import DEFAULT_TOOLS, DenoTool, FfmpegTool
+from config import DEFAULT_FFMPEG_DOWNLOAD_URL, VersionError
+from managers.tool_registry import DEFAULT_TOOLS, Aria2cTool, DenoTool, FfmpegTool, YtDlpTool
 from managers.package_managers import UvToolAdapter, WingetAdapter
 
 
@@ -102,3 +104,57 @@ def test_ffmpeg_remote_version_rejects_error_pages():
         _ffmpeg_remote(503, "<html>503 Service Unavailable</html>")
     with pytest.raises(ValueError):
         _ffmpeg_remote(200, "<html>captive portal</html>")
+
+
+# ── Инструменты из GitHub Releases ────────────────────────────────────────────
+
+def _client(responses: dict, calls: list):
+    def handler(request):
+        calls.append(str(request.url))
+        status, body = responses[str(request.url)]
+        return httpx.Response(status, text=_json.dumps(body))
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
+
+
+def _fetch(tool, status, body, url="https://api/rel"):
+    async def run():
+        async with _client({url: (status, body)}, []) as client:
+            return await tool.fetch_remote_version(client, url)
+    return asyncio.run(run())
+
+
+def test_github_tools_read_version_from_tag():
+    assert _fetch(YtDlpTool(), 200, {"tag_name": "2026.12.06"}) == "2026.12.06"
+    assert _fetch(DenoTool(), 200, {"tag_name": "v2.9.9"}) == "2.9.9"
+    assert _fetch(Aria2cTool(), 200, {"tag_name": "release-1.37.0"}) == "1.37.0"
+    assert _fetch(YtDlpTool(), 200, {"message": "no tag"}) is VersionError.UNKNOWN
+
+
+def test_github_rate_limit_is_an_error_not_missing_version():
+    with pytest.raises(httpx.HTTPStatusError):
+        _fetch(Aria2cTool(), 403, {"message": "API rate limit exceeded"})
+
+
+def test_deno_install_reuses_release_from_version_check(tmp_path, monkeypatch):
+    """Версия и ассет — из одного ответа: установка не делает второй запрос к API."""
+    import managers.tool_registry as reg
+    tool, calls, installed = DenoTool(), [], []
+    api = "https://api/deno"
+    asset = tool._asset_name()
+    body = {"tag_name": "v2.9.9",
+            "assets": [{"name": asset, "browser_download_url": "https://dl/deno.zip"}]}
+
+    async def fake_install_zip(ctx, url, members, label):
+        installed.append((url, members))
+
+    monkeypatch.setattr(reg, "install_zip", fake_install_zip)
+
+    async def run():
+        async with _client({api: (200, body)}, calls) as client:
+            assert await tool.fetch_remote_version(client, api) == "2.9.9"
+            ctx = SimpleNamespace(client=client, download_url=api, ext=".exe")
+            await tool.install(ctx)
+
+    asyncio.run(run())
+    assert calls == [api]
+    assert installed == [("https://dl/deno.zip", {"deno.exe"})]

@@ -737,6 +737,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
             "ok":          s.status_ok,
             "done_ok":     s.status_done_ok,
             "done_errors": s.status_done_errors,
+            "busy":        s.update_busy,
         }
         if e.key in msg_map:
             text = msg_map[e.key]

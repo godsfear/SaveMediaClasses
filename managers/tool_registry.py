@@ -15,7 +15,6 @@ managers/tool_registry.py — конкретные инструменты и р�
 
 from __future__ import annotations
 
-import asyncio
 import os
 import platform
 import re
@@ -32,12 +31,12 @@ from config import (
     DEFAULT_ARIA2_VERSION_URL, DEFAULT_ARIA2_DOWNLOAD_URL,
     DEFAULT_DENO_VERSION_URL, DEFAULT_DENO_DOWNLOAD_URL,
     ToolConfig, YtDlpConfig, Aria2cConfig, BinaryDef, CommandSpec,
-    YtDlpParameters,
+    YtDlpParameters, VersionError,
 )
 from managers.infra.http import get_ok
 from managers.tool_specs import (
     BaseTool, InstallContext, ManualInstallRequired, ToolBinary,
-    stream_to_file, extract_zip_members,
+    stream_to_file, install_zip, GitHubReleaseTool,
 )
 
 if TYPE_CHECKING:
@@ -50,7 +49,7 @@ _UA = {"User-Agent": "Mozilla/5.0"}
 
 # ── yt-dlp ────────────────────────────────────────────────────────────────────
 
-class YtDlpTool(BaseTool):
+class YtDlpTool(GitHubReleaseTool):
     """Один self-contained бинарник, скачиваемый напрямую с GitHub Releases."""
 
     name = "yt-dlp"
@@ -90,13 +89,6 @@ class YtDlpTool(BaseTool):
             return first_token
         return safe_str(lines[0])
 
-    async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        res = await get_ok(client, url, headers=_UA)
-        tag = res.json().get("tag_name")
-        if not tag:
-            return VersionError.UNKNOWN
-        return safe_str(tag).lstrip("v")
-
     async def install(self, ctx: InstallContext) -> None:
         primary = self.primary_binary(ctx.state)
         dest = os.path.join(ctx.tools_dir, f"{primary.filename}{ctx.ext}")
@@ -106,7 +98,7 @@ class YtDlpTool(BaseTool):
 
 # ── Deno (JS runtime для полноценной поддержки YouTube в yt-dlp) ────────────
 
-class DenoTool(BaseTool):
+class DenoTool(GitHubReleaseTool):
     """Один self-contained бинарник из официальных GitHub Releases."""
 
     name = "deno"
@@ -130,43 +122,10 @@ class DenoTool(BaseTool):
         match = self._VERSION_RE.search(first)
         return safe_str(match.group(1)) if match else ""
 
-    async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        res = await get_ok(client, url, headers=_UA)
-        tag = safe_str(res.json().get("tag_name")).lstrip("v")
-        return tag or VersionError.UNKNOWN
-
     async def install(self, ctx: InstallContext) -> None:
-        res = await ctx.client.get(ctx.download_url, headers=_UA)
-        res.raise_for_status()
-        asset_name = self._asset_name()
-        asset = next(
-            (a for a in res.json().get("assets", [])
-             if safe_str(a.get("name")) == asset_name),
-            None,
-        )
-        if not asset or not asset.get("browser_download_url"):
-            raise RuntimeError(f"Deno release asset not found: {asset_name}")
-
-        zip_path = os.path.join(ctx.tools_dir, "deno_temp.zip")
-        member = f"deno{ctx.ext}".lower()
-        try:
-            await stream_to_file(ctx.client, asset["browser_download_url"],
-                                 zip_path, ctx.on_progress, ctx.chunk_size)
-            ctx.on_progress(None)
-            found = await asyncio.to_thread(
-                extract_zip_members, zip_path, ctx.tools_dir, {member}
-            )
-            if found == 0:
-                raise RuntimeError(f"{member} not found in Deno archive")
-            dest = os.path.join(ctx.tools_dir, member)
-            if os.name != "nt":
-                os.chmod(dest, 0o755)
-        finally:
-            try:
-                if os.path.exists(zip_path):
-                    os.remove(zip_path)
-            except Exception:
-                _log.exception("Failed to remove temporary Deno archive")
+        asset = self._asset_name()
+        url = await self.release_asset_url(ctx, lambda name: name == asset)
+        await install_zip(ctx, url, {f"deno{ctx.ext}"}, "deno")
 
     @staticmethod
     def _asset_name() -> str:
@@ -239,26 +198,8 @@ class FfmpegTool(BaseTool):
     async def install(self, ctx: InstallContext) -> None:
         if os.name != "nt":
             raise ManualInstallRequired(self._manual_hint())
-
-        archive_members = {
-            f"{b.filename}.exe" for b in self.binaries(ctx.state)
-        }
-
-        zip_path = os.path.join(ctx.tools_dir, "ffmpeg_temp.zip")
-        try:
-            await stream_to_file(ctx.client, ctx.download_url, zip_path, ctx.on_progress, ctx.chunk_size)
-            ctx.on_progress(None)  # индетерминированный — идёт распаковка
-            found = await asyncio.to_thread(
-                extract_zip_members, zip_path, ctx.tools_dir, archive_members
-            )
-            if found == 0:
-                raise RuntimeError("FFmpeg EXE files not found in archive")
-        finally:
-            try:
-                if os.path.exists(zip_path):
-                    os.remove(zip_path)
-            except Exception:
-                _log.exception("Failed to remove temporary FFmpeg archive")
+        members = {f"{b.filename}.exe" for b in self.binaries(ctx.state)}
+        await install_zip(ctx, ctx.download_url, members, "ffmpeg")
 
     @staticmethod
     def _manual_hint() -> str:
@@ -272,7 +213,7 @@ class FfmpegTool(BaseTool):
 
 # ── aria2c (внешний загрузчик yt-dlp) ────────────────────────────────────────
 
-class Aria2cTool(BaseTool):
+class Aria2cTool(GitHubReleaseTool):
     """
     Один бинарник aria2c. Релизы — на GitHub, в zip-архиве сборки под Windows
     (aria2-X.Y.Z-win-64bit-buildN.zip → внутри папки лежит aria2c.exe).
@@ -307,49 +248,18 @@ class Aria2cTool(BaseTool):
         m = self._VERSION_RE.search(first) or self._TAG_RE.search(first)
         return safe_str(m.group(1)) if m else ""
 
-    async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        res = await get_ok(client, url, headers=_UA)
-        tag = safe_str(res.json().get("tag_name"))  # "release-1.37.0"
-        if not tag:
-            return VersionError.UNKNOWN
-        m = self._TAG_RE.search(tag)
+    def tag_version(self, tag: str):
+        m = self._TAG_RE.search(tag)          # "release-1.37.0" → "1.37.0"
         return safe_str(m.group(1)) if m else VersionError.UNKNOWN
 
     async def install(self, ctx: InstallContext) -> None:
         if os.name != "nt":
             raise ManualInstallRequired(self._manual_hint())
-
-        # download_url указывает на releases/latest API — находим win-64bit zip.
-        res = await ctx.client.get(ctx.download_url, headers=_UA)
-        assets = res.json().get("assets", [])
-        asset = next(
-            (a for a in assets
-             if "win-64bit" in safe_str(a.get("name"))
-             and safe_str(a.get("name")).endswith(".zip")),
-            None,
-        )
-        if not asset or not asset.get("browser_download_url"):
-            raise RuntimeError("aria2c Windows build not found in release assets")
-
+        # Имя ассета содержит версию — прямого «latest»-URL на zip нет.
+        url = await self.release_asset_url(
+            ctx, lambda name: "win-64bit" in name and name.endswith(".zip"))
         primary = self.primary_binary(ctx.state)
-        member = f"{primary.filename}.exe".lower()  # aria2c.exe внутри папки сборки
-
-        zip_path = os.path.join(ctx.tools_dir, "aria2_temp.zip")
-        try:
-            await stream_to_file(ctx.client, asset["browser_download_url"],
-                                 zip_path, ctx.on_progress, ctx.chunk_size)
-            ctx.on_progress(None)  # индетерминированный — идёт распаковка
-            found = await asyncio.to_thread(
-                extract_zip_members, zip_path, ctx.tools_dir, {member}
-            )
-            if found == 0:
-                raise RuntimeError("aria2c.exe not found in archive")
-        finally:
-            try:
-                if os.path.exists(zip_path):
-                    os.remove(zip_path)
-            except Exception:
-                _log.exception("Failed to remove temporary aria2 archive")
+        await install_zip(ctx, url, {f"{primary.filename}.exe"}, "aria2")
 
     @staticmethod
     def _manual_hint() -> str:

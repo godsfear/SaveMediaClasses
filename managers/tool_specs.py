@@ -21,14 +21,16 @@ managers/tool_specs.py — единая абстракция внешнего и
 from __future__ import annotations
 
 import abc
+import asyncio
 import os
 import re
-import zipfile
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Optional, Protocol, runtime_checkable
 
 from app_logging import get_logger
 from config import CommandSpec, safe_int, ToolConfig, Version, VersionError
+from managers.infra.archive import install_members_from_zip
+from managers.infra.github import Release, latest_release
 
 if TYPE_CHECKING:
     import httpx
@@ -276,6 +278,40 @@ class BaseTool(abc.ABC):
         ...
 
 
+class GitHubReleaseTool(BaseTool):
+    """Инструмент из GitHub Releases (yt-dlp, deno, aria2c).
+
+    Версия и ссылка на ассет берутся из ОДНОГО ответа releases/latest: ответ
+    кэшируется по URL, поэтому установка deno/aria2c (тот же API-URL) не
+    делает второй запрос. HTTP-ошибки (лимит API, 5xx) — исключения, а не
+    «версии нет» и не «ассет не найден»."""
+
+    def __init__(self) -> None:
+        self._releases: dict[str, Release | None] = {}
+
+    def tag_version(self, tag: str) -> Version:
+        """Тег релиза → версия ('v2.1.4' → '2.1.4')."""
+        return tag.strip().lstrip("vV") or VersionError.UNKNOWN
+
+    async def release(self, client: "httpx.AsyncClient", url: str,
+                      refresh: bool = False) -> Release | None:
+        if refresh or url not in self._releases:
+            self._releases[url] = await latest_release(client, url)
+        return self._releases[url]
+
+    async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> Version:
+        rel = await self.release(client, url, refresh=True)
+        return self.tag_version(rel.tag) if rel else VersionError.UNKNOWN
+
+    async def release_asset_url(self, ctx: "InstallContext",
+                                match: Callable[[str], bool]) -> str:
+        rel = await self.release(ctx.client, ctx.download_url)
+        url = rel.find_asset_url(match) if rel else ""
+        if not url:
+            raise RuntimeError(f"{self.name}: release asset for this platform not found")
+        return url
+
+
 # ── Общие примитивы для реализаций ToolSpec ──────────────────────────────────
 
 async def stream_to_file(
@@ -323,20 +359,24 @@ async def stream_to_file(
         raise
 
 
-def extract_zip_members(zip_path: str, tools_dir: str, members: set[str]) -> int:
-    """
-    Распаковать из zip все записи, чьё базовое имя (в нижнем регистре) есть в
-    members, прямо в tools_dir (без вложенных каталогов архива). Возвращает число
-    извлечённых файлов. Общий примитив для инструментов, поставляемых zip-архивом
-    (ffmpeg-комплект, aria2c во вложенной папке сборки).
-    """
-    found = 0
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        for member in zf.namelist():
-            base = os.path.basename(member).lower()
-            if base in members:
-                target = os.path.join(tools_dir, base)
-                with zf.open(member) as src, open(target, "wb") as dst:
-                    dst.write(src.read())
-                found += 1
-    return found
+async def install_zip(ctx: "InstallContext", url: str, members: set[str],
+                      label: str) -> list[str]:
+    """Скачать zip и поставить из него members «всё или ничего»
+    (infra/archive): неполный архив или сбой замены не оставляют смешанный
+    комплект. Общий путь всех инструментов, поставляемых архивом."""
+    zip_path = os.path.join(ctx.tools_dir, f"{label}_temp.zip")
+    try:
+        await stream_to_file(ctx.client, url, zip_path, ctx.on_progress, ctx.chunk_size)
+        ctx.on_progress(None)   # индетерминированный — идёт распаковка
+        installed = await asyncio.to_thread(
+            install_members_from_zip, zip_path, ctx.tools_dir, members)
+        if os.name != "nt":
+            for path in installed:
+                os.chmod(path, 0o755)
+        return installed
+    finally:
+        try:
+            if os.path.exists(zip_path):
+                os.remove(zip_path)
+        except OSError:
+            get_logger("tools").warning("Failed to remove %s", zip_path, exc_info=True)

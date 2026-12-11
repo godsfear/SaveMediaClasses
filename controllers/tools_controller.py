@@ -46,6 +46,7 @@ class ToolsController:
         self._specs       = DEFAULT_TOOLS
         self._btn_mode: Literal["check", "update"] = "check"
         self._log = get_logger("tools")
+        self._downloads = svc.downloads
 
         # Кнопка Check/Update в настройках публикует намерение — экран не
         # держит ссылку на контроллер (раньше была сеттер-инъекция).
@@ -93,6 +94,9 @@ class ToolsController:
         except Exception as err:
             # Без этого кнопка навсегда оставалась бы в «Проверка…».
             self._log.exception("Tools check failed")
+            # Выбор управляемых копий (в т.ч. только что поставленных) — в
+            # состояние даже при сбое проверки: на диск его запишет flush.
+            self._state.managed_overrides = self._resolver.managed_overrides
             self._btn_mode = "check"
             self._bus.emit(ToolButtonStateEvent("check"))
             self._bus.emit(ToolProgressMessageEvent(f"critical:{err}", "error"))
@@ -116,6 +120,11 @@ class ToolsController:
     # ── Обновление ────────────────────────────────────────────────────────────
 
     async def _update_tools(self) -> None:
+        # Замена бинарников под работающим yt-dlp/aria2c/ffmpeg ломала бы и
+        # загрузку, и установку (файл занят) — сначала пусть закончатся.
+        if self._downloads.has_running_processes():
+            self._bus.emit(ToolProgressMessageEvent("busy", "warning"))
+            return
         self._bus.emit(ToolButtonStateEvent("updating"))
         self._bus.emit(ToolProgressEvent(0.0, True))
         self._bus.emit(ToolProgressMessageEvent("prep", "ok"))
@@ -149,8 +158,15 @@ class ToolsController:
             on_done=on_done,
         )
 
-        if not had_errors_box[0] and not critical_err_box[0]:
-            await self.check_tools()
+        # Перепроверка ВСЕГДА: даже при частичной ошибке поставленные инструменты
+        # и выбор управляемых копий должны попасть в состояние (и на диск), иначе
+        # до следующей проверки запускались бы старые системные копии.
+        await self.check_tools()
+        if had_errors_box[0] or critical_err_box[0]:
+            # Итог установки важнее итога перепроверки — не даём его затереть.
+            self._bus.emit(ToolProgressMessageEvent(
+                f"critical:{critical_err_box[0]}" if critical_err_box[0] else "done_errors",
+                "error"))
 
     # ── Утилиты ───────────────────────────────────────────────────────────────
 

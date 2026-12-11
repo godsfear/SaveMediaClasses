@@ -142,7 +142,8 @@ def test_tools_check_failure_releases_button():
     bus, seen = EventBus(), []
     bus.on(ToolButtonStateEvent, seen.append)
     bus.on(ToolProgressMessageEvent, seen.append)
-    svc = SimpleNamespace(tools=BrokenTools(), tool_resolver=None, state=AppState(), bus=bus)
+    svc = SimpleNamespace(tools=BrokenTools(), tool_resolver=SimpleNamespace(managed_overrides=[]),
+                          state=AppState(), bus=bus, downloads=None)
     ctrl = ToolsController(svc, task_runner=lambda *a: None)
 
     asyncio.run(ctrl.check_tools())

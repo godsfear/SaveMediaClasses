@@ -31,6 +31,9 @@ class FakeDM:
     def active_temp_dirs(self):
         return set()
 
+    def has_running_processes(self):
+        return False
+
 
 class FakeDB:
     def __init__(self, completed=None):

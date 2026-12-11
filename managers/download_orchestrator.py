@@ -216,6 +216,10 @@ class DownloadOrchestrator:
         if self._db is not None:
             self._db.delete(e.task_id)
 
+    def has_running_processes(self) -> bool:
+        """Живые загрузки или раздачи — перезапуск и замена бинарников подождут."""
+        return self._dm.has_running_processes()
+
     # ── Раздача ───────────────────────────────────────────────────────────────
 
     def seed(self, rec: "DownloadRecord") -> SubmitOutcome:
