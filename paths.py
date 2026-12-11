@@ -48,8 +48,21 @@ class AppPaths:
             base = Path(sys.executable).resolve().parent
         else:
             base = cls._flet_build_dir() or Path(__file__).resolve().parent
-        data = base if cls._dir_writable(base) else cls.user_data_dir()
-        return cls(app_dir=base, data_dir=data)
+        return cls(app_dir=base, data_dir=cls._choose_data_dir(base))
+
+    @classmethod
+    def _choose_data_dir(cls, base: Path) -> Path:
+        """Где живут данные пользователя. Сначала — там, где они УЖЕ есть
+        (config.json) и куда можно писать: иначе при смене доступа к папке
+        программы (антивирус блокировал запись при первом запуске, потом
+        разрешил) настройки и история «пропадали», переехав в другую папку.
+        Данных нет — рядом с программой, если она записываемая (портативный
+        режим), иначе профиль пользователя."""
+        user = cls.user_data_dir()
+        for candidate in (base, user):
+            if (candidate / "config.json").is_file() and cls._dir_writable(candidate):
+                return candidate
+        return base if cls._dir_writable(base) else user
 
     @staticmethod
     def _flet_build_dir() -> "Path | None":

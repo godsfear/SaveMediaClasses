@@ -66,3 +66,26 @@ def test_detect_read_only_app_dir_falls_back_to_user_dir(tmp_path, monkeypatch):
 
     assert detected.data_dir == AppPaths.user_data_dir()
     assert detected.config_file.parent == detected.data_dir
+
+
+def test_detect_keeps_data_where_config_already_is(tmp_path, monkeypatch):
+    """Первый запуск ушёл в профиль (папка программы не писалась) — потом запись
+    разрешили: данные остаются в профиле, а не «пропадают» в пустой папке."""
+    base, user = tmp_path / "app", tmp_path / "user"
+    base.mkdir()
+    user.mkdir()
+    (user / "config.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(AppPaths, "user_data_dir", staticmethod(lambda: user))
+    assert AppPaths._choose_data_dir(base) == user
+
+    (base / "config.json").write_text("{}", encoding="utf-8")   # портативный — приоритет
+    assert AppPaths._choose_data_dir(base) == base
+
+
+def test_detect_without_data_prefers_writable_app_dir(tmp_path, monkeypatch):
+    base, user = tmp_path / "app", tmp_path / "user"
+    base.mkdir()
+    monkeypatch.setattr(AppPaths, "user_data_dir", staticmethod(lambda: user))
+    assert AppPaths._choose_data_dir(base) == base
+    monkeypatch.setattr(AppPaths, "_dir_writable", staticmethod(lambda p: p != base))
+    assert AppPaths._choose_data_dir(base) == user
