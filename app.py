@@ -208,7 +208,7 @@ class SaveMediaApp:
 
         # ── Фоновая проверка версий ───────────────────────────────────────────
         now         = time.time()
-        force_check = not any(vs.current for vs in svc.state.tool_versions.values())
+        force_check = not any(vs.has_version for vs in svc.state.tool_versions.values())
         tools_due   = force_check or now - svc.state.last_check_time >= CHECK_INTERVAL_SECONDS
         if not tools_due:
             mins_left = int(

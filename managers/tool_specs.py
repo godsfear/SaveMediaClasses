@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Optional, Protocol, runtime_checkable
 
 from app_logging import get_logger
-from config import CommandSpec, safe_int, ToolConfig
+from config import CommandSpec, safe_int, ToolConfig, Version, VersionError
 
 if TYPE_CHECKING:
     import httpx
@@ -37,13 +37,7 @@ if TYPE_CHECKING:
 
 # ── Sentinel-константы статусов версий (языконезависимы, не для отображения) ──
 # Перевод в текст UI происходит в settings_screen._resolve_version().
-TOOL_VERSION_MISSING       = ""          # бинарник не найден (falsy)
-TOOL_VERSION_CALL_ERROR    = "\x00CALL"  # ошибка вызова --version
-TOOL_VERSION_REMOTE_ERR    = "\x00NET"   # сетевая ошибка при запросе удалённой версии
-TOOL_VERSION_UNKNOWN       = "\x00UNK"   # ответ API не содержит поля с версией
-TOOL_VERSION_NEEDS_RUNTIME = "\x00RT"    # бинарник есть, но не хватает рантайма (Python для generic yt-dlp)
-
-_REMOTE_BAD = (TOOL_VERSION_REMOTE_ERR, TOOL_VERSION_UNKNOWN)
+# Причины отсутствия версии — config.VersionError (тип, а не строковые sentinel'ы).
 
 # Статусы (единый словарь значений). needs_update выводится из статуса.
 STATUS_OK       = "ok"
@@ -65,14 +59,14 @@ def _version_key(version: str) -> tuple[int, ...]:
     return tuple(int(n) for n in _VERSION_NUM_RE.findall(version))
 
 
-def classify_version(local: str, remote: str) -> str:
+def classify_version(local: Version, remote: Version) -> str:
     """Определить статус по локальной и удалённой версии. Единый источник истины.
 
     Сравнивается порядок числовых компонентов (недостающие = 0). Установленная
     версия новее удалённой — тоже ok: иначе «обновление» откатило бы её назад."""
-    if local == TOOL_VERSION_MISSING:
+    if local is VersionError.MISSING:
         return STATUS_MISSING
-    if local in (TOOL_VERSION_CALL_ERROR, TOOL_VERSION_NEEDS_RUNTIME) or not remote_is_known(remote):
+    if isinstance(local, VersionError) or not remote_is_known(remote):
         return STATUS_ERROR
     lk, rk = _version_key(local), _version_key(remote)
     if not lk or not rk:   # нечисловая версия — только точное совпадение
@@ -83,24 +77,24 @@ def classify_version(local: str, remote: str) -> str:
     return STATUS_OK if lk >= rk else STATUS_OUTDATED
 
 
-def remote_is_known(remote: str) -> bool:
+def remote_is_known(remote: Version) -> bool:
     """True если удалённую версию удалось получить (можно обновлять)."""
-    return bool(remote) and remote not in _REMOTE_BAD
+    return isinstance(remote, str) and bool(remote)
 
 
-def status_needs_update(status: str, remote: str, local: str = "") -> bool:
+def status_needs_update(status: str, remote: Version,
+                        local: Version = VersionError.MISSING) -> bool:
     """Подлежит ли бинарник обновлению/переустановке.
 
     Найденный, но не запускающийся executable эквивалентен нерабочему — при
-    известной удалённой версии его нужно заменить managed-копией. Отсутствующий
-    runtime остаётся диагностической ошибкой: повторная загрузка бинарника его
-    не исправит.
+    известной удалённой версии его нужно заменить managed-копией. Не ответивший
+    вовремя (TIMEOUT) — не сломан: медленный старт не повод для переустановки.
+    Отсутствующий runtime остаётся диагностической ошибкой: повторная загрузка
+    бинарника его не исправит.
     """
-    installable = status in _INSTALLABLE_STATUSES or local == TOOL_VERSION_CALL_ERROR
+    installable = status in _INSTALLABLE_STATUSES or local is VersionError.CALL_ERROR
     return remote_is_known(remote) and installable
 
-
-# ── Описание бинарника ────────────────────────────────────────────────────────
 
 @dataclass(frozen=True)
 class ToolBinary:
@@ -181,9 +175,9 @@ class ToolSpec(Protocol):
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
         """
-        Получить удалённую версию. Вернуть строку версии либо TOOL_VERSION_UNKNOWN,
+        Получить удалённую версию. Вернуть строку версии либо VersionError.UNKNOWN,
         если ответ корректен, но версии в нём нет. Сетевые ошибки — поднимать
-        исключение (движок переведёт их в TOOL_VERSION_REMOTE_ERR).
+        исключение (движок переведёт их в VersionError.REMOTE_ERROR).
         """
         ...
 

@@ -12,11 +12,10 @@ import sys
 import httpx
 import pytest
 
-from config import BinaryDef, CommandSpec, ToolConfig
+from config import BinaryDef, CommandSpec, ToolConfig, VersionError
 from managers.tool_resolver import ToolLocation, ToolOrigin
 from managers.tool_specs import (
-    STATUS_ERROR, STATUS_MISSING, STATUS_OK, STATUS_OUTDATED,
-    TOOL_VERSION_MISSING, TOOL_VERSION_REMOTE_ERR, BaseTool,
+    STATUS_ERROR, STATUS_MISSING, STATUS_OK, STATUS_OUTDATED, BaseTool,
 )
 from managers.tools_manager import ToolsManager
 from paths import AppPaths
@@ -98,20 +97,38 @@ def test_newer_remote_needs_update(tmp_path):
 def test_network_error_is_reported_not_raised(tmp_path):
     tool = FakeTool(remote=httpx.ConnectError("offline"))
     manager, _, remote = _check(tool, tmp_path=tmp_path)
-    assert remote["fake"] == ("1.2.3", TOOL_VERSION_REMOTE_ERR, STATUS_ERROR)
+    assert remote["fake"] == ("1.2.3", VersionError.REMOTE_ERROR, STATUS_ERROR)
     assert manager.needs_update is False      # без удалённой версии обновлять нечем
 
 
 def test_missing_binary_needs_install(tmp_path):
     manager, local, remote = _check(FakeTool(), binary_path="", tmp_path=tmp_path)
-    assert local == {"fake": TOOL_VERSION_MISSING}
+    assert local == {"fake": VersionError.MISSING}
     assert remote["fake"][2] == STATUS_MISSING
     assert manager.needs_update is True
 
 
 @pytest.mark.parametrize("bad_output", ["", "no digits here"])
 def test_unparsable_local_version_is_call_error_and_reinstalled(tmp_path, bad_output):
-    # Характеризация: шаг 2.8 плана заменит строковые sentinel'ы типом.
-    manager, _, remote = _check(FakeTool(printed=bad_output), tmp_path=tmp_path)
+    manager, local, remote = _check(FakeTool(printed=bad_output), tmp_path=tmp_path)
+    assert local == {"fake": VersionError.CALL_ERROR}
     assert remote["fake"][2] == STATUS_ERROR
     assert manager.needs_update is True
+
+
+def test_slow_binary_times_out_without_reinstall(tmp_path):
+    """Не ответил за version_probe — TIMEOUT, не «сломан»: не переустанавливаем."""
+    tool = FakeTool()
+    tool.default_config = lambda: ToolConfig(binaries={"fake": BinaryDef(
+        filename="fake", is_primary=True,
+        version_probe=CommandSpec(args=("-c", "import time; time.sleep(30)")))})
+    state = AppState()
+    state.timeouts.version_probe = 1.0
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), StubResolver(sys.executable))
+    local = {}
+    asyncio.run(manager.check_all(
+        [tool], state, None,
+        on_local_version=lambda b, v: local.__setitem__(b, v),
+        on_remote_done=lambda *a: None))
+    assert local == {"fake": VersionError.TIMEOUT}
+    assert manager.needs_update is False

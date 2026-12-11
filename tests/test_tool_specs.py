@@ -2,18 +2,24 @@
 
 import pytest
 
+from config import VersionError, VersionState
 from managers.tool_specs import (
     classify_version, remote_is_known, status_needs_update,
-    TOOL_VERSION_MISSING, TOOL_VERSION_CALL_ERROR, TOOL_VERSION_REMOTE_ERR,
-    TOOL_VERSION_UNKNOWN, TOOL_VERSION_NEEDS_RUNTIME,
     STATUS_OK, STATUS_OUTDATED, STATUS_MISSING, STATUS_ERROR,
 )
+
+TOOL_VERSION_MISSING       = VersionError.MISSING
+TOOL_VERSION_CALL_ERROR    = VersionError.CALL_ERROR
+TOOL_VERSION_REMOTE_ERR    = VersionError.REMOTE_ERROR
+TOOL_VERSION_UNKNOWN       = VersionError.UNKNOWN
+TOOL_VERSION_NEEDS_RUNTIME = VersionError.NEEDS_RUNTIME
 
 
 @pytest.mark.parametrize("local,remote,expected", [
     (TOOL_VERSION_MISSING,       "1.2",                 STATUS_MISSING),
     (TOOL_VERSION_CALL_ERROR,    "1.2",                 STATUS_ERROR),
     (TOOL_VERSION_NEEDS_RUNTIME, "1.2",                 STATUS_ERROR),
+    (VersionError.TIMEOUT,       "1.2",                 STATUS_ERROR),
     ("1.2",                      TOOL_VERSION_REMOTE_ERR, STATUS_ERROR),
     ("1.2",                      TOOL_VERSION_UNKNOWN,  STATUS_ERROR),
     ("1.2",                      "",                    STATUS_ERROR),     # пустой ответ — версия неизвестна
@@ -30,11 +36,12 @@ def test_classify_version(local, remote, expected):
     assert classify_version(local, remote) == expected
 
 
-def test_remote_is_known():
+def test_remote_is_known_only_for_real_versions():
     assert remote_is_known("1.0")
-    assert not remote_is_known(TOOL_VERSION_REMOTE_ERR)
-    assert not remote_is_known(TOOL_VERSION_UNKNOWN)
     assert not remote_is_known("")
+    # Ни одна причина отсутствия версии не «известная версия» — в т.ч. локальная
+    # ошибка, подставленная как remote (раньше "\x00CALL" проходил как версия).
+    assert not any(remote_is_known(err) for err in VersionError)
 
 
 @pytest.mark.parametrize("status,remote,expected", [
@@ -57,3 +64,32 @@ def test_non_runnable_binary_is_reinstalled_but_missing_runtime_is_not():
     assert status_needs_update(
         STATUS_ERROR, "1.0", TOOL_VERSION_NEEDS_RUNTIME,
     ) is False
+
+
+def test_timeout_is_not_treated_as_broken_binary():
+    """Медленный старт (антивирус, launcher) — не повод заменять рабочий exe."""
+    status = classify_version(VersionError.TIMEOUT, "1.0")
+    assert status_needs_update(status, "1.0", VersionError.TIMEOUT) is False
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ({"current": "2026.12.06", "latest": "2026.12.06", "status": "ok"},
+     VersionState("2026.12.06", "2026.12.06", "ok")),
+    # Старый формат: sentinel'ы и пустые строки
+    ({"current": "\x00CALL", "latest": "\x00NET", "status": "error"},
+     VersionState(VersionError.CALL_ERROR, VersionError.REMOTE_ERROR, "error")),
+    ({"current": "", "latest": "", "status": "missing"},
+     VersionState(VersionError.MISSING, VersionError.UNKNOWN, "missing")),
+    ({"current": "!timeout", "latest": "!what", "status": "error"},
+     VersionState(VersionError.TIMEOUT, VersionError.UNKNOWN, "error")),
+])
+def test_version_state_reads_old_and_new_format(raw, expected):
+    assert VersionState.from_dict(raw) == expected
+
+
+def test_version_state_roundtrip_and_has_version():
+    for state in (VersionState("1.2.3", "1.2.4", "outdated"),
+                  VersionState(VersionError.TIMEOUT, "1.0", "error")):
+        assert VersionState.from_dict(state.to_dict()) == state
+    assert VersionState("1.0").has_version
+    assert not VersionState(VersionError.CALL_ERROR).has_version

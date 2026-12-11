@@ -37,7 +37,7 @@ from config import (
 from managers.infra.http import get_ok
 from managers.tool_specs import (
     BaseTool, InstallContext, ManualInstallRequired, ToolBinary,
-    TOOL_VERSION_UNKNOWN, stream_to_file, extract_zip_members,
+    stream_to_file, extract_zip_members,
 )
 
 if TYPE_CHECKING:
@@ -94,7 +94,7 @@ class YtDlpTool(BaseTool):
         res = await get_ok(client, url, headers=_UA)
         tag = res.json().get("tag_name")
         if not tag:
-            return TOOL_VERSION_UNKNOWN
+            return VersionError.UNKNOWN
         return safe_str(tag).lstrip("v")
 
     async def install(self, ctx: InstallContext) -> None:
@@ -133,7 +133,7 @@ class DenoTool(BaseTool):
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
         res = await get_ok(client, url, headers=_UA)
         tag = safe_str(res.json().get("tag_name")).lstrip("v")
-        return tag or TOOL_VERSION_UNKNOWN
+        return tag or VersionError.UNKNOWN
 
     async def install(self, ctx: InstallContext) -> None:
         res = await ctx.client.get(ctx.download_url, headers=_UA)
@@ -313,9 +313,9 @@ class Aria2cTool(BaseTool):
         res = await get_ok(client, url, headers=_UA)
         tag = safe_str(res.json().get("tag_name"))  # "release-1.37.0"
         if not tag:
-            return TOOL_VERSION_UNKNOWN
+            return VersionError.UNKNOWN
         m = self._TAG_RE.search(tag)
-        return safe_str(m.group(1)) if m else TOOL_VERSION_UNKNOWN
+        return safe_str(m.group(1)) if m else VersionError.UNKNOWN
 
     async def install(self, ctx: InstallContext) -> None:
         if os.name != "nt":

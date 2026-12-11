@@ -45,10 +45,9 @@ from typing import TYPE_CHECKING, Callable, Optional
 import httpx
 
 from app_logging import get_logger
+from config import Version, VersionError
 from managers.tool_specs import (
     ToolBinary, ToolSpec, InstallContext, ManualInstallRequired,
-    TOOL_VERSION_MISSING, TOOL_VERSION_CALL_ERROR, TOOL_VERSION_REMOTE_ERR,
-    TOOL_VERSION_UNKNOWN, TOOL_VERSION_NEEDS_RUNTIME,
     STATUS_OK, classify_version, status_needs_update,
 )
 from managers.infra.process import run_process
@@ -164,7 +163,7 @@ class ToolsManager:
                         # Нет доступного обновления → установленная версия и есть
                         # latest для данного package/channel (Gyan, BtbN, ...).
                         remote = package_remote or local.get(
-                            primary.name, TOOL_VERSION_MISSING)
+                            primary.name, VersionError.MISSING)
                     else:
                         remote = await self._fetch_remote(spec, state, client)
                     self._remote_versions[spec.name] = remote
@@ -172,7 +171,7 @@ class ToolsManager:
                     # 3. Классификация — по каждому бинарнику; needs_update — агрегат по инструменту.
                     tool_needs = False
                     for b in spec.binaries(state):
-                        loc    = local.get(b.name, TOOL_VERSION_MISSING)
+                        loc    = local.get(b.name, VersionError.MISSING)
                         status = classify_version(loc, remote)
                         location = locations.get(b.name, ToolLocation())
 
@@ -209,25 +208,27 @@ class ToolsManager:
         """timeout — лимит локального вызова version_probe (timeouts.version_probe)."""
         path = (location or self._binary_location(binary)).path
         if not path:
-            return TOOL_VERSION_MISSING
+            return VersionError.MISSING
         # Бинарник на месте, но без нужного рантайма запускать его бессмысленно
         # (generic yt-dlp без Python упадёт с непонятной ошибкой вызова).
         if spec.missing_runtime():
-            return TOOL_VERSION_NEEDS_RUNTIME
+            return VersionError.NEEDS_RUNTIME
         try:
             result = await run_process(binary.version_probe.render(path),
                                        timeout=timeout, env=self._resolver.process_env())
         except OSError:
             self._log.exception("Failed to get local version for %s", binary.name)
-            return TOOL_VERSION_CALL_ERROR
+            return VersionError.CALL_ERROR
         if result.timed_out:
+            # Медленный старт (антивирус проверяет свежий exe, launcher pip/uv) —
+            # не поломка: TIMEOUT не ведёт к переустановке.
             self._log.warning("Version probe timed out for %s at %s", binary.name, path)
-            return TOOL_VERSION_CALL_ERROR
+            return VersionError.TIMEOUT
         if not result.ok:
             self._log.warning("Version probe failed for %s at %s (code %s): %s",
                               binary.name, path, result.returncode, result.text())
-            return TOOL_VERSION_CALL_ERROR
-        return spec.parse_version(binary, result.text()) or TOOL_VERSION_CALL_ERROR
+            return VersionError.CALL_ERROR
+        return spec.parse_version(binary, result.text()) or VersionError.CALL_ERROR
 
     async def _fetch_remote(self, spec: ToolSpec, state: "AppState",
                             client: httpx.AsyncClient) -> str:
@@ -239,7 +240,7 @@ class ToolsManager:
                 spec.fetch_remote_version(client, url), timeout=state.timeouts.read)
         except Exception:
             self._log.warning("Failed to get remote version for %s", spec.name, exc_info=True)
-            return TOOL_VERSION_REMOTE_ERR
+            return VersionError.REMOTE_ERROR
 
     async def _fetch_package_remotes(
         self, locations, timeout: float, proxy_url: str | None,
@@ -331,7 +332,7 @@ class ToolsManager:
                                 upgraded = classify_version(
                                     refreshed,
                                     self._remote_versions.get(
-                                        spec.name, TOOL_VERSION_UNKNOWN),
+                                        spec.name, VersionError.UNKNOWN),
                                 ) == STATUS_OK
 
                         if not upgraded:

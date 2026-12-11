@@ -6,10 +6,7 @@ from config import (
     COOKIE_BROWSERS, ThemeConfig, NamedTheme,
     hex_to_flet, safe_str, severity_color,
     normalize_proxy,
-)
-from managers.tools_manager import (
-    TOOL_VERSION_MISSING, TOOL_VERSION_CALL_ERROR,
-    TOOL_VERSION_REMOTE_ERR, TOOL_VERSION_UNKNOWN, TOOL_VERSION_NEEDS_RUNTIME,
+    Version, VersionError,
 )
 from managers.tool_registry import DEFAULT_TOOLS
 from controllers.i18n_target import I18nTarget
@@ -28,17 +25,21 @@ from i18n import Locale, Strings
 from services import Services
 
 
-def _resolve_version(version: str, s) -> str:
-    """Перевести sentinel-значение версии инструмента в отображаемую строку.
+_VERSION_ERROR_TEXT = {
+    VersionError.MISSING:       "tool_status_missing",
+    VersionError.CALL_ERROR:    "tool_status_call_error",
+    VersionError.TIMEOUT:       "tool_status_timeout",
+    VersionError.NEEDS_RUNTIME: "tool_status_needs_python",
+    VersionError.REMOTE_ERROR:  "tool_status_error",
+    VersionError.UNKNOWN:       "tool_status_error",
+}
 
-    Sentinel-константы из tools_manager не содержат переведённого текста —
-    они языконезависимы. Перевод происходит здесь, на уровне UI.
-    """
-    if version == TOOL_VERSION_MISSING:       return s.tool_status_missing
-    if version == TOOL_VERSION_CALL_ERROR:    return s.tool_status_call_error
-    if version == TOOL_VERSION_NEEDS_RUNTIME: return s.tool_status_needs_python
-    if version in (TOOL_VERSION_REMOTE_ERR, TOOL_VERSION_UNKNOWN):
-        return s.tool_status_error
+
+def _resolve_version(version: Version, s) -> str:
+    """Версия инструмента → отображаемая строка. Причины отсутствия версии
+    (VersionError) языконезависимы — перевод здесь, на уровне UI."""
+    if isinstance(version, VersionError):
+        return getattr(s, _VERSION_ERROR_TEXT[version])
     return version
 
 

@@ -43,7 +43,7 @@ from config.tooling import (
 )
 from config.tools import (
     DEFAULT_QUALITY_PRESETS, DEFAULT_SUBTITLE_PRESETS,
-    VersionState, BinaryDef,
+    VersionState, VersionError, Version, BinaryDef,
     ParamQuality, ParamSubtitles, ParamAudioOnly, ParamCookies, ParamPlaylist,
     ParamEmbedMetadata, ParamExtraArgs, ParamCleanTitles, ParamSaveToSource,
     YtDlpParameters, ToolConfig, YtDlpConfig, Aria2cParameters, Aria2cConfig,

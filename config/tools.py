@@ -15,7 +15,8 @@ config/tools.py — статическая конфигурация инстру
 """
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict
+from enum import Enum
+from typing import Any, Dict, Union
 
 from config.constants import (
     DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, DEFAULT_ARIA2_SEED_ARGS,
@@ -25,21 +26,73 @@ from config.tooling import CommandSpec
 from config.utils import get_fallback_bool, safe_int, safe_str
 
 
+class VersionError(Enum):
+    """Почему версии нет. Отдельный тип, а не строка: раньше ошибки жили в одном
+    пространстве со строками версий ("\x00CALL") и путались с ними."""
+    MISSING       = "missing"        # бинарник не найден
+    CALL_ERROR    = "call_error"     # не запускается / ответ не разобрать — сломан, заменить
+    TIMEOUT       = "timeout"        # не ответил вовремя (медленный старт, антивирус) — НЕ сломан
+    NEEDS_RUNTIME = "needs_runtime"  # есть, но нужен рантайм (Python) — переустановка не поможет
+    REMOTE_ERROR  = "remote_error"   # сеть/HTTP при запросе удалённой версии
+    UNKNOWN       = "unknown"        # удалённая версия неизвестна (ответ без версии)
+
+
+# Версия бинарника: строка версии или причина её отсутствия.
+Version = Union[str, VersionError]
+
+# Сохранённая форма ошибки — "!<код>": версии с "!" не начинаются.
+_ERROR_PREFIX = "!"
+# Старый формат (до VersionError) — строковые sentinel'ы.
+_LEGACY_ERRORS = {
+    "\x00CALL": VersionError.CALL_ERROR,
+    "\x00NET":  VersionError.REMOTE_ERROR,
+    "\x00UNK":  VersionError.UNKNOWN,
+    "\x00RT":   VersionError.NEEDS_RUNTIME,
+}
+
+
+def encode_version(v: Version) -> str:
+    return _ERROR_PREFIX + v.value if isinstance(v, VersionError) else v
+
+
+def decode_version(raw: Any, empty: VersionError) -> Version:
+    """Строка из конфига → Version. empty — чем считать пустую строку (так
+    старый формат хранил «бинарника нет» и «удалённая версия не получена»)."""
+    text = safe_str(raw)
+    if not text:
+        return empty
+    if text in _LEGACY_ERRORS:
+        return _LEGACY_ERRORS[text]
+    if text.startswith(_ERROR_PREFIX):
+        try:
+            return VersionError(text[len(_ERROR_PREFIX):])
+        except ValueError:
+            return VersionError.UNKNOWN
+    return text
+
+
 @dataclass
 class VersionState:
     """Runtime-состояние версий одного бинарника. НЕ часть статической конфигурации."""
-    current: str = ""
-    latest:  str = ""
+    current: Version = VersionError.MISSING
+    latest:  Version = VersionError.UNKNOWN
     status:  str = ""
 
+    @property
+    def has_version(self) -> bool:
+        """Локальная версия известна (бинарник найден и ответил)."""
+        return isinstance(self.current, str)
+
     def to_dict(self) -> Dict[str, str]:
-        return {"current": self.current, "latest": self.latest, "status": self.status}
+        return {"current": encode_version(self.current),
+                "latest":  encode_version(self.latest),
+                "status":  self.status}
 
     @staticmethod
     def from_dict(d: Dict[str, Any]) -> "VersionState":
         return VersionState(
-            current = safe_str(d.get("current")),
-            latest  = safe_str(d.get("latest")),
+            current = decode_version(d.get("current"), VersionError.MISSING),
+            latest  = decode_version(d.get("latest"), VersionError.UNKNOWN),
             status  = safe_str(d.get("status")),
         )
 

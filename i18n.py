@@ -130,6 +130,7 @@ class Strings:
     tool_status_missing:      str = ""  # "Not installed" / "Отсутствует"
     tool_status_error:        str = ""  # "[Error]" / "[Ошибка]"
     tool_status_call_error:   str = ""  # "[Call error]" / "[Ошибка вызова]"
+    tool_status_timeout:      str = ""  # "[No response]" / "[Не ответил]"
     tool_status_needs_python: str = ""  # "[Needs Python 3]" / "[Нужен Python 3]"
 
     # Статусы обновления инструментов (показываются во время update_all)
