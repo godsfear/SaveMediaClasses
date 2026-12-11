@@ -21,6 +21,8 @@ from app_logging import get_logger
 from events import SettingsChangedEvent, AppClosingEvent, WindowStateEvent
 from i18n import Locale
 
+_log = get_logger("app")
+
 if TYPE_CHECKING:
     from services import Services
 
@@ -34,6 +36,36 @@ def window_event_visibility(ev: str) -> "bool | None":
     if any(m in ev for m in ("focus", "restore", "show", "maximize")):
         return True
     return None
+
+
+def monitor_work_area(geo) -> tuple[int, int, int, int] | None:
+    """Рабочая область монитора, ближайшего к сохранённому окну (x, y, w, h);
+    None — не Windows или WinAPI недоступен (тогда окно не трогаем)."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFO(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        user32 = ctypes.windll.user32
+        user32.MonitorFromRect.restype = ctypes.c_void_p
+        user32.MonitorFromRect.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD]
+        user32.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFO)]
+        rect = wintypes.RECT(geo.left, geo.top, geo.left + geo.width, geo.top + geo.height)
+        monitor = user32.MonitorFromRect(ctypes.byref(rect), 2)   # MONITOR_DEFAULTTONEAREST
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if not monitor or not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return None
+        work = info.rcWork
+        return work.left, work.top, work.right - work.left, work.bottom - work.top
+    except (OSError, AttributeError):
+        _log.debug("Monitor work area unavailable", exc_info=True)
+        return None
 
 
 class WindowController:
@@ -56,6 +88,12 @@ class WindowController:
     def apply_geometry(self) -> None:
         """Применить сохранённую геометрию окна и показать его."""
         geo = self._svc.state.window
+        area = monitor_work_area(geo)
+        if area is not None:
+            # Окно на втором мониторе (в т.ч. слева/сверху от основного, с
+            # отрицательными координатами) остаётся там; вне всех мониторов —
+            # возвращается на ближайший.
+            geo = geo.clamped_to(area)
         page = self._page
 
         page.window.width  = geo.width

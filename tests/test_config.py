@@ -48,27 +48,30 @@ def test_named_theme_from_dict():
 
 # ── WindowConfig ──────────────────────────────────────────────────────────────
 
-@pytest.fixture
-def fixed_screen(monkeypatch):
-    monkeypatch.setattr(WindowConfig, "_get_screen_metrics",
-                        staticmethod(lambda: (1920, 1080)))
+PRIMARY = (0, 0, 1920, 1040)           # рабочая область основного монитора
+LEFT    = (-1680, 0, 1680, 1010)       # монитор СЛЕВА от основного
 
 
-def test_window_clamps_to_screen(fixed_screen):
-    w = WindowConfig.from_dict({"width": 5000, "height": 5000, "left": 5000, "top": 5000})
-    assert (w.width, w.height) == (1920, 1080)
-    assert (w.left, w.top) == (0, 0)          # 1920-1920=0, 1080-1080=0
+def test_window_keeps_negative_position_on_left_monitor():
+    """Окно на мониторе слева (x < 0) остаётся там, а не прыгает на основной."""
+    w = WindowConfig.from_dict({"left": -1500, "top": 50, "width": 600, "height": 650})
+    assert (w.left, w.top) == (-1500, 50)                     # данные — как сохранены
+    assert w.clamped_to(LEFT) == WindowConfig(600, 650, -1500, 50)
 
 
-def test_window_negative_position_clamped(fixed_screen):
-    w = WindowConfig.from_dict({"left": -100, "top": -100})
-    assert w.left == 0 and w.top == 0
+def test_window_clamped_into_work_area():
+    w = WindowConfig(width=5000, height=5000, left=5000, top=5000).clamped_to(PRIMARY)
+    assert (w.width, w.height) == (1920, 1040)
+    assert (w.left, w.top) == (0, 0)
+    w = WindowConfig(width=600, height=650, left=1800, top=-20).clamped_to(PRIMARY)
+    assert (w.left, w.top) == (1920 - 600, 0)                 # целиком внутри
 
 
-def test_window_defaults_on_garbage(fixed_screen):
+def test_window_defaults_on_garbage():
     w = WindowConfig.from_dict({"width": "abc", "height": None})
     d = WindowConfig()
     assert (w.width, w.height) == (d.width, d.height)
+    assert WindowConfig.from_dict({"width": -5}).width == d.width
 
 
 # ── TimeoutsConfig ────────────────────────────────────────────────────────────

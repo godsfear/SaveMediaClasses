@@ -3,7 +3,6 @@ config/runtime.py — персистируемые настройки окруж
 и сетевые таймауты.
 """
 
-import os
 from dataclasses import dataclass
 from typing import Any, Dict
 
@@ -15,18 +14,12 @@ from config.utils import safe_int
 
 @dataclass
 class WindowConfig:
+    """Сохранённая геометрия окна. Чистые данные: где мониторы — знает
+    WindowController (ОС), сюда приходит лишь прямоугольник для clamped_to."""
     width:  int = 600
     height: int = 650
     left:   int = 100
     top:    int = 100
-
-    @staticmethod
-    def _get_screen_metrics() -> tuple[int, int]:
-        if os.name == "nt":
-            import ctypes
-            user32 = ctypes.windll.user32
-            return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
-        return 1920, 1080
 
     def to_dict(self) -> Dict[str, int]:
         return {"width": self.width, "height": self.height,
@@ -36,33 +29,26 @@ class WindowConfig:
     def from_dict(d: Dict[str, Any]) -> "WindowConfig":
         defaults = WindowConfig()
         d = d if isinstance(d, dict) else {}   # null/список в config.json не роняет старт
-        screen_width, screen_height = WindowConfig._get_screen_metrics()
-
-        width = min(
-            safe_int(d.get("width"), defaults.width),
-            screen_width
+        width  = safe_int(d.get("width"),  defaults.width)
+        height = safe_int(d.get("height"), defaults.height)
+        return WindowConfig(
+            width  = width  if width  > 0 else defaults.width,
+            height = height if height > 0 else defaults.height,
+            # Координаты бывают отрицательными: монитор слева/сверху от основного.
+            left   = safe_int(d.get("left"), defaults.left),
+            top    = safe_int(d.get("top"),  defaults.top),
         )
 
-        height = min(
-            safe_int(d.get("height"), defaults.height),
-            screen_height
-        )
-
-        left = min(
-            safe_int(d.get("left"), defaults.left),
-            max(0, screen_width - width)
-        )
-
-        top = min(
-            safe_int(d.get("top"), defaults.top),
-            max(0, screen_height - height)
-        )
-
+    def clamped_to(self, area: tuple[int, int, int, int]) -> "WindowConfig":
+        """Вписать окно в прямоугольник (x, y, ширина, высота) — рабочую
+        область монитора: размер не больше области, окно целиком внутри."""
+        x, y, w, h = area
+        width, height = min(self.width, w), min(self.height, h)
         return WindowConfig(
             width  = width,
             height = height,
-            left   = max(0, left),
-            top    = max(0, top),
+            left   = min(max(self.left, x), x + w - width),
+            top    = min(max(self.top, y), y + h - height),
         )
 
 

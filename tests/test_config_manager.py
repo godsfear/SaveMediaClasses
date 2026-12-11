@@ -11,13 +11,6 @@ from managers.config_manager import ConfigManager
 from state import AppState
 
 
-@pytest.fixture(autouse=True)
-def fixed_screen(monkeypatch):
-    """Геометрия окна не должна зависеть от реального монитора машины CI."""
-    monkeypatch.setattr(WindowConfig, "_get_screen_metrics",
-                        staticmethod(lambda: (1920, 1080)))
-
-
 @pytest.fixture
 def mgr(tmp_path):
     # Path, как в приложении (AppPaths.config_file): со строкой тесты пропустили
