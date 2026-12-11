@@ -7,7 +7,7 @@ Pull-модель: данные читаются из БД при открыти
 
 import asyncio
 import os
-from typing import Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 import flet as ft
 
@@ -16,6 +16,7 @@ from config import (
 )
 from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
+from screens.widgets.common import thumbnail_image
 from ui_utils import fmt_ts, fmt_duration, open_path
 
 from events import (
@@ -25,7 +26,12 @@ from events import (
 )
 from i18n import Locale, Strings
 from managers.models import DownloadRecord
-from services import Services
+
+if TYPE_CHECKING:
+    from events import EventBus
+    from managers.download_orchestrator import DownloadOrchestrator
+    from managers.history_service import HistoryService
+    from state import AppState
 
 # Карта статус → токен темы живёт в config (DOWNLOAD_STATUS_TOKENS);
 # иконки — Flet-специфика, поэтому остаются здесь.
@@ -46,15 +52,17 @@ _SEARCH_DEBOUNCE_SECONDS = 0.3
 
 class HistoryScreen(ThemeTarget, I18nTarget):
 
-    def __init__(self, page: ft.Page, svc: Services) -> None:
+    def __init__(self, page: ft.Page, *, state: "AppState", bus: "EventBus",
+                 downloads: "DownloadOrchestrator", history: "HistoryService",
+                 safe_update: Callable[[], None]) -> None:
         super().__init__()
         self._page           = page
-        self._downloads      = svc.downloads
-        self._history        = svc.history
+        self._downloads      = downloads
+        self._history        = history
         self._search_task    = None   # отложенный поиск (дебаунс ввода)
-        self._state          = svc.state
-        self._bus            = svc.bus
-        self._safe_update    = svc.safe_update
+        self._state          = state
+        self._bus            = bus
+        self._safe_update    = safe_update
         self._current_filter: Optional[str] = None
 
         self._build_widgets()
@@ -285,16 +293,10 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         is_playlist = meta.get("_is_playlist") or meta.get("_type") == "playlist"
         if is_playlist: tags.append(s.tag_playlist)
 
-        # Thumbnail. У aria2c превью не бывает — не показываем даже заглушку.
-        import base64 as _b64
+        # Превью. У провайдера без метаданных (aria2c) — даже без заглушки.
         thumb_data = getattr(rec, "thumbnail", None)
         if thumb_data:
-            b64str = "data:image/jpeg;base64," + _b64.b64encode(thumb_data).decode()
-            thumbnail_widget = ft.Container(
-                width=96, height=54, border_radius=4,
-                clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
-                content=ft.Image(src=b64str, width=96, height=54, fit=ft.BoxFit.COVER),
-            )
+            thumbnail_widget = thumbnail_image(thumb_data)
         elif not self._downloads.supports_metadata(rec.source):
             thumbnail_widget = None
         else:

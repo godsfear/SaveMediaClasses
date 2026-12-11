@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 
 # ── Sentinel-константы статусов версий (языконезависимы, не для отображения) ──
-# Перевод в текст UI происходит в settings_screen._resolve_version().
+# Перевод в текст UI происходит в screens/settings/tools_panel._resolve_version().
 # Причины отсутствия версии — config.VersionError (тип, а не строковые sentinel'ы).
 
 # Статусы (единый словарь значений). needs_update выводится из статуса.

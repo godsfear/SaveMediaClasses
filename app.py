@@ -14,12 +14,14 @@ from events import (
     ResumeDownloadEvent, AppClosingEvent,
 )
 from i18n import Locale
+from controllers.app_update_controller import AppUpdateController
 from managers.app_updater import take_update_failure
+from managers.tool_registry import DEFAULT_TOOLS
 from managers.config_persister import ConfigPersister
 from paths import AppPaths
 from screens.history_screen import HistoryScreen
 from screens.main_screen import MainScreen
-from screens.settings_screen import SettingsScreen
+from screens.settings import SettingsScreen
 from services import Services
 
 
@@ -99,9 +101,18 @@ class SaveMediaApp:
         svc.history.purge_older_than(svc.state.history_keep_days)
 
         # ── Экраны ────────────────────────────────────────────────────────────
-        main_screen     = MainScreen(page, svc)
-        settings_screen = SettingsScreen(page, svc)
-        history_screen  = HistoryScreen(page, svc)
+        # Экраны получают только то, чем пользуются (ISP), а не весь Services.
+        main_screen     = MainScreen(page, state=svc.state, bus=svc.bus,
+                                     downloads=svc.downloads, safe_update=svc.safe_update,
+                                     log_file=str(svc.paths.log_file))
+        settings_screen = SettingsScreen(page, state=svc.state, bus=svc.bus,
+                                         downloads=svc.downloads, history=svc.history,
+                                         safe_update=svc.safe_update,
+                                         tool_binaries=[b.name for tool in DEFAULT_TOOLS
+                                                        for b in tool.binaries(svc.state)])
+        history_screen  = HistoryScreen(page, state=svc.state, bus=svc.bus,
+                                        downloads=svc.downloads, history=svc.history,
+                                        safe_update=svc.safe_update)
 
         main_screen.sync_from_state()
         settings_screen.sync_from_state()
@@ -127,6 +138,8 @@ class SaveMediaApp:
         )
 
         tools_ctrl     = ToolsController(svc, task_runner=page.run_task)
+        app_update     = AppUpdateController(svc.state, svc.paths, svc.bus, svc.downloads,
+                                             exit_app=lambda: window_ctrl.force_exit(None))
         clipboard_ctrl = ClipboardController(page, svc)
         NotificationController(svc.bus, svc.state, svc.db, svc.notifier)  # живёт подпиской на шину
 
@@ -137,6 +150,7 @@ class SaveMediaApp:
             history_screen=history_screen,
             theme_ctrl=theme_ctrl,
             window_ctrl=window_ctrl,
+            app_update=app_update,
         )
 
         # ── Обработчики событий приложения ───────────────────────────────────
@@ -220,7 +234,7 @@ class SaveMediaApp:
                     await tools_ctrl.check_tools()
                 except Exception:
                     log.exception("Tools check failed")
-            await nav_ctrl.check_app_update()
+            await app_update.check_on_startup()
 
         page.run_task(_startup_checks)
 

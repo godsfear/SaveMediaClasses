@@ -1,18 +1,18 @@
-"""SettingsScreen: поле прокси на настоящем flet.TextField (без страницы)."""
+"""Настройки: поле прокси на настоящем flet.TextField (без страницы)."""
 
 import flet as ft
 import pytest
 
 from i18n import Locale
-from screens.settings_screen import SettingsScreen
+from screens.settings.general_section import GeneralSettings
 from state import AppState
 
 
-def _screen_with_proxy_field(value: str, enabled: bool = True) -> SettingsScreen:
+def _screen_with_proxy_field(value: str, enabled: bool = True) -> GeneralSettings:
     # Только то, что нужно _validate_proxy_field: весь экран строится от
     # страницы и Services. Поле — настоящий TextField: так ловится и
     # несуществующее свойство (во Flet 0.86 error_text переименован в error).
-    screen = SettingsScreen.__new__(SettingsScreen)
+    screen = GeneralSettings.__new__(GeneralSettings)
     screen.proxy_input = ft.TextField(value=value)
     screen._s = Locale.load("en")
     screen._safe_update = lambda: None

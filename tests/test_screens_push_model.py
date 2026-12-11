@@ -10,7 +10,7 @@ import pytest
 from events import SettingsChangedEvent
 from paths import AppPaths
 from screens.main_screen import MainScreen
-from screens.settings_screen import SettingsScreen
+from screens.settings import SettingsScreen
 from services import Services
 
 
@@ -18,6 +18,17 @@ from services import Services
 def svc(tmp_path):
     return Services.create(AppPaths(app_dir=tmp_path), safe_update=lambda: None,
                            task_runner=lambda *a, **k: None)
+
+
+def _settings(svc):
+    return SettingsScreen(_page(), state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                          history=svc.history, safe_update=svc.safe_update,
+                          tool_binaries=["yt-dlp", "deno", "ffmpeg", "ffprobe", "aria2c"])
+
+
+def _main(svc):
+    return MainScreen(_page(), state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                      safe_update=svc.safe_update, log_file=str(svc.paths.log_file))
 
 
 def _page():
@@ -33,13 +44,13 @@ def _type(control, value, event="on_change"):
 def test_settings_fields_write_state_immediately(svc):
     events = []
     svc.bus.on(SettingsChangedEvent, events.append)
-    screen = SettingsScreen(_page(), svc)
+    screen = _settings(svc)
     p = svc.state.ytdlp.parameters
 
-    _type(screen.yt_args_input, "--merge-output-format mkv")
-    _type(screen.playlist_switch, True)
-    _type(screen.deno_release_input, "https://mirror/deno")
-    _type(screen.proxy_input, "10.0.0.1:3128")
+    _type(screen.general.yt_args_input, "--merge-output-format mkv")
+    _type(screen.general.playlist_switch, True)
+    _type(screen.general.deno_release_input, "https://mirror/deno")
+    _type(screen.general.proxy_input, "10.0.0.1:3128")
 
     assert p.extra_args.value == "--merge-output-format mkv"
     assert p.playlist.state is True
@@ -49,17 +60,17 @@ def test_settings_fields_write_state_immediately(svc):
 
 
 def test_invalid_proxy_while_typing_keeps_last_good_value(svc):
-    screen = SettingsScreen(_page(), svc)
-    _type(screen.proxy_input, "socks5://h:1080")
-    _type(screen.proxy_input, "ftp://nope")                     # недопустимая схема
+    screen = _settings(svc)
+    _type(screen.general.proxy_input, "socks5://h:1080")
+    _type(screen.general.proxy_input, "ftp://nope")                     # недопустимая схема
     assert svc.state.proxy_address == "socks5://h:1080"
-    assert screen.proxy_input.error is None                     # ошибка — при уходе из поля
-    screen.proxy_input.on_blur(None)
-    assert screen.proxy_input.error
+    assert screen.general.proxy_input.error is None                     # ошибка — при уходе из поля
+    screen.general.proxy_input.on_blur(None)
+    assert screen.general.proxy_input.error
 
 
 def test_main_screen_switches_write_state_immediately(svc):
-    screen = MainScreen(_page(), svc)
+    screen = _main(svc)
     p = svc.state.ytdlp.parameters
     _type(screen.audio_only_switch, True)
     assert p.audio_only.state is True
@@ -69,8 +80,8 @@ def test_main_screen_switches_write_state_immediately(svc):
 def test_theme_change_from_toolbar_refreshes_color_editor(svc):
     """Переключение тёмная/светлая (в т.ч. с панели) показывает в редакторе
     цвета новой палитры, а не прежней."""
-    screen = SettingsScreen(_page(), svc)
-    row = next(r for r in screen._color_rows
+    screen = _settings(svc)
+    row = next(r for r in screen.theme_editor.color_rows
                if getattr(svc.state.theme_dark, r.field_key)
                != getattr(svc.state.theme_light, r.field_key))
     svc.state.theme_mode = "light"             # как _toggle_theme_mode на панели
@@ -85,18 +96,18 @@ def test_language_change_keeps_tools_panel_mode_and_translates_rows(svc):
     from i18n import Locale
 
     svc.state.language = "ru"
-    screen = SettingsScreen(_page(), svc)
+    screen = _settings(svc)
     svc.bus.emit(ToolsPanelStateEvent(ToolsPanelState(
         mode="update", message=Msg.of("status_updates", "warning"),
         rows=(("ffmpeg", ToolRow(Msg.of("tool_versions", name="ffmpeg",
                                         loc=VersionError.MISSING, rem="7.1"))),))))
     ru = Locale.load("ru")
-    assert screen.update_btn_text.value == ru.btn_update
+    assert screen.tools.update_btn_text.value == ru.btn_update
 
     svc.state.language = "en"
     screen.rebuild_for_language()
 
     en = Locale.load("en")
-    assert screen.update_btn_text.value == en.btn_update       # режим «Обновить» сохранён
-    assert screen.progress_text.value == en.status_updates
-    assert en.tool_status_missing in screen._tool_status["ffmpeg"].value
+    assert screen.tools.update_btn_text.value == en.btn_update       # режим «Обновить» сохранён
+    assert screen.tools.progress_text.value == en.status_updates
+    assert en.tool_status_missing in screen.tools.status_rows["ffmpeg"].value

@@ -193,6 +193,7 @@
 - `main_screen.py`: карточка загрузки → `screens/widgets/download_card.py`.
 - `screens/widgets/common.py`: `surface_card(...)` (стиль ~10 повторов), `thumbnail_image(bytes)` (2 повтора), переключатели режимов на `ft.SegmentedButton`.
 - Экраны получают узкие зависимости (ISP), а не весь `Services`.
+- *Выполнение:* разделы настроек — классы с регистрацией виджетов в экране (как `ColorRow`), а не наследники `ThemeTarget`: тема и язык остаются одним механизмом на экран. Переключатели режимов **не** переведены на `ft.SegmentedButton`: это меняет внешний вид, а текущие кнопки уже строятся из палитры темы; вернуться, если понадобится единый стиль переключателей. `tool_binaries` для панели инструментов передаёт `app.py` (экран не импортирует реестр инструментов).
 
 **3.6. Мёртвый код** — A11
 - Удалить: `ConfigManager.load_window_geometry`, `DownloadManager.cancel_all`/`can_pause`, `DownloadRepository.get_by_url`, недостижимый `TypeError`-fallback в `_on_started`, обёртки `_provider_source`/`_write_log`, ветки PyInstaller в `paths.py` и dev-зависимости `pyinstaller`/`pillow`, `dispose`/`_unsubs` экранов (если после 3.5 нет вызывающих).

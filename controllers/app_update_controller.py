@@ -1,0 +1,131 @@
+"""
+AppUpdateController — обновление самого SaveMedia: проверка, скачивание,
+установка, прогресс.
+
+Не знает про виджеты: держит AppUpdateState и сообщает о каждой смене
+слушателю (диалог About, пока открыт). Сообщения — Msg (перевод при отрисовке).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Awaitable, Callable
+
+from app_logging import get_logger
+from events import Msg, StatusMessageEvent
+from i18n import Locale
+from managers.app_updater import (
+    can_self_update, current_version, download_release, fetch_latest, is_newer, start_install,
+)
+from ui_utils import ProgressThrottle
+
+if TYPE_CHECKING:
+    from events import EventBus
+    from managers.app_updater import AppRelease
+    from managers.download_orchestrator import DownloadOrchestrator
+    from paths import AppPaths
+    from state import AppState
+
+
+@dataclass(frozen=True)
+class AppUpdateState:
+    """action: "check" | "install" (vX скачивается и ставится) | "open_page"
+    (запуск из исходников или папка только на чтение — вручную со страницы)."""
+    action:   str = "check"
+    version:  str = ""
+    page_url: str = ""
+    message:  Msg | None = None
+    busy:     bool = False
+    progress: float | None = 0.0    # None — индетерминированный
+    progress_visible: bool = False
+
+
+class AppUpdateController:
+
+    def __init__(self, state: "AppState", paths: "AppPaths", bus: "EventBus",
+                 downloads: "DownloadOrchestrator",
+                 exit_app: Callable[[], Awaitable[None]]) -> None:
+        """exit_app — штатное закрытие (конфиг, загрузки): установщик ждёт выхода."""
+        self._state     = state
+        self._paths     = paths
+        self._bus       = bus
+        self._downloads = downloads
+        self._exit_app  = exit_app
+        self._log       = get_logger("app")
+        self._release: AppRelease | None = None
+        self._throttle  = ProgressThrottle()
+        self._view      = AppUpdateState()
+        self.version    = current_version(paths)
+        # Слушатель смены состояния (диалог About, пока открыт).
+        self.on_change: Callable[[AppUpdateState], None] | None = None
+
+    @property
+    def view(self) -> AppUpdateState:
+        return self._view
+
+    def _publish(self, message: Msg | None = None, busy: bool = False,
+                 progress_visible: bool = False) -> None:
+        rel = self._release
+        action, version, page_url = "check", "", ""
+        if rel and is_newer(self.version, rel.version):
+            version, page_url = rel.version, rel.page_url
+            action = "install" if rel.asset_url and can_self_update(self._paths) else "open_page"
+        self._view = AppUpdateState(action, version, page_url, message, busy,
+                                    0.0, progress_visible)
+        if self.on_change is not None:
+            self.on_change(self._view)
+
+    async def _fetch(self) -> None:
+        self._release = await fetch_latest(self._state.effective_proxy(),
+                                           self._state.timeouts.read)
+
+    async def check_on_startup(self) -> None:
+        """Фоновая проверка при старте: о новой версии сообщает строка статуса,
+        а кнопка в About сразу предложит обновиться. Ошибка сети — только в лог."""
+        try:
+            await self._fetch()
+        except Exception:
+            self._log.info("App update check failed", exc_info=True)
+            return
+        self._publish()
+        if self._view.version:
+            s = Locale.load(self._state.language)
+            self._bus.emit(StatusMessageEvent(
+                s.fmt("update_available", version=self._view.version), "warning"))
+
+    async def check(self, _=None) -> None:
+        self._publish(Msg.of("update_checking"), busy=True)
+        try:
+            await self._fetch()
+        except Exception:
+            self._log.warning("App update check failed", exc_info=True)
+            self._publish(Msg.of("update_check_failed"))
+            return
+        newer = self._release is not None and is_newer(self.version, self._release.version)
+        self._publish(None if newer else Msg.of("update_latest"))
+
+    async def install(self, _=None) -> None:
+        # Перезапуск прервал бы загрузки и раздачи (aria2c держит файлы) —
+        # пусть сначала завершатся.
+        if self._downloads.has_running_processes():
+            self._publish(Msg.of("update_busy"))
+            return
+        self._throttle.reset()
+        self._publish(Msg.of("update_downloading"), busy=True, progress_visible=True)
+        try:
+            new_dir = await download_release(self._release, self._state.effective_proxy(),
+                                             self._state.timeouts.tool_download,
+                                             self._on_progress)
+            start_install(new_dir, self._paths.app_dir, self._paths.update_marker)
+        except Exception as err:
+            self._log.exception("App update failed")
+            self._publish(Msg.of("update_failed", detail=str(err)))
+            return
+        await self._exit_app()
+
+    def _on_progress(self, pct: float | None) -> None:
+        # Прогресс приходит на каждый чанк — перерисовываем не чаще, чем на 1%.
+        if self._throttle.should_emit(pct):
+            self._view = replace(self._view, progress=pct)
+            if self.on_change is not None:
+                self.on_change(self._view)

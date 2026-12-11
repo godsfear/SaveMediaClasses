@@ -1,0 +1,68 @@
+"""AppUpdateController: состояние кнопки About без виджетов."""
+
+import asyncio
+from types import SimpleNamespace
+
+import controllers.app_update_controller as module
+from controllers.app_update_controller import AppUpdateController
+from events import EventBus, StatusMessageEvent
+from managers.app_updater import AppRelease
+from state import AppState
+
+
+def _controller(monkeypatch, latest, *, running=False, self_update=True):
+    async def fetch(proxy, timeout):
+        if isinstance(latest, Exception):
+            raise latest
+        return latest
+
+    monkeypatch.setattr(module, "fetch_latest", fetch)
+    monkeypatch.setattr(module, "current_version", lambda paths: "1.2.0")
+    monkeypatch.setattr(module, "can_self_update", lambda paths: self_update)
+    bus, statuses, views = EventBus(), [], []
+    bus.on(StatusMessageEvent, statuses.append)
+    exited = []
+
+    async def exit_app():
+        exited.append(True)
+
+    ctrl = AppUpdateController(AppState(), SimpleNamespace(), bus,
+                               SimpleNamespace(has_running_processes=lambda: running),
+                               exit_app)
+    ctrl.on_change = views.append
+    return ctrl, views, statuses
+
+
+def _release(version):
+    return AppRelease(version=version, page_url="https://page", asset_url="https://asset.zip")
+
+
+def test_startup_check_announces_newer_version(monkeypatch):
+    ctrl, views, statuses = _controller(monkeypatch, _release("1.3.0"))
+    asyncio.run(ctrl.check_on_startup())
+    assert ctrl.view.action == "install" and ctrl.view.version == "1.3.0"
+    assert statuses and statuses[0].severity == "warning"
+
+
+def test_check_reports_latest_or_failure(monkeypatch):
+    ctrl, views, _ = _controller(monkeypatch, _release("1.2.0"))
+    asyncio.run(ctrl.check())
+    assert views[0].busy and views[-1].message.key == "update_latest"
+    assert ctrl.view.action == "check"
+
+    ctrl, views, _ = _controller(monkeypatch, OSError("offline"))
+    asyncio.run(ctrl.check())
+    assert views[-1].message.key == "update_check_failed" and not views[-1].busy
+
+
+def test_source_run_offers_release_page_instead_of_install(monkeypatch):
+    ctrl, _, _ = _controller(monkeypatch, _release("1.3.0"), self_update=False)
+    asyncio.run(ctrl.check())
+    assert ctrl.view.action == "open_page" and ctrl.view.page_url == "https://page"
+
+
+def test_install_waits_for_running_downloads(monkeypatch):
+    ctrl, views, _ = _controller(monkeypatch, _release("1.3.0"), running=True)
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())
+    assert views[-1].message.key == "update_busy"

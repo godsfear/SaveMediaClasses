@@ -1,15 +1,22 @@
 import asyncio
-from typing import Dict
+from typing import TYPE_CHECKING, Callable, Dict
 
 import flet as ft
 
 from app_logging import get_logger
 from config import (
-    safe_str, hex_to_flet, ThemeConfig, parse_url_lines, COOKIE_BROWSERS,
+    safe_str, hex_to_flet, parse_url_lines, COOKIE_BROWSERS,
 )
 from ui_utils import bind_field, fmt_ts, open_path
 from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
+from screens.widgets.common import section_card
+from screens.widgets.download_card import DownloadCard
+
+if TYPE_CHECKING:
+    from events import EventBus
+    from managers.download_orchestrator import DownloadOrchestrator
+    from state import AppState
 from events import (
     DownloadAcceptedEvent,
     DownloadProgressEvent,
@@ -31,146 +38,25 @@ from events import (
 )
 from i18n import Locale, Strings
 from managers.download_orchestrator import SubmitOutcome
-from services import Services
 
 # Ключ браузера → i18n-ключ имени (единый реестр в config.COOKIE_BROWSERS).
 _COOKIE_LABEL_KEYS = dict(COOKIE_BROWSERS)
 
 
-class DownloadCard:
-    """Карточка одной загрузки. Только отрисовка — никакой логики.
-
-    Цвета берутся из активной ThemeConfig; apply_theme() позволяет перекрасить
-    живую карточку при смене темы/режима."""
-
-    def __init__(self, task_id: str, title: str, on_cancel, s: Strings, t: ThemeConfig,
-                 on_pause=None) -> None:
-        self.task_id   = task_id
-        self._s        = s
-        self._t        = t
-        self._pct_text = ft.Text("0%", size=11, color=hex_to_flet(t.text_secondary_color),
-                                 width=36, text_align=ft.TextAlign.RIGHT)
-        self._bar      = ft.ProgressBar(value=0.0, color=hex_to_flet(t.progress_color),
-                                        bgcolor=hex_to_flet(t.border_color), expand=True)
-        # Имя загрузки — фиксированная строка (не затирается прогрессом).
-        self._title    = ft.Text(self._short(title), size=12, weight=ft.FontWeight.W_500,
-                                 color=hex_to_flet(t.text_color),
-                                 expand=True, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS)
-        # Детали (скорость/ETA, «готово», «отменено») — отдельная строка под баром.
-        self._status   = ft.Text("", size=11,
-                                 color=hex_to_flet(t.text_secondary_color),
-                                 no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS)
-        # Кнопка pause/resume — только если провайдер это умеет (aria2c).
-        self._pause_btn = None
-        if on_pause is not None:
-            self._pause_btn = ft.IconButton(
-                icon=ft.Icons.PAUSE_ROUNDED, icon_color=hex_to_flet(t.text_secondary_color),
-                icon_size=16, tooltip=s.btn_pause, on_click=lambda _: on_pause(),
-            )
-        self._cancel_btn = ft.IconButton(
-            icon=ft.Icons.CLOSE_ROUNDED, icon_color=hex_to_flet(t.status_error_color),
-            icon_size=16, tooltip=s.btn_clear, on_click=on_cancel
-        )
-        top_row = [self._title] + ([self._pause_btn] if self._pause_btn else []) + [self._cancel_btn]
-        self.container = ft.Container(
-            content=ft.Column([
-                ft.Row(top_row,
-                       alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                       vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                ft.Row([self._bar, self._pct_text],
-                       vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=8),
-                self._status,
-            ], spacing=4, tight=True),
-            bgcolor=hex_to_flet(t.surface_color),
-            border=ft.Border.all(1, hex_to_flet(t.border_color)),
-            border_radius=6,
-            padding=ft.Padding(left=10, right=4, top=8, bottom=8),
-        )
-
-    @staticmethod
-    def _short(url: str) -> str:
-        return url if len(url) <= 60 else url[:57] + "..."
-
-    def apply_theme(self, t: ThemeConfig) -> None:
-        """Перекрасить статичные элементы карточки под новую тему."""
-        self._t = t
-        self.container.bgcolor = hex_to_flet(t.surface_color)
-        self.container.border  = ft.Border.all(1, hex_to_flet(t.border_color))
-        self._bar.bgcolor      = hex_to_flet(t.border_color)
-        self._title.color      = hex_to_flet(t.text_color)
-        self._status.color     = hex_to_flet(t.text_secondary_color)
-        self._pct_text.color   = hex_to_flet(t.text_secondary_color)
-        self._cancel_btn.icon_color = hex_to_flet(t.status_error_color)
-        if self._pause_btn:
-            self._pause_btn.icon_color = hex_to_flet(t.text_secondary_color)
-
-    def set_progress(self, pct: float, status: str) -> None:
-        self._bar.value      = pct
-        self._bar.color      = hex_to_flet(self._t.progress_color)
-        self._pct_text.value = f"{int(pct * 100)}%"
-        self._status.value   = status
-
-    def set_paused(self, paused: bool) -> None:
-        """Переключить вид карточки и кнопку pause↔resume."""
-        if not self._pause_btn:
-            return
-        self._pause_btn.icon    = ft.Icons.PLAY_ARROW_ROUNDED if paused else ft.Icons.PAUSE_ROUNDED
-        self._pause_btn.tooltip = self._s.btn_resume if paused else self._s.btn_pause
-        if paused:
-            self._bar.color    = hex_to_flet(self._t.status_warning_color)
-            self._status.value = self._s.status_paused
-        # При снятии паузы цвет/статус вернёт следующий set_progress.
-
-    def set_postprocessing(self) -> None:
-        self._bar.value      = None
-        self._bar.color      = hex_to_flet(self._t.status_running_color)
-        self._pct_text.value = "..."
-        self._status.value   = self._s.status_postprocessing
-
-    def set_done(self, success: bool, message: str) -> None:
-        self._bar.value          = 1.0 if success else 0.0
-        self._bar.color          = hex_to_flet(
-            self._t.status_ok_color if success else self._t.status_error_color)
-        self._pct_text.value     = "100%" if success else "✗"
-        self._status.value       = message
-        self._cancel_btn.visible = False
-        if self._pause_btn: self._pause_btn.visible = False
-
-    def set_cancelled(self) -> None:
-        self._bar.value          = 0.0
-        self._bar.color          = hex_to_flet(self._t.status_warning_color)
-        self._pct_text.value     = "—"
-        self._status.value       = self._s.status_cancelled
-        self._cancel_btn.visible = False
-        if self._pause_btn: self._pause_btn.visible = False
-
-    def set_thumbnail(self, data: bytes) -> None:
-        import base64 as _b64
-        b64str = "data:image/jpeg;base64," + _b64.b64encode(data).decode()
-        img = ft.Container(
-            width=96, height=54, border_radius=4,
-            clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
-            content=ft.Image(src=b64str, width=96, height=54, fit=ft.BoxFit.COVER),
-        )
-        inner = self.container.content
-        self.container.content = ft.Row(
-            [img, ft.Column(inner.controls, spacing=4, tight=True, expand=True)],
-            spacing=10, vertical_alignment=ft.CrossAxisAlignment.START,
-        )
-
-
 class MainScreen(ThemeTarget, I18nTarget):
 
-    def __init__(self, page: ft.Page, svc: Services) -> None:
+    def __init__(self, page: ft.Page, *, state: "AppState", bus: "EventBus",
+                 downloads: "DownloadOrchestrator", safe_update: Callable[[], None],
+                 log_file: str) -> None:
         super().__init__()
         self._page        = page
-        self._paths       = svc.paths
-        self._safe_update = svc.safe_update
-        self._state       = svc.state
-        self._bus         = svc.bus
-        self._downloads   = svc.downloads   # решения о запуске — у оркестратора
+        self._log_file    = log_file
+        self._safe_update = safe_update
+        self._state       = state
+        self._bus         = bus
+        self._downloads   = downloads   # решения о запуске — у оркестратора
         # Варианты дропдауна: "auto" (выбор по ссылке) + ключи реестра провайдеров.
-        self._tool_options = ("auto", *svc.downloads.tools)
+        self._tool_options = ("auto", *downloads.tools)
         self._log         = get_logger("app")
 
         self._cards: Dict[str, DownloadCard] = {}
@@ -453,46 +339,39 @@ class MainScreen(ThemeTarget, I18nTarget):
         self._log_btn = self.register_icon_buttons(ft.IconButton(
             icon=ft.Icons.RECEIPT_LONG_ROUNDED, icon_color=ft.Colors.GREY_500,
             icon_size=18, tooltip=s.btn_open_log,
-            on_click=lambda _: open_path(str(self._paths.log_file))
+            on_click=lambda _: open_path(self._log_file)
         ))
         self.register_i18n(self._log_btn, tooltip="btn_open_log")
 
     def _build_layout(self) -> None:
-        self.folder_card = self.register_cards(ft.Container(
-            content=ft.Column([
-                self.header_folder,
-                ft.Row([self.folder_label], vertical_alignment=ft.CrossAxisAlignment.CENTER),
-            ], spacing=8, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-            bgcolor="#161616", border_radius=8, padding=15
-        ))
-        self.main_card = self.register_cards(ft.Container(
-            content=ft.Column([
-                self.header_main,
-                ft.Row([self.url_input, self.add_files_btn,
-                        self.downloader_dropdown, self.download_btn],
-                       vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=10),
-                # Сетка параметров: строка переключателей, под ней — строка
-                # дропдаунов (не вперемешку — так ряды выровнены по типу контрола).
-                ft.Column([
-                    ft.Row([self.audio_only_switch, self.cookies_enabled_switch],
-                           vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                           spacing=20, wrap=True),
-                    ft.Row([self.quality_dropdown, self.subtitles_dropdown],
-                           vertical_alignment=ft.CrossAxisAlignment.CENTER,
-                           spacing=15, wrap=True),
-                ], spacing=12)
-            ], spacing=12, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-            bgcolor="#161616", border_radius=8, padding=15
-        ))
-        self._queue_card = self.register_cards(ft.Container(
-            content=ft.Column([
-                ft.Row([self.header_queue, self._log_btn],
-                       alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
-                       vertical_alignment=ft.CrossAxisAlignment.CENTER),
-                self._cards_column,
-            ], spacing=10, horizontal_alignment=ft.CrossAxisAlignment.STRETCH),
-            bgcolor="#161616", border_radius=8, padding=15,
-        ))
+        self.folder_card = section_card(
+            self,
+            self.header_folder,
+            ft.Row([self.folder_label], vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            spacing=8)
+        self.main_card = section_card(
+            self,
+            self.header_main,
+            ft.Row([self.url_input, self.add_files_btn,
+                    self.downloader_dropdown, self.download_btn],
+                   vertical_alignment=ft.CrossAxisAlignment.CENTER, spacing=10),
+            # Сетка параметров: строка переключателей, под ней — строка
+            # дропдаунов (не вперемешку — так ряды выровнены по типу контрола).
+            ft.Column([
+                ft.Row([self.audio_only_switch, self.cookies_enabled_switch],
+                       vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                       spacing=20, wrap=True),
+                ft.Row([self.quality_dropdown, self.subtitles_dropdown],
+                       vertical_alignment=ft.CrossAxisAlignment.CENTER,
+                       spacing=15, wrap=True),
+            ], spacing=12))
+        self._queue_card = section_card(
+            self,
+            ft.Row([self.header_queue, self._log_btn],
+                   alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
+                   vertical_alignment=ft.CrossAxisAlignment.CENTER),
+            self._cards_column,
+            spacing=10)
         self.layout = ft.Column([
             self.folder_card, self.main_card, self._queue_card,
         ], visible=True, expand=True, spacing=15,
