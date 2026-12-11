@@ -51,7 +51,7 @@
 
 **0.3. CI** — F26
 - `.python-version` = `3.14` (версия, которую упаковывает `flet build`: `build/windows/python314.dll`).
-- `actions/cache` для Flutter SDK (`~/flutter`) и кэша uv.
+- Кэш uv включён в `setup-uv@v6` по умолчанию. Кэш Flutter SDK **не добавляется**: установка занимает ~1,5 мин (замер по запуску 48816202228), а восстановление кэша такого объёма (десятки тысяч файлов) на Windows-раннере не быстрее. Вернуться, если установка станет узким местом.
 - Шаг Release идемпотентен: `gh release view "$TAG" || gh release create …`, затем `gh release upload "$TAG" SaveMedia_win64.zip --clobber`.
 
 **0.4. Характеризационные тесты и вынос `ConfigPersister`** — A13

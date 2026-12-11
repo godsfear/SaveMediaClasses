@@ -24,6 +24,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Python — из .python-version (та же версия, что упаковывает flet build);
+      # кэш uv на хостовых раннерах setup-uv включает сам.
       - uses: astral-sh/setup-uv@v6
 
       - name: Version from tag
@@ -54,4 +56,13 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" SaveMedia_win64.zip --title "SaveMedia $GITHUB_REF_NAME" --generate-notes
+        # Повторный запуск задания по тегу не падает: релиз уже есть — заменяем архив.
+        # Новый релиз создаётся сразу с архивом, чтобы самообновление не увидело
+        # «последний» релиз без ассета.
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" SaveMedia_win64.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" SaveMedia_win64.zip \
+              --title "SaveMedia $GITHUB_REF_NAME" --generate-notes
+          fi
