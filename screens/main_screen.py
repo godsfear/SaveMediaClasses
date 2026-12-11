@@ -691,7 +691,7 @@ class MainScreen(ThemeTarget, I18nTarget):
 
     def _confirm_redownload(self, url: str, prev) -> None:
         s    = self._s()
-        when = fmt_ts(getattr(prev, "finished_at", None) or getattr(prev, "started_at", None))
+        when = fmt_ts(getattr(prev, "finished_at", None) or getattr(prev, "started_at", None), s)
 
         def proceed(_e) -> None:
             self._page.pop_dialog()

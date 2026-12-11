@@ -31,26 +31,31 @@ def open_path(path: str) -> None:
         get_logger("app").exception("Failed to open path: %s", path)
 
 
-def fmt_ts(ts: Optional[float]) -> str:
-    """Unix-время → короткая дата для карточек ('—' если времени нет)."""
+def fmt_ts(ts: Optional[float], s) -> str:
+    """Unix-время → короткая дата для карточек ('—' если времени нет).
+    Месяцы — из перевода (s.date_months): %b давал английские на любом языке."""
     if not ts:
         return "—"
     try:
-        return datetime.datetime.fromtimestamp(ts).strftime("%d %b %Y  %H:%M")
-    except Exception:
+        dt = datetime.datetime.fromtimestamp(ts)
+    except (OverflowError, OSError, ValueError):
         return "—"
+    months = s.date_months.split()
+    month = months[dt.month - 1] if len(months) == 12 else f"{dt.month:02d}"
+    return f"{dt.day:02d} {month} {dt.year}  {dt:%H:%M}"
 
 
-def fmt_duration(started: Optional[float], finished: Optional[float]) -> str:
-    """Длительность '  •  Xм Yс' между двумя метками ('' если неприменимо)."""
+def fmt_duration(started: Optional[float], finished: Optional[float], s) -> str:
+    """Длительность '  •  Xм Yс' между двумя метками ('' если неприменимо);
+    единицы — из перевода (раньше «м/с» были на любом языке)."""
     if not started or not finished:
         return ""
     secs = int(finished - started)
     if secs < 1:
         return ""
     if secs < 60:
-        return f"  •  {secs}с"
-    return f"  •  {secs // 60}м {secs % 60}с"
+        return "  •  " + s.fmt("duration_sec", s=secs)
+    return "  •  " + s.fmt("duration_min_sec", m=secs // 60, s=secs % 60)
 
 
 class ProgressThrottle:

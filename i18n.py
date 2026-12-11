@@ -244,6 +244,9 @@ class Strings:
     err_max_parallel:     str = ""  # {n}
     err_already_active:   str = ""
     err_startup:          str = ""  # {error}, {log}
+    date_months:          str = ""  # 12 коротких названий через пробел
+    duration_sec:         str = ""  # {s}
+    duration_min_sec:     str = ""  # {m}, {s}
     already_running:      str = ""
     close_confirm_title:  str = ""
     update_failed_title:  str = ""

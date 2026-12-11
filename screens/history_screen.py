@@ -268,8 +268,8 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         }
         label = status_labels.get(rec.status, rec.status)
 
-        started  = fmt_ts(rec.started_at)
-        duration = fmt_duration(rec.started_at, rec.finished_at)
+        started  = fmt_ts(rec.started_at, s)
+        duration = fmt_duration(rec.started_at, rec.finished_at, s)
 
         # Метаданные из yt-dlp; для magnet имя берём из dn-параметра ссылки.
         meta = rec.meta or {}
