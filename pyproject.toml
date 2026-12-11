@@ -7,7 +7,7 @@ dependencies = [
     # разрешает runtime-зависимости отдельно и при диапазоне может упаковать
     # более новый, протокольно несовместимый Python-пакет.
     "flet==0.86.5",
-    "httpx>=0.28.1",
+    "httpx[socks]>=0.28.1",   # socks5/socks5h-прокси (socksio)
 ]
 
 [project.optional-dependencies]

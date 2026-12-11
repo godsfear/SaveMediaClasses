@@ -90,10 +90,10 @@ def test_broken_file_is_moved_aside_not_overwritten(mgr, content):
     assert state.theme_mode == "dark"                   # дефолты
     issue = mgr.load_issue
     assert issue is not None and issue.kind == "broken"
-    assert Path(issue.path).read_bytes() == raw         # оригинал цел
+    assert Path(issue.detail).read_bytes() == raw         # оригинал цел
     assert not cfg.exists()
     mgr.save(state)                                     # сохранение работает
-    assert cfg.exists() and Path(issue.path).read_bytes() == raw
+    assert cfg.exists() and Path(issue.detail).read_bytes() == raw
 
 
 def test_bom_is_accepted(mgr):

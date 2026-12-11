@@ -130,6 +130,11 @@ class DownloadProvider(Protocol):
         ...
 
     @classmethod
+    def supports_proxy(cls, proxy_url: str | None) -> bool:
+        """Умеет ли инструмент ходить через этот прокси (None — без прокси)."""
+        ...
+
+    @classmethod
     def post_processing_tags(cls) -> list[str]:
         """Теги строк постобработки для отображения в UI."""
         ...
@@ -175,6 +180,11 @@ class _SubprocessProvider:
     def format_status(cls, line: str) -> str:
         """По умолчанию — строка как есть. Подклассы переопределяют под свой формат."""
         return line.strip()
+
+    @classmethod
+    def supports_proxy(cls, proxy_url: str | None) -> bool:
+        """Умеет ли инструмент ходить через этот прокси (None — без прокси)."""
+        return True
 
     def failure_reason(self, output: str) -> str:
         return ""
@@ -298,8 +308,8 @@ class YtDlpProvider(_SubprocessProvider):
     def _network_args(s: DownloadSnapshot) -> list[str]:
         """Прокси и cookies — общие для загрузки и запроса метаданных."""
         args: list[str] = []
-        if s.proxy_enabled and safe_str(s.proxy_address).strip():
-            args.extend(["--proxy", safe_str(s.proxy_address).strip()])
+        if s.proxy_url:
+            args.extend(["--proxy", s.proxy_url])
         if s.cookies_enabled and s.cookies_browser != "none":
             args.extend([s.cookies_flag, safe_str(s.cookies_browser)])
         return args
@@ -397,8 +407,7 @@ class YtDlpProvider(_SubprocessProvider):
         import httpx
 
         url = snapshot.url
-        proxy_url = ((safe_str(snapshot.proxy_address).strip() or None)
-                     if snapshot.proxy_enabled else None)
+        proxy_url = snapshot.proxy_url
         try:
             startup = None
             if os.name == "nt":
@@ -513,6 +522,10 @@ class Aria2cProvider(_SubprocessProvider):
 
     def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
         s    = snapshot
+        # Страховка для путей мимо оркестратора (возобновление, раздача из
+        # истории): с SOCKS-прокси aria2c молча пошёл бы напрямую.
+        if not self.supports_proxy(s.proxy_url):
+            raise ValueError(f"aria2c does not support SOCKS proxies: {s.proxy_url}")
         low  = safe_str(s.url).strip().lower()
         self._is_magnet = low.startswith("magnet:")
         self._gids = []   # сброс на каждый запуск: важно для resume (иначе фаза
@@ -526,8 +539,8 @@ class Aria2cProvider(_SubprocessProvider):
             args = [exe, *_split_args(s.aria2_seed_args)]
             if safe_str(s.download_path):
                 args.append(f"--dir={safe_str(s.download_path)}")
-            if s.proxy_enabled and safe_str(s.proxy_address).strip():
-                args.append(f"--all-proxy={safe_str(s.proxy_address).strip()}")
+            if s.proxy_url:
+                args.append(f"--all-proxy={s.proxy_url}")
             args.append(s.url)
             return args
 
@@ -560,9 +573,8 @@ class Aria2cProvider(_SubprocessProvider):
         if dl_dir:
             args.append(f"--dir={dl_dir}")
 
-        # aria2c понимает http/https/ftp прокси (SOCKS не поддерживается).
-        if s.proxy_enabled and safe_str(s.proxy_address).strip():
-            args.append(f"--all-proxy={safe_str(s.proxy_address).strip()}")
+        if s.proxy_url:
+            args.append(f"--all-proxy={s.proxy_url}")
 
         args.append(s.url)
         return args
@@ -706,6 +718,11 @@ class Aria2cProvider(_SubprocessProvider):
         if dl:   parts.append(f"{dl.group(1)}/s")
         if eta:  parts.append(f"ETA {eta.group(1)}")
         return "  •  ".join(parts)
+
+    @classmethod
+    def supports_proxy(cls, proxy_url: str | None) -> bool:
+        """aria2c понимает только HTTP(S)-прокси (--all-proxy), SOCKS — нет."""
+        return not proxy_url or proxy_url.split("://", 1)[0].lower() in ("http", "https")
 
     @classmethod
     def is_valid_url(cls, url: str) -> bool:

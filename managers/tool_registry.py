@@ -34,6 +34,7 @@ from config import (
     ToolConfig, YtDlpConfig, Aria2cConfig, BinaryDef, CommandSpec,
     YtDlpParameters,
 )
+from managers.infra.http import get_ok
 from managers.tool_specs import (
     BaseTool, InstallContext, ManualInstallRequired, ToolBinary,
     TOOL_VERSION_UNKNOWN, stream_to_file, extract_zip_members,
@@ -90,8 +91,7 @@ class YtDlpTool(BaseTool):
         return safe_str(lines[0])
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        res = await client.get(url, headers=_UA)
-        res.raise_for_status()
+        res = await get_ok(client, url, headers=_UA)
         tag = res.json().get("tag_name")
         if not tag:
             return TOOL_VERSION_UNKNOWN
@@ -131,8 +131,7 @@ class DenoTool(BaseTool):
         return safe_str(match.group(1)) if match else ""
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        res = await client.get(url, headers=_UA)
-        res.raise_for_status()
+        res = await get_ok(client, url, headers=_UA)
         tag = safe_str(res.json().get("tag_name")).lstrip("v")
         return tag or TOOL_VERSION_UNKNOWN
 
@@ -232,8 +231,7 @@ class FfmpegTool(BaseTool):
         return safe_str(parts[0]) if parts else ""
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        res = await client.get(url, headers=_UA)
-        res.raise_for_status()
+        res = await get_ok(client, url, headers=_UA)
         text = res.text.strip()
         # 200 с HTML-заглушкой (капча, провайдер) — тоже не версия.
         if not self._REMOTE_RE.fullmatch(text):
@@ -312,8 +310,7 @@ class Aria2cTool(BaseTool):
         return safe_str(m.group(1)) if m else ""
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> str:
-        res = await client.get(url, headers=_UA)
-        res.raise_for_status()
+        res = await get_ok(client, url, headers=_UA)
         tag = safe_str(res.json().get("tag_name"))  # "release-1.37.0"
         if not tag:
             return TOOL_VERSION_UNKNOWN

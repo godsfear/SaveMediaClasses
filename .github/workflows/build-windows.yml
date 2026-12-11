@@ -45,6 +45,15 @@ jobs:
           Rename-Item build/windows SaveMedia
           Compress-Archive -Path build/SaveMedia -DestinationPath SaveMedia_win64.zip
 
+      # httpx[socks] — без socksio любой запрос через socks5-прокси падает
+      # (проверка версий, обновление, превью). Проверяем, что flet build его упаковал.
+      - name: Check packaged dependencies
+        shell: pwsh
+        run: |
+          if (-not (Test-Path build/SaveMedia/site-packages/socksio)) {
+            throw "socksio is missing from the build (httpx[socks])"
+          }
+
       - uses: actions/upload-artifact@v5
         with:
           name: SaveMedia_win64

@@ -9,7 +9,7 @@ from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
     ToolingConfig,
     MAX_PARALLEL_CEILING,
-    safe_str, safe_int, safe_float, get_fallback_bool,
+    safe_str, safe_int, safe_float, get_fallback_bool, normalize_proxy,
 )
 from i18n import Locale
 from state import AppState
@@ -19,13 +19,15 @@ from state import AppState
 class ConfigLoadIssue:
     """Что пошло не так при загрузке — чтобы сообщить пользователю.
 
-    kind="broken"     — файл не разобран и отложен в path (*.broken-<время>);
-                        загружены дефолты, сохранение работает.
-    kind="unreadable" — файл есть, но прочитать его не удалось (path — он сам);
-                        загружены дефолты, сохранение ЗАБЛОКИРОВАНО, чтобы не
-                        затереть настройки пользователя дефолтами."""
+    kind="broken"        — файл не разобран и отложен в detail (*.broken-<время>);
+                           загружены дефолты, сохранение работает.
+    kind="unreadable"    — файл есть, но прочитать его не удалось (detail — он сам);
+                           загружены дефолты, сохранение ЗАБЛОКИРОВАНО, чтобы не
+                           затереть настройки пользователя дефолтами.
+    kind="proxy_invalid" — сохранённый адрес прокси непригоден (detail — он сам);
+                           прокси выключен и адрес сброшен, остальное загружено."""
     kind: str
-    path: str
+    detail: str
 
 
 class ConfigManager:
@@ -61,6 +63,17 @@ class ConfigManager:
         if not dp:
             dp = defaults.download_path
 
+        proxy_enabled = fb_bool(cfg, "proxy_enabled", defaults.proxy_enabled)
+        raw_proxy = fb_str(cfg, "proxy_address", defaults.proxy_address)
+        try:
+            proxy_address = normalize_proxy(raw_proxy)
+        except ValueError:
+            # Невалидный адрес нельзя ни использовать (сеть падала бы), ни молча
+            # игнорировать при включённом прокси (трафик пошёл бы мимо него).
+            self._log.warning("Invalid proxy address in config: %r", raw_proxy)
+            proxy_enabled, proxy_address = False, ""
+            self.load_issue = ConfigLoadIssue("proxy_invalid", raw_proxy)
+
         overrides = cfg.get("managed_overrides")
         overrides = overrides if isinstance(overrides, list) else []
 
@@ -79,8 +92,8 @@ class ConfigManager:
 
         return AppState(
             download_path     = dp,
-            proxy_enabled     = fb_bool(cfg, "proxy_enabled", defaults.proxy_enabled),
-            proxy_address     = fb_str(cfg,  "proxy_address",  defaults.proxy_address),
+            proxy_enabled     = proxy_enabled,
+            proxy_address     = proxy_address,
             download_tool     = fb_str(cfg,  "download_tool",  defaults.download_tool),
             max_parallel      = max(1, min(MAX_PARALLEL_CEILING,
                                            safe_int(cfg.get("max_parallel"), defaults.max_parallel))),

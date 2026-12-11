@@ -91,3 +91,31 @@ def safe_float(value: Any, default: float = 0.0) -> float:
 def get_fallback_bool(source_dict: Dict[str, Any], key: str, default_bool: bool) -> bool:
     val = source_dict.get(key)
     return default_bool if val is None or val == "" else bool(val)
+
+
+# Схемы прокси, которые понимают и httpx (с socksio), и yt-dlp.
+PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
+
+
+def normalize_proxy(raw: str) -> str:
+    """Проверить и привести адрес прокси к виду scheme://host:port.
+
+    '' → '' (прокси не задан); 'host:port' → 'http://host:port'; схема — из
+    PROXY_SCHEMES. Мусор → ValueError с понятным текстом: невалидный адрес
+    нельзя молча игнорировать — трафик пошёл бы мимо прокси."""
+    from urllib.parse import urlsplit
+    text = safe_str(raw).strip()
+    if not text:
+        return ""
+    if "://" not in text:
+        text = "http://" + text
+    parts = urlsplit(text)
+    scheme = parts.scheme.lower()
+    if scheme not in PROXY_SCHEMES:
+        raise ValueError(f"unsupported proxy scheme: {parts.scheme}")
+    if not parts.hostname:
+        raise ValueError("proxy host is empty")
+    _ = parts.port                    # ValueError, если порт не число/вне диапазона
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise ValueError("proxy address must be scheme://[user:pass@]host[:port]")
+    return f"{scheme}://{parts.netloc}"

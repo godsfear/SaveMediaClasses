@@ -653,6 +653,8 @@ class MainScreen(ThemeTarget, I18nTarget):
         elif outcome.status == "no_exe":
             self._show_status(
                 s.fmt("status_tool_missing", tool=outcome.tool or "yt-dlp"), "warning")
+        elif outcome.status == "proxy_unsupported":
+            self._show_status(s.fmt("err_proxy_unsupported", tool=outcome.tool), "error")
 
     def _submit_batch(self, urls: list) -> None:
         """Пачка ссылок: запущенные строки убираются из поля, проблемные

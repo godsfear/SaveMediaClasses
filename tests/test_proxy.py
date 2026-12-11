@@ -1,0 +1,137 @@
+"""Прокси: один нормализованный адрес на всё приложение, без «тихого» обхода."""
+
+import asyncio
+from dataclasses import replace
+from types import SimpleNamespace
+
+import pytest
+
+from config import normalize_proxy
+from events import EventBus, ToolButtonStateEvent, ToolProgressMessageEvent
+from managers.config_manager import ConfigManager
+from managers.providers import Aria2cProvider, YtDlpProvider
+from managers.snapshot import DownloadSnapshot
+from state import AppState
+from tests.test_orchestrator import FakeDM, make_orch
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("", ""),
+    ("   ", ""),
+    ("socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080"),
+    ("SOCKS5H://proxy.lan:9050", "socks5h://proxy.lan:9050"),
+    ("http://user:p%40ss@10.0.0.1:3128", "http://user:p%40ss@10.0.0.1:3128"),
+    ("10.0.0.1:3128", "http://10.0.0.1:3128"),            # без схемы — HTTP
+    ("https://proxy.example.com/", "https://proxy.example.com"),
+])
+def test_normalize_proxy_accepts(raw, expected):
+    assert normalize_proxy(raw) == expected
+
+
+@pytest.mark.parametrize("raw", [
+    "socks4://1.2.3.4:1080",        # httpx не умеет — не пускаем вовсе
+    "ftp://1.2.3.4:21",
+    "http://:8080",                 # нет хоста
+    "http://host:99999",            # порт вне диапазона
+    "http://host:abc",
+    "http://host:8080/path",        # не адрес прокси
+])
+def test_normalize_proxy_rejects(raw):
+    with pytest.raises(ValueError):
+        normalize_proxy(raw)
+
+
+def test_effective_proxy_only_when_enabled():
+    assert AppState(proxy_enabled=False, proxy_address="http://h:1").effective_proxy() is None
+    assert AppState(proxy_enabled=True, proxy_address="http://h:1").effective_proxy() == "http://h:1"
+    assert AppState(proxy_enabled=True, proxy_address="").effective_proxy() is None
+
+
+# ── Граница: загрузка конфига ─────────────────────────────────────────────────
+
+def _load(tmp_path, proxy_address, enabled=True):
+    cfg = tmp_path / "config.json"
+    cfg.write_text(
+        '{"settings": {"proxy_enabled": %s, "proxy_address": "%s"}}'
+        % ("true" if enabled else "false", proxy_address), encoding="utf-8")
+    mgr = ConfigManager(cfg)
+    return mgr, mgr.load()
+
+
+def test_saved_proxy_without_scheme_is_normalized(tmp_path):
+    mgr, state = _load(tmp_path, "10.0.0.1:3128")
+    assert state.effective_proxy() == "http://10.0.0.1:3128"
+    assert mgr.load_issue is None
+
+
+def test_invalid_saved_proxy_turns_proxy_off_and_reports(tmp_path):
+    mgr, state = _load(tmp_path, "socks4://1.2.3.4:1080")
+    assert state.proxy_enabled is False and state.proxy_address == ""
+    assert mgr.load_issue.kind == "proxy_invalid"
+    assert mgr.load_issue.detail == "socks4://1.2.3.4:1080"
+
+
+# ── Инструменты ───────────────────────────────────────────────────────────────
+
+def _snap(url, proxy, enabled=True, **kw):
+    return replace(DownloadSnapshot.from_params(url, {}), proxy_enabled=enabled,
+                   proxy_address=proxy, **kw)
+
+
+def test_aria2c_refuses_socks_instead_of_going_direct(tmp_path):
+    provider = Aria2cProvider(SimpleNamespace())
+    assert Aria2cProvider.supports_proxy("http://h:3128")
+    assert Aria2cProvider.supports_proxy(None)
+    assert not Aria2cProvider.supports_proxy("socks5://h:1080")
+    with pytest.raises(ValueError):
+        provider.build_command("aria2c.exe", _snap("https://x/f.zip", "socks5://h:1080",
+                                                   download_path=str(tmp_path)))
+
+
+def test_aria2c_http_proxy_and_legacy_address_without_scheme(tmp_path):
+    provider = Aria2cProvider(SimpleNamespace())
+    cmd = provider.build_command(
+        "aria2c.exe", _snap("https://x/f.zip", "10.0.0.1:3128", download_path=str(tmp_path)))
+    assert "--all-proxy=http://10.0.0.1:3128" in cmd
+
+
+def test_ytdlp_gets_normalized_proxy():
+    args = YtDlpProvider._network_args(_snap("https://youtu.be/x", "10.0.0.1:3128"))
+    assert args[:2] == ["--proxy", "http://10.0.0.1:3128"]
+    assert YtDlpProvider._network_args(_snap("https://youtu.be/x", "http://h:1", enabled=False)) == []
+
+
+def test_orchestrator_refuses_aria2c_with_socks_proxy():
+    state = AppState(proxy_enabled=True, proxy_address="socks5://127.0.0.1:1080")
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm, state=state)
+
+    outcome = orch.submit("magnet:?xt=urn:btih:abc", "aria2c")
+
+    assert outcome.status == "proxy_unsupported" and outcome.tool == "aria2c"
+    assert dm.added == []                                   # напрямую не пошли
+    assert orch.submit("https://youtu.be/x", "yt-dlp").status == "started"
+
+
+# ── Проверка инструментов не залипает ─────────────────────────────────────────
+
+def test_tools_check_failure_releases_button():
+    from controllers.tools_controller import ToolsController
+
+    class BrokenTools:
+        is_checking = False
+
+        async def check_all(self, *args, **kwargs):
+            raise ImportError("Using SOCKS proxy, but the 'socksio' package is not installed")
+
+    bus, seen = EventBus(), []
+    bus.on(ToolButtonStateEvent, seen.append)
+    bus.on(ToolProgressMessageEvent, seen.append)
+    svc = SimpleNamespace(tools=BrokenTools(), tool_resolver=None, state=AppState(), bus=bus)
+    ctrl = ToolsController(svc, task_runner=lambda *a: None)
+
+    asyncio.run(ctrl.check_tools())
+
+    states = [e.mode for e in seen if isinstance(e, ToolButtonStateEvent)]
+    assert states == ["checking", "check"]
+    assert any(isinstance(e, ToolProgressMessageEvent) and e.severity == "error" for e in seen)

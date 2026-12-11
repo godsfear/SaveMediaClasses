@@ -247,5 +247,5 @@ class SaveMediaApp:
         issue = svc.config_mgr.load_issue
         if issue is not None:
             s = Locale.load(svc.state.language)
-            text_key = "config_broken" if issue.kind == "broken" else "config_unreadable"
-            nav_ctrl.show_notice(s.config_issue_title, s.fmt(text_key, path=issue.path))
+            nav_ctrl.show_notice(s.config_issue_title,
+                                 s.fmt(f"config_{issue.kind}", detail=issue.detail))

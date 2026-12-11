@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Literal
 
+from app_logging import get_logger
 from config import VersionState
 from events import (
     ToolsCheckedEvent, ToolsActionRequestedEvent,
@@ -44,6 +45,7 @@ class ToolsController:
         self._task_runner = task_runner
         self._specs       = DEFAULT_TOOLS
         self._btn_mode: Literal["check", "update"] = "check"
+        self._log = get_logger("tools")
 
         # Кнопка Check/Update в настройках публикует намерение — экран не
         # держит ссылку на контроллер (раньше была сеттер-инъекция).
@@ -82,12 +84,19 @@ class ToolsController:
             )
             self._bus.emit(ToolVersionRemoteEvent(binary, loc, rem, status))
 
-        proxy_url = self._proxy_url()
-        await self._tools.check_all(
-            self._specs, self._state, proxy_url,
-            on_local_version=on_local,
-            on_remote_done=on_remote,
-        )
+        try:
+            await self._tools.check_all(
+                self._specs, self._state, self._state.effective_proxy(),
+                on_local_version=on_local,
+                on_remote_done=on_remote,
+            )
+        except Exception as err:
+            # Без этого кнопка навсегда оставалась бы в «Проверка…».
+            self._log.exception("Tools check failed")
+            self._btn_mode = "check"
+            self._bus.emit(ToolButtonStateEvent("check"))
+            self._bus.emit(ToolProgressMessageEvent(f"critical:{err}", "error"))
+            return
 
         needs = self._tools.needs_update
         if needs:
@@ -134,7 +143,7 @@ class ToolsController:
             self._bus.emit(ToolButtonStateEvent("check"))
 
         await self._tools.update_all(
-            self._specs, self._state, self._proxy_url(),
+            self._specs, self._state, self._state.effective_proxy(),
             on_status=on_status,
             on_progress=on_progress,
             on_done=on_done,
@@ -145,5 +154,4 @@ class ToolsController:
 
     # ── Утилиты ───────────────────────────────────────────────────────────────
 
-    def _proxy_url(self) -> str | None:
-        return self._state.proxy_address.strip() if self._state.proxy_enabled else None
+

@@ -356,16 +356,13 @@ class NavigationController(I18nTarget):
 
     # ── Обновление SaveMedia ──────────────────────────────────────────────────
 
-    def _proxy_url(self) -> "str | None":
-        st = self._svc.state
-        return st.proxy_address.strip() if st.proxy_enabled else None
 
     async def check_app_update(self) -> None:
         """Фоновая проверка при старте: о новой версии сообщает строка статуса,
         а кнопка в About сразу предложит обновиться. Ошибка сети — только в лог."""
         try:
             self._latest_release = await fetch_latest(
-                self._proxy_url(), self._svc.state.timeouts.read)
+                self._svc.state.effective_proxy(), self._svc.state.timeouts.read)
         except Exception:
             self._log.info("App update check failed", exc_info=True)
             return
@@ -409,7 +406,7 @@ class NavigationController(I18nTarget):
         self._render_update(s.update_checking, busy=True)
         try:
             self._latest_release = await fetch_latest(
-                self._proxy_url(), self._svc.state.timeouts.read)
+                self._svc.state.effective_proxy(), self._svc.state.timeouts.read)
         except Exception:
             self._log.warning("App update check failed", exc_info=True)
             self._render_update(s.update_check_failed)
@@ -429,7 +426,7 @@ class NavigationController(I18nTarget):
         self._update_bar.value, self._update_bar.visible = 0.0, True
         self._render_update(s.update_downloading, busy=True)
         try:
-            new_dir = await download_release(rel, self._proxy_url(),
+            new_dir = await download_release(rel, self._svc.state.effective_proxy(),
                                              self._svc.state.timeouts.tool_download,
                                              self._on_update_progress)
             start_install(new_dir, self._svc.paths.app_dir)
@@ -493,7 +490,14 @@ class NavigationController(I18nTarget):
             self._svc.safe_update()
 
     def _toggle_proxy(self, _) -> None:
-        self._svc.state.proxy_enabled = not self._svc.state.proxy_enabled
+        st = self._svc.state
+        if not st.proxy_enabled and not st.proxy_address:
+            # Без адреса «включённый» прокси ничего бы не проксировал — трафик
+            # шёл бы напрямую при индикаторе «ВКЛ».
+            s = Locale.load(st.language)
+            self._svc.bus.emit(StatusMessageEvent(s.proxy_required, "warning"))
+            return
+        st.proxy_enabled = not st.proxy_enabled
         self.update_proxy_ui()
         self._svc.bus.emit(SettingsChangedEvent())
         self._svc.safe_update()

@@ -48,7 +48,8 @@ _LIVE_RETRY_FIELDS = ("proxy_enabled", "proxy_address",
 @dataclass(frozen=True)
 class SubmitOutcome:
     """Исход постановки загрузки. status:
-    "started" | "invalid" | "at_capacity" | "already_active" | "duplicate" | "no_exe".
+    "started" | "invalid" | "at_capacity" | "already_active" | "duplicate" | "no_exe"
+    | "proxy_unsupported".
     prev — запись истории для "duplicate" (экран показывает диалог подтверждения);
     tool — провайдер, которому ушла бы ссылка (для сообщения "no_exe")."""
     status:  str
@@ -129,7 +130,8 @@ class DownloadOrchestrator:
                 leftover.append(url)
                 continue
             snapshot = DownloadSnapshot.from_state(self._state, url)
-            if self.launch(snapshot, tool, self.download_name(url)) is None:
+            if (not PROVIDERS[tool].supports_proxy(snapshot.proxy_url)
+                    or self.launch(snapshot, tool, self.download_name(url)) is None):
                 leftover.append(url)
                 continue
             started += 1
@@ -137,6 +139,9 @@ class DownloadOrchestrator:
 
     def _start(self, url: str, tool: str) -> SubmitOutcome:
         snapshot = DownloadSnapshot.from_state(self._state, url)
+        if not PROVIDERS[tool].supports_proxy(snapshot.proxy_url):
+            # Отказ, а не загрузка напрямую: пользователь включил прокси.
+            return SubmitOutcome("proxy_unsupported", tool=tool)
         task_id = self.launch(snapshot, tool, self.download_name(url))
         if task_id is None:
             return SubmitOutcome("no_exe", tool=tool)

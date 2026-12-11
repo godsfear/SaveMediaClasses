@@ -3,13 +3,16 @@ managers/snapshot.py — неизменяемый снимок параметр�
 
 Выделен в отдельный модуль, чтобы его могли типизированно импортировать все
 слои (events, providers, download_manager, оркестратор, экраны) без циклических
-зависимостей: модуль зависит только от stdlib (AppState — лишь под TYPE_CHECKING).
+зависимостей: модуль зависит только от stdlib и нижнего слоя config (AppState —
+лишь под TYPE_CHECKING).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING
+
+from config import normalize_proxy, safe_str
 
 if TYPE_CHECKING:
     from state import AppState
@@ -51,6 +54,18 @@ class DownloadSnapshot:
     playlist_dir_template: str = "%(playlist_title)s"
     playlist_idx_prefix:   str = "%(playlist_index)s - "
     source_dir_template:   str = "%(extractor_key)s"
+
+    @property
+    def proxy_url(self) -> str | None:
+        """Адрес прокси снимка; None — без прокси. Старые записи истории могли
+        сохранить адрес без схемы — приводим так же, как настройки; негодный
+        отдаём как есть: инструмент сообщит ошибку, а не пойдёт мимо прокси."""
+        if not self.proxy_enabled:
+            return None
+        try:
+            return normalize_proxy(self.proxy_address) or None
+        except ValueError:
+            return safe_str(self.proxy_address).strip() or None
 
     @classmethod
     def from_state(cls, state: "AppState", url: str) -> "DownloadSnapshot":

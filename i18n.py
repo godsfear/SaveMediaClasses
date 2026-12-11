@@ -243,8 +243,12 @@ class Strings:
     err_already_active:   str = ""
     err_startup:          str = ""  # {error}, {log}
     config_issue_title:   str = ""
-    config_broken:        str = ""  # {path}
-    config_unreadable:    str = ""  # {path}
+    config_broken:        str = ""  # {detail}
+    config_unreadable:    str = ""  # {detail}
+    config_proxy_invalid: str = ""  # {detail}
+    proxy_invalid:        str = ""
+    proxy_required:       str = ""
+    err_proxy_unsupported: str = ""  # {tool}
     err_check_downloader: str = ""
     dup_warning_title:    str = ""
     dup_warning:          str = ""  # {when}

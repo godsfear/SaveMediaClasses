@@ -82,6 +82,15 @@ class AppState:
     # ── Сетевые таймауты ──────────────────────────────────────────────────────
     timeouts: TimeoutsConfig = field(default_factory=TimeoutsConfig)
 
+    # ── Прокси ────────────────────────────────────────────────────────────────
+    # Инвариант: proxy_address — '' или адрес, прошедший normalize_proxy (его
+    # держат границы: ConfigManager.load и экран настроек).
+
+    def effective_proxy(self) -> str | None:
+        """Адрес прокси для сетевых вызовов; None — без прокси. Единственный
+        источник для httpx, yt-dlp, aria2c, winget и HTTP(S)_PROXY."""
+        return (self.proxy_address or None) if self.proxy_enabled else None
+
     # ── Активная палитра по режиму (совместимость со всеми чтениями .theme) ───
     @property
     def theme(self) -> ThemeConfig:

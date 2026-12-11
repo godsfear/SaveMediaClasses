@@ -5,6 +5,7 @@ from config import (
     THEME_FIELDS, THEME_GROUPS, SEVERITY_TOKENS, TOOL_STATUS_TOKENS,
     COOKIE_BROWSERS, ThemeConfig, NamedTheme,
     hex_to_flet, safe_str, severity_color,
+    normalize_proxy,
 )
 from managers.tools_manager import (
     TOOL_VERSION_MISSING, TOOL_VERSION_CALL_ERROR,
@@ -113,10 +114,26 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self.aria2_download_input.value  = s.aria2c.download_url
         self.language_dropdown.value           = s.language
 
+    def _validate_proxy_field(self) -> str:
+        """Нормализованный адрес из поля; '' — адрес пуст или невалиден (под
+        полем — текст ошибки). Пустой не принимаем: включённый прокси без
+        адреса молча пустил бы трафик мимо него."""
+        try:
+            proxy = normalize_proxy(self.proxy_input.value)
+            error = None if proxy else self._s.proxy_required
+        except ValueError:
+            proxy, error = "", self._s.proxy_invalid
+        if self.proxy_input.error_text != error:
+            self.proxy_input.error_text = error
+            self._safe_update()
+        return proxy
+
     def sync_to_state(self) -> None:
         s = self._state
         p = s.ytdlp.parameters
-        s.proxy_address              = safe_str(self.proxy_input.value)
+        proxy = self._validate_proxy_field()
+        if proxy:                       # невалидный/пустой адрес в state не попадает
+            s.proxy_address = proxy
         parallel = self.max_parallel_dropdown.value
         if parallel and str(parallel).isdigit():
             s.max_parallel = max(1, int(parallel))
@@ -165,6 +182,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self.proxy_input = self.register_accents(ft.TextField(
             label=s.proxy_label, border_radius=8,
             focused_border_color=ft.Colors.BLUE,
+            on_blur=lambda _: self._validate_proxy_field(),
         ))
         self.register_i18n(self.proxy_input, label="proxy_label")
         self.yt_args_input = self.register_accents(ft.TextField(
