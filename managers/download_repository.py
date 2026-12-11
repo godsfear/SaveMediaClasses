@@ -23,7 +23,7 @@ import json
 import sqlite3
 import time
 from contextlib import contextmanager
-from typing import Any, Dict, Generator, List, Optional
+from typing import Generator, List, Optional
 
 from app_logging import get_logger
 from managers.models import DownloadRecord
