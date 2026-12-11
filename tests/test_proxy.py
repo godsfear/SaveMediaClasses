@@ -8,10 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from config import normalize_proxy
-from events import (
-    EventBus, ResumeDownloadEvent, StatusMessageEvent, ToolButtonStateEvent,
-    ToolProgressMessageEvent,
-)
+from events import EventBus, ResumeDownloadEvent, StatusMessageEvent, ToolsPanelStateEvent
 from managers.download_repository import DownloadRecord
 from managers.config_manager import ConfigManager
 from managers.providers import Aria2cProvider, YtDlpProvider
@@ -139,18 +136,16 @@ def test_tools_check_failure_releases_button():
         async def check_all(self, *args, **kwargs):
             raise ImportError("Using SOCKS proxy, but the 'socksio' package is not installed")
 
-    bus, seen = EventBus(), []
-    bus.on(ToolButtonStateEvent, seen.append)
-    bus.on(ToolProgressMessageEvent, seen.append)
+    bus, panels = EventBus(), []
+    bus.on(ToolsPanelStateEvent, lambda e: panels.append(e.state))
     svc = SimpleNamespace(tools=BrokenTools(), tool_resolver=SimpleNamespace(managed_overrides=[]),
                           state=AppState(), bus=bus, downloads=None)
     ctrl = ToolsController(svc, task_runner=lambda *a: None)
 
     asyncio.run(ctrl.check_tools())
 
-    states = [e.mode for e in seen if isinstance(e, ToolButtonStateEvent)]
-    assert states == ["checking", "check"]
-    assert any(isinstance(e, ToolProgressMessageEvent) and e.severity == "error" for e in seen)
+    assert [p.mode for p in panels] == ["checking", "check"]     # кнопка не залипла
+    assert panels[-1].message.severity == "error"
 
 
 def _socks_state():

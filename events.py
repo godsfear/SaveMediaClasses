@@ -14,7 +14,7 @@ events.py — типизированные события приложения +
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable, Dict, List, TYPE_CHECKING, Type, TypeVar
+from typing import Any, Callable, Dict, List, TYPE_CHECKING, Type, TypeVar
 
 from app_logging import get_logger
 
@@ -154,43 +154,49 @@ class ToolsRestoredEvent:
 # ── Детальные события инструментов (для SettingsScreen) ───────────────────────
 
 @dataclass(frozen=True)
-class ToolVersionLocalEvent:
-    """Найдена локальная версия инструмента — промежуточный результат проверки."""
-    tool_name:     str
-    local_version: str
-
-@dataclass(frozen=True)
-class ToolVersionRemoteEvent:
-    """Получены обе версии инструмента после сетевого запроса."""
-    tool_name:      str
-    local_version:  str
-    remote_version: str
-    status:         str   # "ok" | "outdated" | "missing" | "error"
-
-@dataclass(frozen=True)
-class ToolButtonStateEvent:
-    """Смена отображаемого состояния кнопки Check/Update."""
-    mode: str   # "check" | "update" | "checking" | "updating"
-
-@dataclass(frozen=True)
-class ToolProgressEvent:
-    """Обновление прогресс-бара скачивания/установки."""
-    pct:     float | None   # 0.0–1.0 или None (indeterminate)
-    visible: bool = True
-
-@dataclass(frozen=True)
-class ToolProgressMessageEvent:
-    """Строка статуса операции с инструментами (для виджета progress_text).
-    Несёт только семантику; цвет выводит подписчик из токенов темы (severity_color)."""
-    key:      str   # "checking"|"prep"|"updates"|"ok"|"done_ok"|"done_errors"|"critical:<text>"
+class Msg:
+    """Сообщение для UI без перевода: ключ Strings + параметры + серьёзность.
+    Параметры могут быть VersionError (переводится как статус) или вложенным
+    Msg — экран переводит их при каждой отрисовке, поэтому смена языка
+    перерисовывает и уже показанные сообщения."""
+    key:      str
+    params:   tuple[tuple[str, Any], ...] = ()
     severity: str = "info"   # "ok" | "warning" | "error" | "info"
 
+    @staticmethod
+    def of(key: str, severity: str = "info", **params: Any) -> "Msg":
+        return Msg(key, tuple(params.items()), severity)
+
+
 @dataclass(frozen=True)
-class ToolInstallStatusEvent:
-    """Статус загрузки/установки конкретного инструмента."""
-    tool_name: str    # имя логического инструмента из реестра
-    code:      str    # "downloading" | "ok" | "error" | "manual"
-    detail:    str = ""
+class ToolRow:
+    """Строка инструмента в панели: текст и токен цвета темы."""
+    msg:   Msg
+    token: str = "text_muted_color"
+
+
+@dataclass(frozen=True)
+class ToolsPanelState:
+    """UI-модель панели инструментов — единственный источник её отображения.
+    mode: "check" | "update" (кнопка доступна) | "checking" | "updating" (занята)."""
+    mode:     str = "check"
+    message:  Msg = Msg("status_waiting")
+    progress: float | None = None
+    progress_visible: bool = False
+    rows:     tuple[tuple[str, ToolRow], ...] = ()
+
+    @property
+    def busy(self) -> bool:
+        return self.mode in ("checking", "updating")
+
+    def row(self, binary: str) -> ToolRow | None:
+        return dict(self.rows).get(binary)
+
+
+@dataclass(frozen=True)
+class ToolsPanelStateEvent:
+    """Новое состояние панели инструментов — экран перерисовывает её целиком."""
+    state: ToolsPanelState
 
 
 # ── Жизненный цикл приложения / настройки ────────────────────────────────────

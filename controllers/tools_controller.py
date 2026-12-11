@@ -4,34 +4,41 @@ controllers/tools_controller.py — оркестрация проверки и �
 Ответственность:
   - check_tools()  : запустить проверку версий по реестру инструментов
   - _update_tools(): запустить установку/обновление
+  - ToolsPanelState: единственная UI-модель панели инструментов (режим кнопки,
+    строка статуса, прогресс, строки бинарников). Публикуется ЦЕЛИКОМ
+    (ToolsPanelStateEvent) — экран лишь рисует последнее состояние, поэтому
+    смена языка или переход в настройки ничего не теряют.
 
 Контроллер НЕ знает про конкретные инструменты (их список — в tool_registry)
-и про UI (всё наружу — через EventBus).
-Сравнение версий не дублируется: статус приходит готовым из движка.
-
-Роль в слоях: это АДАПТЕР между bus-агностичным движком (ToolsManager, общается
-колбэками-портом) и шиной приложения. Здесь колбэки on_local/on_remote/on_status/
-on_progress/on_done транслируются в типизированные события (ToolVersionRemoteEvent,
-ToolInstallStatusEvent и т.д.), на которые подписан UI. Подробнее о контракте и
-конвенции по менеджерам — в docstring managers/tools_manager.py.
+и про виджеты. Это адаптер между bus-агностичным движком (ToolsManager,
+колбэки-порт) и шиной приложения. Сравнение версий не дублируется: статус
+приходит готовым из движка.
 """
 
 from __future__ import annotations
 
-from typing import Any, Callable, Literal
+from dataclasses import replace
+from typing import Any, Callable
 
 from app_logging import get_logger
-from ui_utils import ProgressThrottle
-from config import VersionState
+from config import SEVERITY_TOKENS, TOOL_STATUS_TOKENS, Version, VersionState
 from events import (
-    ToolsCheckedEvent, ToolsActionRequestedEvent,
-    ToolVersionLocalEvent, ToolVersionRemoteEvent,
-    ToolButtonStateEvent,
-    ToolProgressEvent, ToolProgressMessageEvent,
-    ToolInstallStatusEvent,
+    Msg, ToolRow, ToolsActionRequestedEvent, ToolsCheckedEvent, ToolsPanelState,
+    ToolsPanelStateEvent, ToolsRestoredEvent,
 )
 from managers.tool_registry import DEFAULT_TOOLS
 from services import Services
+from ui_utils import ProgressThrottle
+
+_MUTED = "text_muted_color"
+
+# Итог установки инструмента (код ToolsManager) → (ключ текста, серьёзность).
+_INSTALL_STATUS = {
+    "downloading": ("tool_update_downloading", "warning"),
+    "ok":          ("tool_update_ok",          "ok"),
+    "manual":      ("tool_update_manual",      "warning"),
+    "error":       ("tool_update_error",       "error"),
+}
 
 
 class ToolsController:
@@ -43,48 +50,90 @@ class ToolsController:
         self._resolver    = svc.tool_resolver
         self._state       = svc.state
         self._bus         = svc.bus
+        self._downloads   = svc.downloads
         self._task_runner = task_runner
         self._specs       = DEFAULT_TOOLS
-        self._btn_mode: Literal["check", "update"] = "check"
-        self._log = get_logger("tools")
-        self._downloads = svc.downloads
+        self._log         = get_logger("tools")
+        self._panel       = ToolsPanelState()
+        # Операция по кнопке уже идёт — повторный клик игнорируется. Ставится
+        # СИНХРОННО до первого await: двойной клик не запустит две установки.
+        self._busy = False
 
         # Кнопка Check/Update в настройках публикует намерение — экран не
-        # держит ссылку на контроллер (раньше была сеттер-инъекция).
+        # держит ссылку на контроллер.
         self._bus.on(ToolsActionRequestedEvent,
                      lambda _e: self._task_runner(self.handle_button_click))
+        self._bus.on(ToolsRestoredEvent, self._on_restored)
+
+    # ── Модель панели ─────────────────────────────────────────────────────────
 
     @property
-    def btn_mode(self) -> Literal["check", "update"]:
-        return self._btn_mode
+    def panel(self) -> ToolsPanelState:
+        return self._panel
+
+    def _publish(self, **changes: Any) -> None:
+        self._panel = replace(self._panel, **changes)
+        self._bus.emit(ToolsPanelStateEvent(self._panel))
+
+    def _set_row(self, binary: str, msg: Msg, token: str) -> None:
+        rows = dict(self._panel.rows)
+        rows[binary] = ToolRow(msg, token)
+        self._publish(rows=tuple(rows.items()))
+
+    @staticmethod
+    def _versions_row(binary: str, loc: Version, rem: Version, status: str) -> tuple[Msg, str]:
+        return (Msg.of("tool_versions", name=binary, loc=loc, rem=rem),
+                TOOL_STATUS_TOKENS.get(status, _MUTED))
+
+    def _idle(self, needs_update: bool, message: Msg) -> None:
+        self._publish(mode="update" if needs_update else "check", message=message,
+                      progress=None, progress_visible=False)
+
+    def _on_restored(self, e: ToolsRestoredEvent) -> None:
+        """Версии из прошлой проверки (до следующей автопроверки)."""
+        rows = {name: ToolRow(*self._versions_row(name, v.current, v.latest, v.status))
+                for name, v in e.versions.items()}
+        message = (Msg.of("status_has_updates", "warning", mins=e.mins_until_check)
+                   if e.needs_update else
+                   Msg.of("status_all_ok", "ok", mins=e.mins_until_check))
+        self._panel = replace(self._panel, rows=tuple(rows.items()))
+        self._idle(e.needs_update, message)
+
+    # ── Кнопка ────────────────────────────────────────────────────────────────
 
     async def handle_button_click(self) -> None:
         """Роутер клика по кнопке Check/Update. Игнорирует клик пока идёт операция."""
-        if self._tools.is_checking:
+        if self._busy or self._tools.is_checking:
             return
-        if self._btn_mode == "update":
-            await self._update_tools()
-        else:
-            await self.check_tools()
+        self._busy = True
+        try:
+            if self._panel.mode == "update":
+                # «Обновить» после перезапуска (режим восстановлен из прошлой
+                # проверки): у движка ещё нет результатов — сначала проверка.
+                if not self._tools.has_results:
+                    await self.check_tools()
+                if self._panel.mode == "update":
+                    await self._update_tools()
+            else:
+                await self.check_tools()
+        finally:
+            self._busy = False
+
+    # ── Проверка ──────────────────────────────────────────────────────────────
 
     async def check_tools(self) -> None:
         """Проверить локальные и удалённые версии всех инструментов из реестра."""
         if self._tools.is_checking:
             return
+        self._publish(mode="checking", message=Msg.of("status_checking", "ok"))
 
-        self._bus.emit(ToolButtonStateEvent("checking"))
-        self._bus.emit(ToolProgressMessageEvent("checking", "ok"))
+        def on_local(binary: str, local: Version) -> None:
+            self._set_row(binary, Msg.of("tool_querying", name=binary, loc=local), _MUTED)
 
-        def on_local(binary: str, local: str) -> None:
-            self._bus.emit(ToolVersionLocalEvent(binary, local))
-
-        def on_remote(binary: str, loc: str, rem: str, status: str) -> None:
+        def on_remote(binary: str, loc: Version, rem: Version, status: str) -> None:
             # Runtime-версии живут отдельно от конфига, ключ — имя бинарника.
-            # Никакого разбора primary/secondary: структура единообразна.
-            self._state.tool_versions[binary] = VersionState(
-                current=loc, latest=rem, status=status
-            )
-            self._bus.emit(ToolVersionRemoteEvent(binary, loc, rem, status))
+            self._state.tool_versions[binary] = VersionState(current=loc, latest=rem, status=status)
+            self._set_row(binary, *self._versions_row(binary, loc, rem, status))
 
         try:
             await self._tools.check_all(
@@ -98,21 +147,12 @@ class ToolsController:
             # Выбор управляемых копий (в т.ч. только что поставленных) — в
             # состояние даже при сбое проверки: на диск его запишет flush.
             self._state.managed_overrides = self._resolver.managed_overrides
-            self._btn_mode = "check"
-            self._bus.emit(ToolButtonStateEvent("check"))
-            self._bus.emit(ToolProgressMessageEvent(f"critical:{err}", "error"))
+            self._idle(False, Msg.of("status_critical", "error", err=str(err)))
             return
 
         needs = self._tools.needs_update
-        if needs:
-            self._btn_mode = "update"
-            self._bus.emit(ToolButtonStateEvent("update"))
-            self._bus.emit(ToolProgressMessageEvent("updates", "warning"))
-        else:
-            self._btn_mode = "check"
-            self._bus.emit(ToolButtonStateEvent("check"))
-            self._bus.emit(ToolProgressMessageEvent("ok", "ok"))
-
+        self._idle(needs, Msg.of("status_updates", "warning") if needs
+                   else Msg.of("status_ok", "ok"))
         # Выбор fallback-копий переживает перезапуск (на диск его запишет
         # SettingsChangedEvent из обработчика ToolsCheckedEvent в app.py).
         self._state.managed_overrides = self._resolver.managed_overrides
@@ -124,17 +164,18 @@ class ToolsController:
         # Замена бинарников под работающим yt-dlp/aria2c/ffmpeg ломала бы и
         # загрузку, и установку (файл занят) — сначала пусть закончатся.
         if self._downloads.has_running_processes():
-            self._bus.emit(ToolProgressMessageEvent("busy", "warning"))
+            self._publish(message=Msg.of("update_busy", "warning"))
             return
-        self._bus.emit(ToolButtonStateEvent("updating"))
-        self._bus.emit(ToolProgressEvent(0.0, True))
-        self._bus.emit(ToolProgressMessageEvent("prep", "ok"))
+        self._publish(mode="updating", message=Msg.of("status_prep", "ok"),
+                      progress=0.0, progress_visible=True)
 
-        had_errors_box:   list[bool] = [False]
-        critical_err_box: list[str]  = [""]
+        result: dict[str, Any] = {"had_errors": False, "critical": ""}
 
         def on_status(tool_name: str, code: str, detail: str) -> None:
-            self._bus.emit(ToolInstallStatusEvent(tool_name, code, detail))
+            key, severity = _INSTALL_STATUS.get(code, _INSTALL_STATUS["error"])
+            status = Msg.of(key, severity, hint=detail, detail=detail)
+            self._set_row(tool_name, Msg.of("tool_name_status", name=tool_name, status=status),
+                          SEVERITY_TOKENS[severity])
 
         # Прогресс приходит на каждый чанк (16 КБ) — без троттлинга тысячи
         # перерисовок страницы тормозили бы весь интерфейс.
@@ -142,20 +183,10 @@ class ToolsController:
 
         def on_progress(pct: float | None) -> None:
             if throttle.should_emit(pct):
-                self._bus.emit(ToolProgressEvent(pct, True))
+                self._publish(progress=pct, progress_visible=True)
 
         def on_done(had_errors: bool, critical_err: str = "") -> None:
-            had_errors_box[0]   = had_errors
-            critical_err_box[0] = critical_err
-            self._bus.emit(ToolProgressEvent(None, False))
-            if critical_err:
-                self._bus.emit(ToolProgressMessageEvent(f"critical:{critical_err}", "error"))
-            elif had_errors:
-                self._bus.emit(ToolProgressMessageEvent("done_errors", "error"))
-            else:
-                self._bus.emit(ToolProgressMessageEvent("done_ok", "ok"))
-            self._btn_mode = "check"
-            self._bus.emit(ToolButtonStateEvent("check"))
+            result["had_errors"], result["critical"] = had_errors, critical_err
 
         await self._tools.update_all(
             self._specs, self._state, self._state.effective_proxy(),
@@ -168,12 +199,10 @@ class ToolsController:
         # и выбор управляемых копий должны попасть в состояние (и на диск), иначе
         # до следующей проверки запускались бы старые системные копии.
         await self.check_tools()
-        if had_errors_box[0] or critical_err_box[0]:
+        if result["critical"]:
             # Итог установки важнее итога перепроверки — не даём его затереть.
-            self._bus.emit(ToolProgressMessageEvent(
-                f"critical:{critical_err_box[0]}" if critical_err_box[0] else "done_errors",
-                "error"))
-
-    # ── Утилиты ───────────────────────────────────────────────────────────────
-
-
+            self._publish(message=Msg.of("status_critical", "error", err=result["critical"]))
+        elif result["had_errors"]:
+            self._publish(message=Msg.of("status_done_errors", "error"))
+        else:
+            self._publish(message=Msg.of("status_done_ok", "ok"))

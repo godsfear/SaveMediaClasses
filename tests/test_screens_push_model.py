@@ -77,3 +77,26 @@ def test_theme_change_from_toolbar_refreshes_color_editor(svc):
     screen.apply_theme(svc.state.theme)        # ThemeChangedEvent → ThemeController
     expected = getattr(svc.state.theme_light, row.field_key).upper().lstrip("#")
     assert row._field.value == expected
+
+
+def test_language_change_keeps_tools_panel_mode_and_translates_rows(svc):
+    from config import VersionError
+    from events import Msg, ToolRow, ToolsPanelState, ToolsPanelStateEvent
+    from i18n import Locale
+
+    svc.state.language = "ru"
+    screen = SettingsScreen(_page(), svc)
+    svc.bus.emit(ToolsPanelStateEvent(ToolsPanelState(
+        mode="update", message=Msg.of("status_updates", "warning"),
+        rows=(("ffmpeg", ToolRow(Msg.of("tool_versions", name="ffmpeg",
+                                        loc=VersionError.MISSING, rem="7.1"))),))))
+    ru = Locale.load("ru")
+    assert screen.update_btn_text.value == ru.btn_update
+
+    svc.state.language = "en"
+    screen.rebuild_for_language()
+
+    en = Locale.load("en")
+    assert screen.update_btn_text.value == en.btn_update       # режим «Обновить» сохранён
+    assert screen.progress_text.value == en.status_updates
+    assert en.tool_status_missing in screen._tool_status["ffmpeg"].value

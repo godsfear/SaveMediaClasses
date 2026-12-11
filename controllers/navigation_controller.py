@@ -269,7 +269,6 @@ class NavigationController(I18nTarget):
         self._main.layout.visible     = False
         self._history.layout.visible  = False
         self._settings.layout.visible = True
-        self._settings.reapply_restored()
         s = Locale.load(self._svc.state.language)
         self._page.appbar = self._make_appbar(s.appbar_settings, root=False)
         self._page.bottom_appbar.content = self.settings_status_container

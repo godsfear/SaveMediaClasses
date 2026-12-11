@@ -3,7 +3,7 @@ import flet as ft
 
 from ui_utils import bind_field
 from config import (
-    THEME_FIELDS, THEME_GROUPS, SEVERITY_TOKENS, TOOL_STATUS_TOKENS,
+    THEME_FIELDS, THEME_GROUPS,
     COOKIE_BROWSERS, ThemeConfig, NamedTheme,
     hex_to_flet, safe_str, severity_color,
     normalize_proxy,
@@ -14,11 +14,7 @@ from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
 from screens.color_row import ColorRow
 from events import (
-    ToolsRestoredEvent, ToolsActionRequestedEvent,
-    ToolVersionLocalEvent, ToolVersionRemoteEvent,
-    ToolButtonStateEvent,
-    ToolProgressEvent, ToolProgressMessageEvent,
-    ToolInstallStatusEvent,
+    Msg, ToolsActionRequestedEvent, ToolsPanelState, ToolsPanelStateEvent,
     SettingsChangedEvent, ThemeChangedEvent, LanguageChangedEvent,
     CookiesChangedEvent, AppClosingEvent,
 )
@@ -66,9 +62,8 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self._db          = svc.db
 
         self._s: Strings = Locale.load(self._state.language)
-        # Последнее ToolsRestoredEvent — повторно показывается при входе в
-        # настройки (reapply_restored вызывает навигация).
-        self._last_restored: ToolsRestoredEvent | None = None
+        # Последнее состояние панели инструментов — рисуется целиком (см. ToolsController).
+        self._panel = ToolsPanelState()
 
         self._build_widgets()
         self._bind_fields()
@@ -77,13 +72,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self._build_layout()
 
         self._unsubs = [
-            self._bus.on(ToolsRestoredEvent,       self._on_tools_restored),
-            self._bus.on(ToolVersionLocalEvent,    self._on_tool_local),
-            self._bus.on(ToolVersionRemoteEvent,   self._on_tool_remote),
-            self._bus.on(ToolButtonStateEvent,     self._on_btn_state),
-            self._bus.on(ToolProgressEvent,        self._on_progress),
-            self._bus.on(ToolProgressMessageEvent, self._on_progress_msg),
-            self._bus.on(ToolInstallStatusEvent,   self._on_install_status),
+            self._bus.on(ToolsPanelStateEvent,     self._on_panel_state),
             self._bus.on(AppClosingEvent,          lambda e: self.dispose()),
         ]
 
@@ -175,9 +164,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self._rebuild_mode_buttons()
         # Статусы инструментов и строка прогресса: перекрасить по их последним
         # токенам/severity из новой палитры (семантика цвета сохраняется).
-        for name, token in self._tool_tokens.items():
-            self._color_tool(name, token)
-        self.progress_text.color = severity_color(t, self._progress_severity)
+        self._render_tools_panel(update=False)   # цвета строк — из новой палитры
         # Редактор цветов показывает активную палитру: при ЛЮБОЙ смене темы
         # (в т.ч. переключателем на панели) — её значения, а не прежней.
         self.refresh_theme_fields()
@@ -272,16 +259,8 @@ class SettingsScreen(ThemeTarget, I18nTarget):
                     color=hex_to_flet(self._state.theme.text_muted_color),
                     size=13, weight=ft.FontWeight.BOLD,
                 )
-        # Токен цвета каждой строки статуса (по последнему событию): apply_theme
-        # перекрашивает строки из новой палитры, не теряя их семантику.
-        self._tool_tokens: dict[str, str] = {
-            name: "text_muted_color" for name in self._tool_status
-        }
-
-        # progress_text НЕ регистрируется в теме: его цвет несёт severity
-        # последнего сообщения, а не токен progress_color. Запоминаем severity
-        # и перекрашиваем в apply_theme.
-        self._progress_severity = "ok"
+        # progress_text НЕ регистрируется в теме: его цвет — severity сообщения
+        # панели (перекрашивается при отрисовке панели).
         self.progress_text = ft.Text(
             s.status_waiting, size=12,
             color=severity_color(self._state.theme, "ok"),
@@ -644,148 +623,50 @@ class SettingsScreen(ThemeTarget, I18nTarget):
                                            COOKIE_BROWSERS):
             opt.text = getattr(s, label_key)
 
-        # Состояние-зависимые подписи.
+        # Состояние-зависимые подписи — из последнего состояния, а не «по умолчанию».
         self._rebuild_mode_buttons()
-        self.update_btn_text.value = s.btn_check
-        self.progress_text.value   = s.status_waiting
+        self._render_tools_panel(update=False)
 
     # ── Инструменты ───────────────────────────────────────────────────────────
 
-    def reapply_restored(self) -> None:
-        """Повторно показать восстановленное состояние версий (зовёт навигация
-        при входе в настройки — промежуточные события могли его перетереть)."""
-        if self._last_restored is not None:
-            self._on_tools_restored(self._last_restored)
+    def _on_panel_state(self, e: ToolsPanelStateEvent) -> None:
+        self._panel = e.state
+        self._render_tools_panel()
 
-    def _on_tools_restored(self, e: ToolsRestoredEvent) -> None:
-        self._last_restored = e
-        s = self._s
-        t = self._state.theme
+    def _text(self, msg: Msg) -> str:
+        """Перевести сообщение панели: параметры-версии и вложенные Msg тоже."""
+        params = {}
+        for name, value in msg.params:
+            if isinstance(value, Msg):
+                value = self._text(value)
+            elif isinstance(value, VersionError):
+                value = _resolve_version(value, self._s)
+            params[name] = value
+        return self._s.fmt(msg.key, **params)
+
+    def _render_tools_panel(self, update: bool = True) -> None:
+        """Нарисовать последнее состояние панели — кнопку, статус, прогресс,
+        строки инструментов — на текущем языке и в текущей палитре."""
+        st, s, t = self._panel, self._s, self._state.theme
+        icon, label = {
+            "check":    (ft.Icons.REFRESH_ROUNDED,      s.btn_check),
+            "update":   (ft.Icons.DOWNLOAD_ROUNDED,     s.btn_update),
+            "checking": (ft.Icons.REFRESH_ROUNDED,      s.btn_checking),
+            "updating": (ft.Icons.HOURGLASS_TOP_ROUNDED, s.btn_updating),
+        }[st.mode]
+        self.update_btn.disabled   = st.busy
+        self.update_btn_icon.name  = icon
+        self.update_btn_text.value = label
+        self.progress_bar.visible  = st.progress_visible
+        self.progress_bar.value    = st.progress
+        self.progress_text.value   = self._text(st.message)
+        self.progress_text.color   = severity_color(t, st.message.severity)
         for name, widget in self._tool_status.items():
-            info = e.versions.get(name)
-            if info:
-                widget.value = s.fmt("tool_versions",
-                                     name=name,
-                                     loc=_resolve_version(info.current, s),
-                                     rem=_resolve_version(info.latest, s))
-                self._color_tool(name, TOOL_STATUS_TOKENS.get(info.status, "text_muted_color"))
-            else:
-                widget.value = s.fmt("tool_dash", name=name)
-                self._color_tool(name, "text_muted_color")
-
-        if e.needs_update:
-            self.update_btn_text.value = s.btn_update
-            self.update_btn_icon.name  = ft.Icons.DOWNLOAD_ROUNDED
-            self.progress_text.value   = s.fmt("status_has_updates", mins=e.mins_until_check)
-            self._progress_severity    = "warning"
-        else:
-            self.update_btn_text.value = s.btn_check
-            self.update_btn_icon.name  = ft.Icons.REFRESH_ROUNDED
-            self.progress_text.value   = s.fmt("status_all_ok", mins=e.mins_until_check)
-            self._progress_severity    = "ok"
-        self.progress_text.color = severity_color(t, self._progress_severity)
-        self._safe_update()
-
-    # ── Обработчики событий шины (инструменты) ───────────────────────────────
-
-    def _on_tool_local(self, e: ToolVersionLocalEvent) -> None:
-        s = self._s
-        widget = self._tool_widget(e.tool_name)
-        if widget is None:
-            return
-        widget.value = s.fmt("tool_querying", name=e.tool_name, loc=_resolve_version(e.local_version, s))
-        self._color_tool(e.tool_name, "text_muted_color")
-        widget.update()
-
-    def _on_tool_remote(self, e: ToolVersionRemoteEvent) -> None:
-        s = self._s
-        widget = self._tool_widget(e.tool_name)
-        if widget is None:
-            return
-        widget.value = s.fmt("tool_versions", name=e.tool_name,
-                             loc=_resolve_version(e.local_version, s),
-                             rem=_resolve_version(e.remote_version, s))
-        self._color_tool(e.tool_name, TOOL_STATUS_TOKENS.get(e.status, "text_muted_color"))
-        widget.update()
-
-    def _on_btn_state(self, e: ToolButtonStateEvent) -> None:
-        s = self._s
-        if e.mode == "check":
-            self.update_btn.disabled   = False
-            self.update_btn_icon.name  = ft.Icons.REFRESH_ROUNDED
-            self.update_btn_text.value = s.btn_check
-        elif e.mode == "update":
-            self.update_btn.disabled   = False
-            self.update_btn_icon.name  = ft.Icons.DOWNLOAD_ROUNDED
-            self.update_btn_text.value = s.btn_update
-        elif e.mode == "checking":
-            self.update_btn.disabled   = True
-            self.update_btn_text.value = s.btn_checking
-        elif e.mode == "updating":
-            self.update_btn.disabled   = True
-            self.update_btn_icon.name  = ft.Icons.HOURGLASS_TOP_ROUNDED
-            self.update_btn_text.value = s.btn_updating
-        self.update_btn_text.update()
-        self.update_btn_icon.update()
-        self.update_btn.update()
-
-    def _on_progress(self, e: ToolProgressEvent) -> None:
-        self.progress_bar.visible = e.visible
-        self.progress_bar.value   = e.pct
-        self._safe_update()
-
-    def _on_progress_msg(self, e: ToolProgressMessageEvent) -> None:
-        s = self._s
-        # Текст — перевод ключа; цвет — severity события через токены темы.
-        msg_map = {
-            "checking":    s.status_checking,
-            "prep":        s.status_prep,
-            "updates":     s.status_updates,
-            "ok":          s.status_ok,
-            "done_ok":     s.status_done_ok,
-            "done_errors": s.status_done_errors,
-            "busy":        s.update_busy,
-        }
-        if e.key in msg_map:
-            text = msg_map[e.key]
-        elif e.key.startswith("critical:"):
-            text = s.fmt("status_critical", err=e.key[len("critical:"):])
-        else:
-            text = e.key
-        self.progress_text.value = text
-        self._progress_severity  = e.severity
-        self.progress_text.color = severity_color(self._state.theme, e.severity)
-        self._safe_update()
-
-    def _on_install_status(self, e: ToolInstallStatusEvent) -> None:
-        s = self._s
-        widget = self._tool_widget(e.tool_name)
-        if widget is None:
-            return
-        if e.code == "downloading":
-            widget.value = f"{e.tool_name}: {s.tool_update_downloading}"
-            severity = "warning"
-        elif e.code == "ok":
-            widget.value = f"{e.tool_name}: {s.tool_update_ok}"
-            severity = "ok"
-        elif e.code == "manual":
-            widget.value = f"{e.tool_name}: {s.fmt('tool_update_manual', hint=e.detail)}"
-            severity = "warning"
-        else:
-            widget.value = f"{e.tool_name}: {s.fmt('tool_update_error', detail=e.detail)}"
-            severity = "error"
-        self._color_tool(e.tool_name, SEVERITY_TOKENS[severity])
-        self._safe_update()
-
-    def _tool_widget(self, name: str) -> ft.Text | None:
-        return self._tool_status.get(name)
-
-    def _color_tool(self, name: str, token: str) -> None:
-        """Запомнить токен цвета строки инструмента и применить его из активной темы."""
-        self._tool_tokens[name] = token
-        widget = self._tool_status.get(name)
-        if widget is not None:
-            widget.color = hex_to_flet(getattr(self._state.theme, token))
+            row = st.row(name)
+            widget.value = self._text(row.msg) if row else s.fmt("tool_dash", name=name)
+            widget.color = hex_to_flet(getattr(t, row.token if row else "text_muted_color"))
+        if update:
+            self._safe_update()
 
     # ── Обработчик кнопки — публикует намерение (маршрутизирует ToolsController) ──
 

@@ -1,66 +1,102 @@
-"""ToolsController: обновление инструментов — защита загрузок и итог после ошибок."""
+"""ToolsController: единое состояние панели, защита загрузок, итог после ошибок."""
 
 import asyncio
 from types import SimpleNamespace
 
-from events import EventBus, ToolProgressMessageEvent
+from config import VersionState
+from events import EventBus, ToolsPanelStateEvent, ToolsRestoredEvent
 from state import AppState
 from controllers.tools_controller import ToolsController
 
 
 class FakeTools:
     is_checking = False
-    needs_update = False
 
-    def __init__(self, had_errors=False):
+    def __init__(self, had_errors=False, needs_update=False, has_results=True):
         self.had_errors = had_errors
+        self.needs_update = needs_update
+        self.has_results = has_results
         self.calls = []
 
     async def update_all(self, specs, state, proxy, on_status, on_progress, on_done):
         self.calls.append("update")
+        on_status("ffmpeg", "error" if self.had_errors else "ok", "boom")
         on_done(self.had_errors)
 
     async def check_all(self, *args, **kwargs):
         self.calls.append("check")
+        self.has_results = True
 
 
 def _controller(tools, running=False):
-    bus, messages = EventBus(), []
-    bus.on(ToolProgressMessageEvent, lambda e: messages.append(e.key))
+    bus, panels = EventBus(), []
+    bus.on(ToolsPanelStateEvent, lambda e: panels.append(e.state))
     svc = SimpleNamespace(
         tools=tools, tool_resolver=SimpleNamespace(managed_overrides=["ffmpeg"]),
         state=AppState(), bus=bus,
         downloads=SimpleNamespace(has_running_processes=lambda: running))
-    return ToolsController(svc, task_runner=lambda *a: None), messages, svc
+    return ToolsController(svc, task_runner=lambda *a: None), panels, svc
 
 
 def test_update_refused_while_downloads_or_seeds_run():
     tools = FakeTools()
-    ctrl, messages, _ = _controller(tools, running=True)
+    ctrl, panels, _ = _controller(tools, running=True)
     asyncio.run(ctrl._update_tools())
-    assert tools.calls == [] and messages == ["busy"]
+    assert tools.calls == [] and panels[-1].message.key == "update_busy"
 
 
 def test_partial_failure_still_rechecks_and_keeps_error_summary():
     tools = FakeTools(had_errors=True)
-    ctrl, messages, svc = _controller(tools)
+    ctrl, panels, svc = _controller(tools)
     asyncio.run(ctrl._update_tools())
-    assert tools.calls == ["update", "check"]           # перепроверка всегда
-    assert messages[-1] == "done_errors"                # итог установки не затёрт
-    assert svc.state.managed_overrides == ["ffmpeg"]    # выбор копий сохранён
+    assert tools.calls == ["update", "check"]                # перепроверка всегда
+    assert panels[-1].message.key == "status_done_errors"     # итог установки не затёрт
+    assert svc.state.managed_overrides == ["ffmpeg"]          # выбор копий сохранён
+    row = panels[-1].row("ffmpeg")
+    assert row.msg.key == "tool_name_status" and row.token == "status_error_color"
 
 
 def test_install_progress_is_throttled():
-    from events import ToolProgressEvent
-
     class ChunkyTools(FakeTools):
         async def update_all(self, specs, state, proxy, on_status, on_progress, on_done):
             for i in range(1, 6001):                 # ~100 МБ чанками по 16 КБ
                 on_progress(i / 6000)
             on_done(False)
 
-    ctrl, _messages, svc = _controller(ChunkyTools())
-    progress = []
-    svc.bus.on(ToolProgressEvent, progress.append)
+    ctrl, panels, _ = _controller(ChunkyTools())
     asyncio.run(ctrl._update_tools())
-    assert len(progress) < 130                       # ~100 шагов по 1% + края
+    assert len(panels) < 130                         # ~100 шагов по 1% + края
+
+
+def test_double_click_starts_one_operation():
+    """busy ставится синхронно до первого await — второй клик игнорируется."""
+    started = []
+
+    class SlowTools(FakeTools):
+        async def check_all(self, *args, **kwargs):
+            started.append(1)
+            await asyncio.sleep(0.05)
+
+    ctrl, _panels, _ = _controller(SlowTools())
+
+    async def scenario():
+        await asyncio.gather(ctrl.handle_button_click(), ctrl.handle_button_click())
+
+    asyncio.run(scenario())
+    assert started == [1]
+
+
+def test_restored_update_mode_checks_before_updating():
+    """После перезапуска «Обновить» восстановлено из кэша: у движка нет
+    результатов — сначала проверка, затем установка (раньше кнопка с надписью
+    «Обновить» только проверяла, а установка не находила, что ставить)."""
+    tools = FakeTools(needs_update=True, has_results=False)
+    ctrl, panels, svc = _controller(tools)
+    svc.bus.emit(ToolsRestoredEvent(
+        needs_update=True, mins_until_check=30,
+        versions={"ffmpeg": VersionState("7.0", "7.1", "outdated")}))
+    assert panels[-1].mode == "update"
+
+    asyncio.run(ctrl.handle_button_click())
+
+    assert tools.calls == ["check", "update", "check"]

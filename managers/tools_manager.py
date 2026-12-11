@@ -97,6 +97,9 @@ class ToolsManager:
         self._needs_update: dict[str, bool] = {}
         self._locations: dict[str, ToolLocation] = {}
         self._remote_versions: dict[str, str] = {}
+        # Есть результат проверки в ЭТОЙ сессии (после перезапуска «нужно
+        # обновить» известно только из кэша — ставить по нему нечего).
+        self._has_results = False
 
     # ── Состояние ─────────────────────────────────────────────────────────────
 
@@ -104,6 +107,10 @@ class ToolsManager:
     def is_checking(self) -> bool:
         """True пока выполняется check_all() — для блокировки повторного запуска."""
         return self._checking
+
+    @property
+    def has_results(self) -> bool:
+        return self._has_results
 
     @property
     def needs_update(self) -> bool:
@@ -218,6 +225,7 @@ class ToolsManager:
                             tool_needs = True
                     self._needs_update[spec.name] = tool_needs
             self._locations = locations
+            self._has_results = True
         finally:
             self._checking = False
 
