@@ -248,7 +248,8 @@ def test_cancel_during_process_start_still_kills_process(paths, monkeypatch):
         return FakeProc()
 
     monkeypatch.setattr(providers_module.asyncio, "create_subprocess_exec", fake_exec)
-    monkeypatch.setattr(providers_module, "request_kill_tree", kills.append)
+    monkeypatch.setattr(providers_module, "request_kill_tree",
+                        lambda pid: kills.append(pid) or True)
 
     asyncio.run(provider.run(["yt-dlp.exe"], lambda line: None, lambda rc: None))
 
@@ -483,3 +484,13 @@ def test_queued_aria2_download_temp_dir_is_known_before_start(paths):
     p = Aria2cProvider(paths)
     s = snap("https://ex.com/big.iso", download_path="C:/dl")
     assert p.temp_dir_for(s) == Aria2cProvider.part_dir_for(s) != ""
+
+
+def test_cancel_falls_back_to_terminate_when_kill_tree_cannot_start(paths, monkeypatch):
+    provider = YtDlpProvider(paths, FakeResolver())
+    terminated = []
+    provider._proc = SimpleNamespace(pid=77, returncode=None,
+                                     terminate=lambda: terminated.append(77))
+    monkeypatch.setattr(providers_module, "request_kill_tree", lambda pid: False)
+    provider.cancel()
+    assert terminated == [77]

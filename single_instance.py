@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 
-MUTEX_NAME = "Local\\SaveMedia"
+MUTEX_PREFIX = "Local\\SaveMedia-"
 # Класс окна Flutter-раннера Windows: по одному заголовку можно было бы
 # поднять, например, окно Проводника с папкой «SaveMedia».
 _FLUTTER_WINDOW_CLASS = "FLUTTER_RUNNER_WIN32_WINDOW"
@@ -21,7 +21,15 @@ _ERROR_ALREADY_EXISTS = 183
 _handle = None
 
 
-def acquire(name: str = MUTEX_NAME) -> bool:
+def mutex_name(data_dir) -> str:
+    """Имя mutex — по папке данных: защищать надо одну БД и один config.json,
+    а копия из исходников (своя папка данных) рядом с установленной — законна."""
+    import hashlib
+    digest = hashlib.sha1(str(data_dir).casefold().encode("utf-8")).hexdigest()[:12]
+    return MUTEX_PREFIX + digest
+
+
+def acquire(name: str) -> bool:
     """Занять mutex экземпляра. False — его уже держит другой экземпляр.
     Не Windows — всегда True (защиты нет)."""
     global _handle

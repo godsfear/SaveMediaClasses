@@ -189,3 +189,13 @@ def test_offline_check_keeps_newer_managed_copy(tmp_path):
                                   on_local_version=lambda *a: None,
                                   on_remote_done=lambda *a: None))
     assert resolver.overrides == {"fake"}
+
+
+def test_parser_crash_is_one_binarys_call_error_not_whole_check(tmp_path):
+    class CrashingParser(FakeTool):
+        def parse_version(self, binary, output):
+            raise IndexError("unexpected output")
+
+    manager, local, remote = _check(CrashingParser(), tmp_path=tmp_path)
+    assert local == {"fake": VersionError.CALL_ERROR}
+    assert "fake" in remote                          # проверка дошла до конца

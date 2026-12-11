@@ -240,22 +240,23 @@ class ToolsManager:
         # (generic yt-dlp без Python упадёт с непонятной ошибкой вызова).
         if spec.missing_runtime():
             return VersionError.NEEDS_RUNTIME
+        # Любой сбой одного бинарника — его CALL_ERROR, а не обрыв всей проверки.
         try:
             result = await run_process(binary.version_probe.render(path),
                                        timeout=timeout, env=self._resolver.process_env())
-        except OSError:
+            if result.timed_out:
+                # Медленный старт (антивирус проверяет свежий exe, launcher pip/uv) —
+                # не поломка: TIMEOUT не ведёт к переустановке.
+                self._log.warning("Version probe timed out for %s at %s", binary.name, path)
+                return VersionError.TIMEOUT
+            if not result.ok:
+                self._log.warning("Version probe failed for %s at %s (code %s): %s",
+                                  binary.name, path, result.returncode, result.text())
+                return VersionError.CALL_ERROR
+            return spec.parse_version(binary, result.text()) or VersionError.CALL_ERROR
+        except Exception:
             self._log.exception("Failed to get local version for %s", binary.name)
             return VersionError.CALL_ERROR
-        if result.timed_out:
-            # Медленный старт (антивирус проверяет свежий exe, launcher pip/uv) —
-            # не поломка: TIMEOUT не ведёт к переустановке.
-            self._log.warning("Version probe timed out for %s at %s", binary.name, path)
-            return VersionError.TIMEOUT
-        if not result.ok:
-            self._log.warning("Version probe failed for %s at %s (code %s): %s",
-                              binary.name, path, result.returncode, result.text())
-            return VersionError.CALL_ERROR
-        return spec.parse_version(binary, result.text()) or VersionError.CALL_ERROR
 
     async def _fetch_remote(self, spec: ToolSpec, state: "AppState",
                             client: httpx.AsyncClient) -> str:
@@ -293,7 +294,7 @@ class ToolsManager:
             try:
                 run = await run_process(command, timeout=timeout,
                                         env=self._resolver.process_env())
-            except OSError:
+            except Exception:
                 self._log.warning("Package update check failed for %s", manager, exc_info=True)
                 continue
             if not run.ok:
@@ -400,7 +401,7 @@ class ToolsManager:
             env["HTTPS_PROXY"] = proxy_url
         try:
             run = await run_process(command, timeout=timeout, env=env)
-        except OSError:
+        except Exception:
             self._log.warning("System update failed for %s", spec.name, exc_info=True)
             return False
         if run.ok:

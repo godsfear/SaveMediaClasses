@@ -158,3 +158,23 @@ def test_deno_install_reuses_release_from_version_check(tmp_path, monkeypatch):
     asyncio.run(run())
     assert calls == [api]
     assert installed == [("https://dl/deno.zip", {"deno.exe"})]
+
+
+def test_release_without_tag_is_not_cached():
+    """Ответ без тега не «залипает»: установка спросит API снова."""
+    tool, calls = DenoTool(), []
+    answers = iter([(200, {"message": "no tag"}), (200, {"tag_name": "v2.9.9"})])
+
+    def handler(request):
+        calls.append(1)
+        status, body = next(answers)
+        return httpx.Response(status, text=_json.dumps(body))
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            assert await tool.release(client, "https://api/deno") is None
+            rel = await tool.release(client, "https://api/deno")
+            assert rel.tag == "v2.9.9"
+
+    asyncio.run(run())
+    assert len(calls) == 2

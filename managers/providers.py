@@ -197,7 +197,11 @@ class _SubprocessProvider:
             return
         # Дерево целиком (yt-dlp → ffmpeg/deno); без ожидания — вызывается из
         # синхронных обработчиков UI (пауза/отмена), цикл событий не блокируем.
-        request_kill_tree(self._proc.pid)
+        if not request_kill_tree(self._proc.pid):
+            try:
+                self._proc.terminate()      # хотя бы сам процесс
+            except ProcessLookupError:
+                pass
 
     async def run(self, cmd_args: list[str],
                   on_line: Callable[[str], None],

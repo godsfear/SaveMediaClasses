@@ -100,3 +100,13 @@ def test_restored_update_mode_checks_before_updating():
     asyncio.run(ctrl.handle_button_click())
 
     assert tools.calls == ["check", "update", "check"]
+
+
+def test_install_status_shown_for_every_binary_of_the_tool():
+    """ffmpeg и ffprobe ставятся одним архивом — статус в обеих строках."""
+    tools = FakeTools()
+    ctrl, panels, _ = _controller(tools)
+    asyncio.run(ctrl._update_tools())
+    install_rows = [p for p in panels
+                    if p.row("ffprobe") and p.row("ffprobe").msg.key == "tool_name_status"]
+    assert install_rows and install_rows[0].row("ffmpeg").msg.key == "tool_name_status"

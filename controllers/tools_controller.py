@@ -85,6 +85,10 @@ class ToolsController:
         return (Msg.of("tool_versions", name=binary, loc=loc, rem=rem),
                 TOOL_STATUS_TOKENS.get(status, _MUTED))
 
+    def _binaries_of(self, tool_name: str) -> list[str]:
+        spec = next((s for s in self._specs if s.name == tool_name), None)
+        return [b.name for b in spec.binaries(self._state)] if spec else [tool_name]
+
     def _idle(self, needs_update: bool, message: Msg) -> None:
         self._publish(mode="update" if needs_update else "check", message=message,
                       progress=None, progress_visible=False)
@@ -174,8 +178,11 @@ class ToolsController:
         def on_status(tool_name: str, code: str, detail: str) -> None:
             key, severity = _INSTALL_STATUS.get(code, _INSTALL_STATUS["error"])
             status = Msg.of(key, severity, hint=detail, detail=detail)
-            self._set_row(tool_name, Msg.of("tool_name_status", name=tool_name, status=status),
-                          SEVERITY_TOKENS[severity])
+            # Статус — у каждого бинарника инструмента (ffmpeg и ffprobe ставятся
+            # одним архивом), а не только у главного.
+            for binary in self._binaries_of(tool_name):
+                self._set_row(binary, Msg.of("tool_name_status", name=binary, status=status),
+                              SEVERITY_TOKENS[severity])
 
         # Прогресс приходит на каждый чанк (16 КБ) — без троттлинга тысячи
         # перерисовок страницы тормозили бы весь интерфейс.

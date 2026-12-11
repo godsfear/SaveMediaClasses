@@ -38,11 +38,16 @@ def window_event_visibility(ev: str) -> "bool | None":
     return None
 
 
+_FALLBACK_AREA = (0, 0, 1920, 1080)
+
+
 def monitor_work_area(geo) -> tuple[int, int, int, int] | None:
     """Рабочая область монитора, ближайшего к сохранённому окну (x, y, w, h);
-    None — не Windows или WinAPI недоступен (тогда окно не трогаем)."""
+    None — WinAPI недоступен (тогда окно не трогаем). Вне Windows мониторы
+    не опрашиваем — консервативная область 1920×1080 от начала координат,
+    чтобы окно с отключённого монитора не открылось за экраном."""
     if os.name != "nt":
-        return None
+        return _FALLBACK_AREA
     try:
         import ctypes
         from ctypes import wintypes
@@ -82,6 +87,7 @@ class WindowController:
         self._page = page
         self._svc  = svc
         self._log  = get_logger("app")
+        self._exit_dialog_open = False
 
     # ── Публичный API ─────────────────────────────────────────────────────────
 
@@ -146,10 +152,16 @@ class WindowController:
         if not self._svc.downloads.has_running_processes():
             await self.force_exit(None)
             return
+        if self._exit_dialog_open:          # повторный крестик — не плодим диалоги
+            return
         s = Locale.load(self._svc.state.language)
 
-        async def close_anyway(_e) -> None:
+        def dismiss(_e=None) -> None:
+            self._exit_dialog_open = False
             self._page.pop_dialog()
+
+        async def close_anyway(_e) -> None:
+            dismiss()
             await self.force_exit(None)
 
         dlg = ft.AlertDialog(
@@ -157,10 +169,11 @@ class WindowController:
             title=ft.Text(s.close_confirm_title),
             content=ft.Text(s.close_confirm_text, width=380),
             actions=[
-                ft.TextButton(s.btn_cancel, on_click=lambda _e: self._page.pop_dialog()),
+                ft.TextButton(s.btn_cancel, on_click=dismiss),
                 ft.TextButton(s.btn_exit_anyway, on_click=close_anyway),
             ],
         )
+        self._exit_dialog_open = True
         self._page.show_dialog(dlg)
 
     async def force_exit(self, _) -> None:

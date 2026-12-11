@@ -60,3 +60,21 @@ def test_exit_with_running_downloads_asks_first_and_cancel_keeps_window():
     asyncio.run(ctrl.request_exit())
     asyncio.run(page.dialogs[-1].actions[1].on_click(None))
     assert page.window.destroyed and closing
+
+
+def test_repeated_close_shows_one_dialog():
+    ctrl, page, _closing = _controller(running=True)
+    asyncio.run(ctrl.request_exit())
+    asyncio.run(ctrl.request_exit())
+    assert len(page.dialogs) == 1
+    page.dialogs[0].actions[0].on_click(None)             # «Отмена»
+    asyncio.run(ctrl.request_exit())
+    assert len(page.dialogs) == 1                          # снова можно спросить
+
+
+def test_non_windows_uses_conservative_area(monkeypatch):
+    import controllers.window_controller as wc
+    from config import WindowConfig
+    monkeypatch.setattr(wc.os, "name", "posix")
+    area = wc.monitor_work_area(WindowConfig(left=2560, top=0))
+    assert WindowConfig(left=2560, top=0).clamped_to(area).left == 1920 - 600

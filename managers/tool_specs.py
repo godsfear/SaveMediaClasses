@@ -287,7 +287,7 @@ class GitHubReleaseTool(BaseTool):
     «версии нет» и не «ассет не найден»."""
 
     def __init__(self) -> None:
-        self._releases: dict[str, Release | None] = {}
+        self._releases: dict[str, Release] = {}
 
     def tag_version(self, tag: str) -> Version:
         """Тег релиза → версия ('v2.1.4' → '2.1.4')."""
@@ -295,9 +295,13 @@ class GitHubReleaseTool(BaseTool):
 
     async def release(self, client: "httpx.AsyncClient", url: str,
                       refresh: bool = False) -> Release | None:
-        if refresh or url not in self._releases:
-            self._releases[url] = await latest_release(client, url)
-        return self._releases[url]
+        cached = None if refresh else self._releases.get(url)
+        if cached is not None:
+            return cached
+        rel = await latest_release(client, url)
+        if rel is not None:          # «ответ без тега» не кэшируем — спросим снова
+            self._releases[url] = rel
+        return rel
 
     async def fetch_remote_version(self, client: "httpx.AsyncClient", url: str) -> Version:
         rel = await self.release(client, url, refresh=True)

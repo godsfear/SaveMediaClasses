@@ -11,7 +11,7 @@ import single_instance
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows mutex")
 def test_second_process_sees_running_instance():
-    name = f"Local\\SaveMedia-test-{uuid.uuid4().hex}"
+    name = single_instance.mutex_name(f"test-{uuid.uuid4().hex}")
     assert single_instance.acquire(name) is True           # первый экземпляр
 
     probe = subprocess.run(
@@ -28,3 +28,12 @@ def test_non_windows_has_no_guard(monkeypatch):
     monkeypatch.setattr(single_instance.os, "name", "posix")
     assert single_instance.acquire("x") is True
     assert single_instance.activate_existing() is False
+
+
+def test_mutex_is_per_data_folder():
+    """Копия из исходников (своя папка данных) рядом с установленной — законна;
+    одна папка данных (одна БД, один config) — один экземпляр."""
+    a = single_instance.mutex_name("C:/Program Files/SaveMedia")
+    assert a == single_instance.mutex_name("c:/program files/savemedia")
+    assert a != single_instance.mutex_name("D:/src/savemedia")
+    assert a.startswith("Local\\SaveMedia-")

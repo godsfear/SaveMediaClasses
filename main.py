@@ -14,10 +14,10 @@ paths = AppPaths.detect()
 configure_logging(paths.log_file)
 Locale.configure(paths)
 
-# Второй экземпляр — поднять окно первого и выйти. os._exit, а не return:
+# Второй экземпляр (той же папки данных) — поднять окно первого и выйти. os._exit, а не return:
 # в сборке Python живёт внутри SaveMedia.exe с изначально скрытым окном —
 # без явного выхода остался бы невидимый процесс.
-if not single_instance.acquire():
+if not single_instance.acquire(single_instance.mutex_name(paths.data_dir)):
     if not single_instance.activate_existing():
         single_instance.show_message(Locale.load().already_running)
     os._exit(0)

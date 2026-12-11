@@ -73,9 +73,11 @@ async def run_process(cmd: Sequence[str], *, timeout: float,
     return ProcessResult(proc.returncode, output or b"", False)
 
 
-def request_kill_tree(pid: int) -> None:
+def request_kill_tree(pid: int) -> bool:
     """Начать убийство дерева процессов, НЕ дожидаясь (для синхронных
-    обработчиков UI: пауза/отмена не должны блокировать цикл событий)."""
+    обработчиков UI: пауза/отмена не должны блокировать цикл событий).
+    False — убийство даже не началось (taskkill не запустился): вызывающему
+    нужен запасной путь."""
     try:
         if os.name == "nt":
             subprocess.Popen(["taskkill", "/F", "/T", "/PID", str(pid)],
@@ -83,8 +85,10 @@ def request_kill_tree(pid: int) -> None:
                              stdin=subprocess.DEVNULL, **platform_kwargs())
         else:
             os.killpg(os.getpgid(pid), signal.SIGTERM)
+        return True
     except (OSError, ProcessLookupError):
-        _log.debug("Failed to kill process tree %s", pid, exc_info=True)
+        _log.warning("Failed to kill process tree %s", pid, exc_info=True)
+        return False
 
 
 async def kill_tree(proc: asyncio.subprocess.Process) -> None:
