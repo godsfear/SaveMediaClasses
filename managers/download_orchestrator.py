@@ -23,7 +23,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from app_logging import get_logger
 from config import download_display_name
-from events import DownloadAcceptedEvent, ResumeDownloadEvent
+from events import DownloadAcceptedEvent, ResumeDownloadEvent, StatusMessageEvent
+from i18n import Locale
 from managers.providers import (
     PROVIDERS, DEFAULT_PROVIDER, Aria2cProvider,
     resolve_provider_for_url, torrent_name,
@@ -33,7 +34,7 @@ from managers.snapshot import DownloadSnapshot
 if TYPE_CHECKING:
     from events import EventBus
     from managers.download_manager import DownloadManager
-    from managers.download_repository import DownloadRepository
+    from managers.download_repository import DownloadRecord, DownloadRepository
     from managers.thumbnails import ThumbnailService
     from state import AppState
 
@@ -43,6 +44,16 @@ if TYPE_CHECKING:
 # они не влияют; формат, путь и шаблоны остаются из исходного снимка.
 _LIVE_RETRY_FIELDS = ("proxy_enabled", "proxy_address",
                       "cookies_enabled", "cookies_browser", "cookies_flag")
+
+
+@dataclass(frozen=True)
+class BatchOutcome:
+    """Итог пакетного запуска. proxy_refused_tool — провайдер, которому
+    отказали из-за прокси (непусто, если хотя бы одна ссылка не пошла по этой
+    причине) — чтобы экран назвал настоящую причину, а не «неверный URL»."""
+    started:  int
+    leftover: list[str]
+    proxy_refused_tool: str = ""
 
 
 @dataclass(frozen=True)
@@ -117,11 +128,11 @@ class DownloadOrchestrator:
         """Запуск после подтверждения повтора — проверка истории пропускается."""
         return self._start(url, self.resolve_tool(url, selected))
 
-    def submit_batch(self, urls: list[str], selected: str) -> tuple[int, list[str]]:
+    def submit_batch(self, urls: list[str], selected: str) -> BatchOutcome:
         """Пачка ссылок: запускаем валидные, остальные возвращаем как leftover.
         Проверку повтора по истории в пакете не делаем — N подтверждений подряд
         хуже, чем повторная загрузка."""
-        started, leftover = 0, []
+        started, leftover, proxy_refused = 0, [], ""
         for url in urls:
             tool = self.resolve_tool(url, selected)
             if (self._dm.at_capacity
@@ -130,12 +141,15 @@ class DownloadOrchestrator:
                 leftover.append(url)
                 continue
             snapshot = DownloadSnapshot.from_state(self._state, url)
-            if (not PROVIDERS[tool].supports_proxy(snapshot.proxy_url)
-                    or self.launch(snapshot, tool, self.download_name(url)) is None):
+            if not PROVIDERS[tool].supports_proxy(snapshot.proxy_url):
+                leftover.append(url)
+                proxy_refused = tool
+                continue
+            if self.launch(snapshot, tool, self.download_name(url)) is None:
                 leftover.append(url)
                 continue
             started += 1
-        return started, leftover
+        return BatchOutcome(started, leftover, proxy_refused)
 
     def _start(self, url: str, tool: str) -> SubmitOutcome:
         snapshot = DownloadSnapshot.from_state(self._state, url)
@@ -188,6 +202,12 @@ class DownloadOrchestrator:
             self._log.warning("Failed to rebuild snapshot for resume: %s", e.url, exc_info=True)
             snapshot = current
         tool = e.source if e.source in PROVIDERS else DEFAULT_PROVIDER
+        if not PROVIDERS[tool].supports_proxy(snapshot.proxy_url):
+            # Запись остаётся «незавершённой»: после смены прокси её можно
+            # возобновить (докачка из той же .part).
+            self._log.warning("Resume refused, %s cannot use proxy %s", tool, snapshot.proxy_url)
+            self._report_proxy_refusal(tool)
+            return
         if self.launch(snapshot, tool, e.title or self.download_name(e.url)) is None:
             # exe не найден — прежняя запись остаётся в истории.
             self._log.warning("Resume failed, %s executable not found: %s", tool, e.url)
@@ -195,6 +215,30 @@ class DownloadOrchestrator:
         # Старую запись заменила новая (новый task_id) — не плодим дубли.
         if self._db is not None:
             self._db.delete(e.task_id)
+
+    # ── Раздача ───────────────────────────────────────────────────────────────
+
+    def seed(self, rec: "DownloadRecord") -> SubmitOutcome:
+        """Запустить раздачу скачанного торрента фоном с тем же task_id (запись
+        перейдёт в 'seeding'). Снимок — из params, но прокси/cookies текущие
+        (как у повтора); контент ищется там, где он реально лежит (при конфликте
+        имён — «name (N)»), а не в исходной папке загрузки."""
+        tool = rec.source if rec.source in PROVIDERS else "aria2c"
+        current = DownloadSnapshot.from_state(self._state, rec.url)
+        snapshot = DownloadSnapshot.from_params(rec.url, rec.params)
+        snapshot = replace(
+            snapshot, **{f: getattr(current, f) for f in _LIVE_RETRY_FIELDS},
+            seed=True, aria2_seed_args=self._state.aria2c.parameters.seed,
+            download_path=Aria2cProvider.seed_dir(snapshot.download_path, rec.file_path))
+        if not PROVIDERS[tool].supports_proxy(snapshot.proxy_url):
+            return SubmitOutcome("proxy_unsupported", tool=tool)
+        if self._dm.add(snapshot, provider_key=tool, task_id=rec.task_id) is None:
+            return SubmitOutcome("no_exe", tool=tool)
+        return SubmitOutcome("started", task_id=rec.task_id, tool=tool)
+
+    def _report_proxy_refusal(self, tool: str) -> None:
+        s = Locale.load(self._state.language)
+        self._bus.emit(StatusMessageEvent(s.fmt("err_proxy_unsupported", tool=tool), "error"))
 
     # ── Обслуживание ──────────────────────────────────────────────────────────
 

@@ -114,25 +114,26 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self.aria2_download_input.value  = s.aria2c.download_url
         self.language_dropdown.value           = s.language
 
-    def _validate_proxy_field(self) -> str:
-        """Нормализованный адрес из поля; '' — адрес пуст или невалиден (под
-        полем — текст ошибки). Пустой не принимаем: включённый прокси без
-        адреса молча пустил бы трафик мимо него."""
+    def _validate_proxy_field(self) -> str | None:
+        """Нормализованный адрес из поля или None — не годится (под полем —
+        текст ошибки). Пустой допустим, только пока прокси выключен: включённый
+        прокси без адреса молча пустил бы трафик мимо него."""
         try:
             proxy = normalize_proxy(self.proxy_input.value)
-            error = None if proxy else self._s.proxy_required
+            error = (self._s.proxy_required
+                     if not proxy and self._state.proxy_enabled else None)
         except ValueError:
             proxy, error = "", self._s.proxy_invalid
         if self.proxy_input.error != error:
             self.proxy_input.error = error
             self._safe_update()
-        return proxy
+        return None if error else proxy
 
     def sync_to_state(self) -> None:
         s = self._state
         p = s.ytdlp.parameters
         proxy = self._validate_proxy_field()
-        if proxy:                       # невалидный/пустой адрес в state не попадает
+        if proxy is not None:           # негодный адрес в state не попадает
             s.proxy_address = proxy
         parallel = self.max_parallel_dropdown.value
         if parallel and str(parallel).isdigit():

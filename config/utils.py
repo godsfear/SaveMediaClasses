@@ -93,8 +93,11 @@ def get_fallback_bool(source_dict: Dict[str, Any], key: str, default_bool: bool)
     return default_bool if val is None or val == "" else bool(val)
 
 
-# Схемы прокси, которые понимают и httpx (с socksio), и yt-dlp.
-PROXY_SCHEMES = ("http", "https", "socks5", "socks5h")
+# Схемы прокси. http/https/socks5/socks5h понимают все (httpx с socksio и
+# yt-dlp); socks4/socks4a — только yt-dlp: сетевые запросы приложения (версии,
+# обновление, превью) с ними сообщат ошибку, aria2c откажет (supports_proxy).
+# Отбрасывать socks4 нельзя: у кого yt-dlp качал через него, остались бы без прокси.
+PROXY_SCHEMES = ("http", "https", "socks5", "socks5h", "socks4", "socks4a")
 
 
 def normalize_proxy(raw: str) -> str:
@@ -113,8 +116,11 @@ def normalize_proxy(raw: str) -> str:
     scheme = parts.scheme.lower()
     if scheme not in PROXY_SCHEMES:
         raise ValueError(f"unsupported proxy scheme: {parts.scheme}")
-    if not parts.hostname:
+    host = parts.hostname
+    if not host:
         raise ValueError("proxy host is empty")
+    if any(c.isspace() or c in "\\/@?#" for c in host):
+        raise ValueError(f"invalid proxy host: {host!r}")
     _ = parts.port                    # ValueError, если порт не число/вне диапазона
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValueError("proxy address must be scheme://[user:pass@]host[:port]")

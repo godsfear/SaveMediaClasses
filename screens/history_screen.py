@@ -15,7 +15,6 @@ from config import (
 )
 from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
-from dataclasses import replace
 from ui_utils import fmt_ts, fmt_duration, open_path
 
 from events import (
@@ -24,9 +23,7 @@ from events import (
     StatusMessageEvent,
 )
 from i18n import Locale, Strings
-from managers.snapshot import DownloadSnapshot
 from managers.download_repository import DownloadRecord, DownloadRepository
-from managers.providers import Aria2cProvider
 from services import Services
 
 # Карта статус → токен темы живёт в config (DOWNLOAD_STATUS_TOKENS);
@@ -66,6 +63,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self._page           = page
         self._db             = svc.db
         self._dm             = svc.dm
+        self._downloads      = svc.downloads
         self._state          = svc.state
         self._bus            = svc.bus
         self._safe_update    = svc.safe_update
@@ -500,17 +498,16 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         ))
 
     def _seed_start(self, rec: DownloadRecord) -> None:
-        """Запустить раздачу торрента фоном: реконструируем снимок в seed-режиме и
-        отдаём в менеджер с тем же task_id (запись перейдёт в статус 'seeding').
-        Карточки на главном экране нет — статусом управляет эта кнопка."""
-        snapshot = DownloadSnapshot.from_params(rec.url, rec.params)
-        # Контент ищется по имени из торрента там, где он реально лежит (при
-        # конфликте имён — в «name (N)»), а не в исходной папке загрузки.
-        snapshot = replace(
-            snapshot, seed=True, aria2_seed_args=self._state.aria2c.parameters.seed,
-            download_path=Aria2cProvider.seed_dir(snapshot.download_path, rec.file_path))
-        tool = rec.source or "aria2c"
-        self._dm.add(snapshot, provider_key=tool, task_id=rec.task_id)
+        """Запустить раздачу фоном (оркестратор). Карточки на главном экране
+        нет — статусом управляет эта кнопка, отказ — строкой статуса."""
+        outcome = self._downloads.seed(rec)
+        s = self._s()
+        if outcome.status == "proxy_unsupported":
+            self._bus.emit(StatusMessageEvent(
+                s.fmt("err_proxy_unsupported", tool=outcome.tool), "error"))
+        elif outcome.status == "no_exe":
+            self._bus.emit(StatusMessageEvent(
+                s.fmt("status_tool_missing", tool=outcome.tool), "warning"))
         self.refresh()
 
     def _seed_stop(self, rec: DownloadRecord) -> None:

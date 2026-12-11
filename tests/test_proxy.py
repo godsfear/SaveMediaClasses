@@ -1,18 +1,23 @@
 """Прокси: один нормализованный адрес на всё приложение, без «тихого» обхода."""
 
 import asyncio
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from config import normalize_proxy
-from events import EventBus, ToolButtonStateEvent, ToolProgressMessageEvent
+from events import (
+    EventBus, ResumeDownloadEvent, StatusMessageEvent, ToolButtonStateEvent,
+    ToolProgressMessageEvent,
+)
+from managers.download_repository import DownloadRecord
 from managers.config_manager import ConfigManager
 from managers.providers import Aria2cProvider, YtDlpProvider
 from managers.snapshot import DownloadSnapshot
 from state import AppState
-from tests.test_orchestrator import FakeDM, make_orch
+from tests.fakes import FakeDB, FakeDM, make_orch
 
 
 @pytest.mark.parametrize("raw,expected", [
@@ -23,14 +28,16 @@ from tests.test_orchestrator import FakeDM, make_orch
     ("http://user:p%40ss@10.0.0.1:3128", "http://user:p%40ss@10.0.0.1:3128"),
     ("10.0.0.1:3128", "http://10.0.0.1:3128"),            # без схемы — HTTP
     ("https://proxy.example.com/", "https://proxy.example.com"),
+    ("socks4://10.0.0.5:1080", "socks4://10.0.0.5:1080"),   # yt-dlp умеет — не отнимаем
+    ("http://[::1]:8080", "http://[::1]:8080"),
 ])
 def test_normalize_proxy_accepts(raw, expected):
     assert normalize_proxy(raw) == expected
 
 
 @pytest.mark.parametrize("raw", [
-    "socks4://1.2.3.4:1080",        # httpx не умеет — не пускаем вовсе
     "ftp://1.2.3.4:21",
+    "http://my proxy:8080",         # пробел в имени хоста
     "http://:8080",                 # нет хоста
     "http://host:99999",            # порт вне диапазона
     "http://host:abc",
@@ -65,10 +72,18 @@ def test_saved_proxy_without_scheme_is_normalized(tmp_path):
 
 
 def test_invalid_saved_proxy_turns_proxy_off_and_reports(tmp_path):
-    mgr, state = _load(tmp_path, "socks4://1.2.3.4:1080")
+    mgr, state = _load(tmp_path, "ftp://1.2.3.4:21")
     assert state.proxy_enabled is False and state.proxy_address == ""
     assert mgr.load_issue.kind == "proxy_invalid"
-    assert mgr.load_issue.detail == "socks4://1.2.3.4:1080"
+    assert mgr.load_issue.detail == "ftp://1.2.3.4:21"
+
+
+def test_saved_socks4_proxy_keeps_working_for_ytdlp(tmp_path):
+    """Обновление не отнимает прокси у тех, кто качал через socks4."""
+    mgr, state = _load(tmp_path, "socks4://10.0.0.5:1080")
+    assert state.effective_proxy() == "socks4://10.0.0.5:1080"
+    assert mgr.load_issue is None
+    assert not Aria2cProvider.supports_proxy(state.effective_proxy())
 
 
 # ── Инструменты ───────────────────────────────────────────────────────────────
@@ -135,3 +150,55 @@ def test_tools_check_failure_releases_button():
     states = [e.mode for e in seen if isinstance(e, ToolButtonStateEvent)]
     assert states == ["checking", "check"]
     assert any(isinstance(e, ToolProgressMessageEvent) and e.severity == "error" for e in seen)
+
+
+def _socks_state():
+    return AppState(proxy_enabled=True, proxy_address="socks5://127.0.0.1:1080")
+
+
+def test_batch_reports_proxy_refusal_not_invalid_url():
+    orch, _ = make_orch(state=_socks_state())
+    outcome = orch.submit_batch(["magnet:?xt=urn:btih:a", "magnet:?xt=urn:btih:b"], "aria2c")
+    assert outcome.started == 0
+    assert outcome.proxy_refused_tool == "aria2c"
+
+
+def test_resume_refused_by_proxy_keeps_history_record():
+    bus, messages = EventBus(), []
+    bus.on(StatusMessageEvent, messages.append)
+    dm, db = FakeDM(), FakeDB()
+    orch, _ = make_orch(dm=dm, db=db, bus=bus, state=_socks_state())
+
+    bus.emit(ResumeDownloadEvent(task_id="old", url="magnet:?xt=urn:btih:a",
+                                 source="aria2c", params={}, title="Film"))
+
+    assert dm.added == [] and db.deleted == []          # запись «незавершённая» цела
+    assert [m.severity for m in messages] == ["error"]
+
+
+def _torrent_record(params):
+    return DownloadRecord(task_id="t1", url="magnet:?xt=urn:btih:a", source="aria2c",
+                          params=json.dumps(params), file_path=r"D:\dl\Film (1)\Film")
+
+
+def test_seed_uses_current_proxy_not_the_one_saved_with_download():
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm, state=AppState(proxy_enabled=True,
+                                              proxy_address="http://10.0.0.1:3128"))
+
+    outcome = orch.seed(_torrent_record({"proxy_enabled": True,
+                                         "proxy_address": "socks5://old:1080",
+                                         "download_path": r"D:\dl"}))
+
+    assert outcome.status == "started"
+    [(snapshot, tool)] = dm.added
+    assert tool == "aria2c" and snapshot.seed
+    assert snapshot.proxy_url == "http://10.0.0.1:3128"
+    assert snapshot.download_path == r"D:\dl\Film (1)"     # там, где лежит контент
+
+
+def test_seed_refused_with_socks_proxy():
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm, state=_socks_state())
+    assert orch.seed(_torrent_record({})).status == "proxy_unsupported"
+    assert dm.added == []

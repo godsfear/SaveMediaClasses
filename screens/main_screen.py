@@ -660,11 +660,15 @@ class MainScreen(ThemeTarget, I18nTarget):
         """Пачка ссылок: запущенные строки убираются из поля, проблемные
         (невалидные/не влезшие в лимит) остаются на виду; итог — в статус-баре."""
         s = self._s()
-        started, leftover = self._downloads.submit_batch(urls, self._selected_tool())
+        outcome = self._downloads.submit_batch(urls, self._selected_tool())
+        started, leftover = outcome.started, outcome.leftover
         self.url_input.value = "\n".join(leftover)
         self._on_url_change(None)
         if started and not leftover:
             self._show_status(s.fmt("batch_started", n=started), "ok")
+        elif outcome.proxy_refused_tool and not started:
+            self._show_status(
+                s.fmt("err_proxy_unsupported", tool=outcome.proxy_refused_tool), "error")
         elif started:
             self._show_status(s.fmt("batch_skipped", n=started, m=len(leftover)), "warning")
         else:

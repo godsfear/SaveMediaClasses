@@ -5,9 +5,10 @@ import pytest
 
 from i18n import Locale
 from screens.settings_screen import SettingsScreen
+from state import AppState
 
 
-def _screen_with_proxy_field(value: str) -> SettingsScreen:
+def _screen_with_proxy_field(value: str, enabled: bool = True) -> SettingsScreen:
     # Только то, что нужно _validate_proxy_field: весь экран строится от
     # страницы и Services. Поле — настоящий TextField: так ловится и
     # несуществующее свойство (во Flet 0.86 error_text переименован в error).
@@ -15,6 +16,7 @@ def _screen_with_proxy_field(value: str) -> SettingsScreen:
     screen.proxy_input = ft.TextField(value=value)
     screen._s = Locale.load("en")
     screen._safe_update = lambda: None
+    screen._state = AppState(proxy_enabled=enabled)
     return screen
 
 
@@ -28,8 +30,16 @@ def test_valid_proxy_is_normalized_without_error(value, expected):
     assert screen.proxy_input.error is None
 
 
-@pytest.mark.parametrize("value", ["socks4://h:1", "", "http://h:99999"])
-def test_invalid_or_empty_proxy_shows_error_and_is_not_committed(value):
+@pytest.mark.parametrize("value", ["ftp://h:1", "http://h:99999", "http://my proxy:1"])
+def test_invalid_proxy_shows_error_and_is_not_committed(value):
     screen = _screen_with_proxy_field(value)
-    assert screen._validate_proxy_field() == ""
+    assert screen._validate_proxy_field() is None
     assert screen.proxy_input.error
+
+
+def test_empty_proxy_is_an_error_only_while_proxy_is_on():
+    on = _screen_with_proxy_field("", enabled=True)
+    assert on._validate_proxy_field() is None and on.proxy_input.error
+
+    off = _screen_with_proxy_field("", enabled=False)     # адрес можно стереть
+    assert off._validate_proxy_field() == "" and off.proxy_input.error is None
