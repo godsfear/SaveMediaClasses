@@ -160,6 +160,8 @@ class Strings:
     history_reset:           str = ""  # "{detail}" — куда отложена испорченная база
     data_moved:              str = ""  # "{src}", "{dst}" — откуда и куда скопированы данные
     data_stale:              str = ""  # "{src}" — новее, но только чтение; "{dst}" — используется
+    data_conflict:           str = ""  # "{src}" — используется; "{dst}" — куда отложен профиль
+    data_foreign_profile:    str = ""  # "{src}" — портативная (только чтение); "{dst}" — чужой профиль
     err_cleaning_temp:       str = ""
     history_unavailable:     str = ""  # "{detail}" — путь к базе
     tool_update_manual:      str = ""  # "install manually: {hint}" (non-Windows ffmpeg)

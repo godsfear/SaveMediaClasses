@@ -256,6 +256,16 @@ class SaveMediaApp:
             s = Locale.load(svc.state.language)
             nav_ctrl.show_notice(s.config_issue_title, s.fmt(
                 "data_stale", src=svc.paths.data_stale_from, dst=svc.paths.data_dir))
+        # Изменились обе копии данных — работаем с портативной, профиль отложен.
+        if svc.paths.data_conflict_with is not None:
+            s = Locale.load(svc.state.language)
+            nav_ctrl.show_notice(s.config_issue_title, s.fmt(
+                "data_conflict", src=svc.paths.data_dir, dst=svc.paths.data_conflict_with))
+        # Портативная только для чтения, а в профиле — данные другой установки.
+        if svc.paths.data_foreign_from is not None:
+            s = Locale.load(svc.state.language)
+            nav_ctrl.show_notice(s.config_issue_title, s.fmt(
+                "data_foreign_profile", src=svc.paths.data_foreign_from, dst=svc.paths.data_dir))
         # История загрузок была повреждена — отложена, начата новая.
         if svc.db.load_issue is not None:
             kind, detail = svc.db.load_issue

@@ -60,12 +60,17 @@ These files are created on first run and are not part of the repository.
 
 If the program folder already holds your data but has become read-only (for
 example, an antivirus blocked writing), the app copies `config.json`,
-`cache.json` and the history to the per-user folder once and works there; the
-originals are kept. The copy remembers where it came from
-(`copied-from.txt`): when the program folder is writable again, whichever of
-the two is newer wins, so the app never silently rolls your settings and
-history back. If the newer data is in a folder that is still read-only, the
-app says so at startup and uses the older copy until writing is allowed.
+`cache.json`, the history and saved `.torrent` files to the per-user folder
+once and works there; the originals are kept. The copy remembers where and
+when it was made (`copied-from.txt`): when the program folder is writable
+again, it is used only if its data changed after the copy, so the app never
+silently rolls your settings and history back. If both copies changed, the
+program folder wins and the profile's data is set aside in its `backup`
+folder (the app tells you where). If the newer data is in a folder that is
+still read-only, the app says so at startup and uses the older copy until
+writing is allowed; it also tells you when the profile holds data copied from
+another SaveMedia folder. Tools already downloaded next to the program are
+still used after the move.
 
 A `config.json` or history database that cannot be read is never overwritten:
 it is moved to the `backup` subfolder of the data folder

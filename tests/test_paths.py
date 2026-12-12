@@ -95,6 +95,8 @@ def test_read_only_portable_data_is_copied_to_the_profile(tmp_path, monkeypatch)
     for name, data in (("config.json", b"{}"), ("cache.json", b"{}"),
                        ("savemedia.db", b"db"), ("savemedia.db-wal", b"wal")):
         (base / name).write_bytes(data)
+    (base / "torrents").mkdir()
+    (base / "torrents" / "abc.torrent").write_bytes(b"t")
     monkeypatch.setattr(AppPaths, "_flet_build_dir", staticmethod(lambda: base))
     monkeypatch.setattr(AppPaths, "user_data_dir", staticmethod(lambda: user))
     monkeypatch.setattr(AppPaths, "dir_writable", staticmethod(lambda p: p != base))
@@ -103,7 +105,9 @@ def test_read_only_portable_data_is_copied_to_the_profile(tmp_path, monkeypatch)
 
     assert paths.data_dir == user and paths.data_moved_from == base
     assert sorted(p.name for p in user.iterdir()) == [
-        "cache.json", "config.json", "copied-from.txt", "savemedia.db", "savemedia.db-wal"]
+        "cache.json", "config.json", "copied-from.txt", "savemedia.db", "savemedia.db-wal",
+        "torrents"]                                             # и сохранённые .torrent (12.1)
+    assert (user / "torrents" / "abc.torrent").read_bytes() == b"t"
     assert (user / "savemedia.db-wal").read_bytes() == b"wal"
     assert (base / "config.json").exists()                      # исходные не трогаем
     assert AppPaths.detect().data_moved_from is None            # второй раз — уже в профиле
@@ -112,10 +116,11 @@ def test_read_only_portable_data_is_copied_to_the_profile(tmp_path, monkeypatch)
 # ── Две папки данных (план 4, шаг 10.7) ───────────────────────────────────────
 
 def _two_copies(tmp_path, monkeypatch, *, base_writable, copied_from=None,
-                base_age=0, user_age=0):
+                base_age=0, user_age=0, copied_age=None):
     """Портативная папка и профиль, оба с config.json; профиль — копия
     copied_from (по умолчанию — этой портативной). age — на сколько секунд
-    данные старше «сейчас»."""
+    данные старше «сейчас»; copied_age — когда сделана копия (время метки;
+    по умолчанию — когда менялась старшая из папок)."""
     import os
     import time
     base, user = tmp_path / "app", tmp_path / "user"
@@ -125,6 +130,8 @@ def _two_copies(tmp_path, monkeypatch, *, base_writable, copied_from=None,
             (folder / name).write_text("{}")
             os.utime(folder / name, (time.time() - age,) * 2)
     (user / "copied-from.txt").write_text(str(copied_from or base), encoding="utf-8")
+    copied_age = max(base_age, user_age) if copied_age is None else copied_age
+    os.utime(user / "copied-from.txt", (time.time() - copied_age,) * 2)
     monkeypatch.setattr(AppPaths, "_flet_build_dir", staticmethod(lambda: base))
     monkeypatch.setattr(AppPaths, "user_data_dir", staticmethod(lambda: user))
     monkeypatch.setattr(AppPaths, "dir_writable",
@@ -168,6 +175,77 @@ def test_fresher_but_read_only_portable_copy_is_reported(tmp_path, monkeypatch):
                              base_age=60, user_age=3 * 86400)
     paths = AppPaths.detect()
     assert paths.data_dir == user and paths.data_stale_from == base
+
+
+def test_stale_advice_works_even_after_the_profile_was_saved(tmp_path, monkeypatch):
+    """Совет «разрешите запись и перезапустите» выполним: выход из сессии со
+    старой копией записал профиль (он стал «свежее»), но портативная папка
+    изменилась после копии — выбирается она, данные профиля откладываются в
+    его backup и сообщение — один раз (план 5, шаг 12.3; R91)."""
+    base, user = _two_copies(tmp_path, monkeypatch, base_writable=True,
+                             base_age=3600, user_age=10, copied_age=86400)
+    paths = AppPaths.detect()
+    aside = paths.data_conflict_with
+    assert paths.data_dir == base and aside is not None and aside.parent == user / "backup"
+    assert sorted(p.name for p in aside.iterdir()) == ["config.json", "savemedia.db"]
+    again = AppPaths.detect()                                  # сообщение — один раз
+    assert again.data_dir == base and again.data_conflict_with is None
+
+
+def test_stale_advice_without_profile_changes_switches_silently(tmp_path, monkeypatch):
+    base, user = _two_copies(tmp_path, monkeypatch, base_writable=True,
+                             base_age=3600, user_age=86400, copied_age=86400)
+    paths = AppPaths.detect()
+    assert paths.data_dir == base and paths.data_conflict_with is None
+
+
+def test_copy_into_the_profile_drops_its_own_stale_wal(tmp_path, monkeypatch):
+    """В профиле осталась своя savemedia.db-wal (сессию убили до первого
+    сохранения): SQLite накатил бы её на скопированную базу (R93)."""
+    base, user = tmp_path / "app", tmp_path / "user"
+    base.mkdir()
+    user.mkdir()
+    (base / "config.json").write_text("{}")
+    (base / "savemedia.db").write_bytes(b"portable db")
+    (user / "savemedia.db").write_bytes(b"profile db")
+    (user / "savemedia.db-wal").write_bytes(b"profile wal")
+    (user / "savemedia.db-shm").write_bytes(b"profile shm")
+    monkeypatch.setattr(AppPaths, "_flet_build_dir", staticmethod(lambda: base))
+    monkeypatch.setattr(AppPaths, "user_data_dir", staticmethod(lambda: user))
+    monkeypatch.setattr(AppPaths, "dir_writable", staticmethod(lambda p: p != base))
+    assert AppPaths.detect().data_dir == user
+    assert (user / "savemedia.db").read_bytes() == b"portable db"
+    assert not (user / "savemedia.db-wal").exists() and not (user / "savemedia.db-shm").exists()
+
+
+@pytest.mark.parametrize("mark", ["other-folder", "no-mark"])
+def test_read_only_portable_and_a_profile_of_another_folder(tmp_path, monkeypatch, mark):
+    """Портативная только для чтения, в профиле — копия ДРУГОЙ папки: данные
+    чужой установки — сообщение с путями обеих (R94). Профиль без метки —
+    копия 1.6.0–1.7.0 — без сообщения."""
+    base, user = _two_copies(tmp_path, monkeypatch, base_writable=False,
+                             copied_from=tmp_path / "Program Files" / "SaveMedia")
+    if mark == "no-mark":
+        (user / "copied-from.txt").unlink()
+    paths = AppPaths.detect()
+    assert paths.data_dir == user
+    assert paths.data_foreign_from == (base if mark == "other-folder" else None)
+
+
+def test_tools_next_to_the_program_are_found_after_data_moved(tmp_path):
+    """Данные ушли в профиль — инструменты остались в <программа>\\tools:
+    они находятся (только чтение), а не скачиваются заново (R95)."""
+    from types import SimpleNamespace
+
+    from managers.tool_resolver import ToolOrigin, ToolResolver
+    app_dir, data = tmp_path / "app", tmp_path / "profile"
+    (app_dir / "tools").mkdir(parents=True)
+    exe = app_dir / "tools" / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
+    exe.write_bytes(b"x")
+    resolver = ToolResolver(SimpleNamespace(app_dir=app_dir, tools_dir=data / "tools"))
+    location = resolver.managed("yt-dlp")
+    assert location.origin == ToolOrigin.MANAGED and location.path == str(exe)
+    assert str(app_dir / "tools") in resolver.process_env()["PATH"].split(os.pathsep)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="известные папки — Windows")

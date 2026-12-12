@@ -746,3 +746,17 @@ def test_broken_config_is_moved_aside_next_to_it_when_backup_is_a_file(mgr):
     mgr.load()
     [issue] = mgr.load_issues
     assert issue.kind == "broken" and Path(issue.detail).parent == cfg.parent
+
+
+def test_saving_unchanged_settings_does_not_rewrite_the_file(mgr):
+    """Выход без правок не делает config.json «свежее» (выбор папки данных по
+    времени изменения — план 5, шаг 12.3; R91)."""
+    import os
+    state = mgr.load()
+    mgr.save(state)
+    os.utime(mgr.config_file, (1_000_000, 1_000_000))
+    assert mgr.save(state) is True
+    assert os.stat(mgr.config_file).st_mtime == 1_000_000
+    state.download_tool = "aria2c"
+    mgr.save(state)
+    assert os.stat(mgr.config_file).st_mtime != 1_000_000

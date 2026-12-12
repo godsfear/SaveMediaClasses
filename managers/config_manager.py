@@ -338,8 +338,20 @@ class ConfigManager:
                 diff[section] = {**extra, **diff.get(section, {})}
         # Язык — всегда: его дефолт зависит от языка ОС, и выбор, совпавший с
         # ним, иначе не сохранился бы (смена языка Windows меняла бы и наш).
-        return self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **self._unknown,
-                                                   **diff, "language": state.language})
+        data = {"schema": CONFIG_SCHEMA, **self._unknown, **diff, "language": state.language}
+        # Без изменений — не перезаписываем: время изменения config.json —
+        # признак «данные менялись» при выборе папки данных (paths.py).
+        if self._same_as_on_disk(self.config_file, data):
+            return True
+        return self._write_json(self.config_file, data)
+
+    @staticmethod
+    def _same_as_on_disk(path, data: Dict[str, Any]) -> bool:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return f.read() == json.dumps(data, ensure_ascii=False, indent=4)
+        except (OSError, UnicodeDecodeError):
+            return False
 
     @staticmethod
     def language_of(config_file) -> str | None:

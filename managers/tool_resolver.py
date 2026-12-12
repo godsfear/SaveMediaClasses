@@ -71,10 +71,20 @@ class ToolResolver:
     def managed_path(self, filename: str) -> str:
         return os.path.join(str(self._paths.tools_dir), f"{filename}{self._ext}")
 
+    def _managed_dirs(self) -> list[str]:
+        """Папки управляемых копий: своя (tools_dir, туда ставятся обновления)
+        и — если данные переехали в профиль — <программа>\\tools (только чтение)."""
+        dirs = [str(self._paths.tools_dir)]
+        beside = os.path.join(str(self._paths.app_dir), "tools")
+        if self._path_key(beside) != self._path_key(dirs[0]):
+            dirs.append(beside)
+        return dirs
+
     def managed(self, filename: str) -> ToolLocation:
-        path = self.managed_path(filename)
-        if os.path.isfile(path) and os.path.getsize(path) > 0:
-            return ToolLocation(path, ToolOrigin.MANAGED)
+        for folder in self._managed_dirs():
+            path = os.path.join(folder, f"{filename}{self._ext}")
+            if os.path.isfile(path) and os.path.getsize(path) > 0:
+                return ToolLocation(path, ToolOrigin.MANAGED)
         return ToolLocation()
 
     def system(self, filename: str) -> ToolLocation:
@@ -111,7 +121,7 @@ class ToolResolver:
         env = without_embedded_python(os.environ)
         entries = list(self._system_path_entries())
         known = {self._path_key(path) for path in entries}
-        for extra in (str(self._paths.tools_dir), str(self._paths.app_dir)):
+        for extra in (*self._managed_dirs(), str(self._paths.app_dir)):
             if extra and self._path_key(extra) not in known:
                 entries.append(extra)
                 known.add(self._path_key(extra))
@@ -120,7 +130,7 @@ class ToolResolver:
 
     def _system_path_entries(self) -> list[str]:
         excluded = {
-            self._path_key(str(self._paths.tools_dir)),
+            *(self._path_key(folder) for folder in self._managed_dirs()),
             self._path_key(str(self._paths.app_dir)),
         }
         return [

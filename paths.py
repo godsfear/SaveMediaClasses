@@ -67,6 +67,12 @@ class AppPaths:
     # В этой папке (портативной, только для чтения) данные новее выбранных —
     # старт сообщает, что используются более старые.
     data_stale_from: Path | None = None
+    # Изменились и портативная папка, и её копия в профиле: выбрана
+    # портативная, данные профиля отложены в эту папку — старт сообщает о ней.
+    data_conflict_with: Path | None = None
+    # Портативная папка (эта) только для чтения, а профиль — копия ДРУГОЙ
+    # папки: используются чужие данные — старт сообщает пути обеих.
+    data_foreign_from: Path | None = None
 
     # ── Фабрика ───────────────────────────────────────────────────────────────
 
@@ -80,11 +86,23 @@ class AppPaths:
         """
         base = cls._flet_build_dir() or Path(__file__).resolve().parent
         data = cls._choose_data_dir(base)
+        user = cls.user_data_dir()
+        conflict = None
+        if data == base and cls._copy_of(user, base) and cls._changed_since_copy(user, user):
+            # Изменились обе копии: работаем в портативной, данные профиля —
+            # в его backup/conflict-<время> (сообщение один раз: профиль больше
+            # не копия; станет только для чтения — скопируется заново).
+            conflict = cls._set_aside(user)
         moved = data != base and cls._copy_data(base, data)
-        stale = (data != base and not cls.dir_writable(base) and cls._copy_of(data, base)
-                 and cls._freshness(base) > cls._freshness(data))
+        copy = data != base and cls._copy_of(data, base)
+        stale = (data != base and not cls.dir_writable(base) and copy
+                 and cls._changed_since_copy(base, data))
+        foreign = (data != base and not cls.dir_writable(base) and not moved
+                   and (base / "config.json").is_file() and cls._mark_of(data) is not None
+                   and not copy)
         return cls(app_dir=base, data_dir=data, data_moved_from=base if moved else None,
-                   data_stale_from=base if stale else None)
+                   data_stale_from=base if stale else None, data_conflict_with=conflict,
+                   data_foreign_from=base if foreign else None)
 
     @classmethod
     def _choose_data_dir(cls, base: Path) -> Path:
@@ -98,11 +116,13 @@ class AppPaths:
         if ((base / "config.json").is_file() and (user / "config.json").is_file()
                 and cls._copy_of(user, base) and cls.dir_writable(user)):
             # Профиль — копия этой портативной папки (она была только для
-            # чтения): данные там, где они новее. Иначе снова записываемая
-            # портативная папка со старой копией молча откатывала бы настройки
-            # и историю. Ничья (copy2 сохраняет время) — профиль.
-            fresher_base = cls._freshness(base) > cls._freshness(user)
-            return base if fresher_base and cls.dir_writable(base) else user
+            # чтения). Портативная (снова записываемая) — только если она
+            # изменилась ПОСЛЕ копии: иначе её старые данные молча откатили бы
+            # работу в профиле (R54). Сравнение «кто свежее» не годится —
+            # выход из сессии с профилем записывает его и делает «свежее» (R91).
+            if cls._changed_since_copy(base, user) and cls.dir_writable(base):
+                return base
+            return user
         for candidate in (base, user):
             if (candidate / "config.json").is_file() and cls.dir_writable(candidate):
                 return candidate
@@ -114,13 +134,46 @@ class AppPaths:
     _COPY_MARK = "copied-from.txt"
 
     @classmethod
-    def _copy_of(cls, target: Path, base: Path) -> bool:
+    def _mark_of(cls, target: Path) -> str | None:
+        """Путь из метки копии в target или None — метки нет (профиль не копия
+        или копия 1.6.0–1.7.0, ещё без меток)."""
         try:
-            source = (target / cls._COPY_MARK).read_text(encoding="utf-8").strip()
+            return (target / cls._COPY_MARK).read_text(encoding="utf-8").strip()
         except OSError:
-            return False
+            return None
+
+    @classmethod
+    def _copy_of(cls, target: Path, base: Path) -> bool:
+        source = cls._mark_of(target)
         return bool(source) and (os.path.normcase(os.path.abspath(source))
                                  == os.path.normcase(os.path.abspath(base)))
+
+    @classmethod
+    def _changed_since_copy(cls, folder: Path, copy: Path) -> bool:
+        """Данные folder изменились после копирования в профиль copy. Время
+        копии — время изменения метки (пишется до файлов; формат метки тот
+        же, что читают 1.7.1–1.8.0 после отката)."""
+        try:
+            copied_at = (copy / cls._COPY_MARK).stat().st_mtime
+        except OSError:
+            return False
+        return cls._freshness(folder) > copied_at
+
+    @classmethod
+    def _set_aside(cls, copy: Path) -> "Path | None":
+        """Данные профиля-копии — в его backup/conflict-<время>, метку — прочь.
+        None — не вышло (сообщение повторится при следующем старте)."""
+        import time
+        folder = copy / "backup" / f"conflict-{time.strftime('%Y%m%d-%H%M%S')}"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            for name in (*cls._DATA_FILES, "savemedia.db-shm"):
+                if (copy / name).is_file():
+                    os.replace(copy / name, folder / name)
+            (copy / cls._COPY_MARK).unlink(missing_ok=True)
+        except OSError:
+            return None
+        return folder
 
     @staticmethod
     def _freshness(folder: Path) -> float:
@@ -133,6 +186,7 @@ class AppPaths:
 
     # Что переносится в профиль, когда портативная папка стала только для чтения.
     _DATA_FILES = ("config.json", "cache.json", "savemedia.db", "savemedia.db-wal")
+    _DATA_DIRS = ("torrents",)
 
     @classmethod
     def _copy_data(cls, base: Path, target: Path) -> bool:
@@ -146,10 +200,21 @@ class AppPaths:
         try:
             target.mkdir(parents=True, exist_ok=True)
             (target / cls._COPY_MARK).write_text(str(base), encoding="utf-8")
-            # config.json — последним: он признак «данные уже здесь».
+            # Своя -wal/-shm профиля (сессию убили до первого сохранения)
+            # накатилась бы на скопированную базу — прочь (R93).
+            for name in ("savemedia.db-wal", "savemedia.db-shm"):
+                (target / name).unlink(missing_ok=True)
+            for name in cls._DATA_DIRS:
+                if (base / name).is_dir():
+                    shutil.copytree(base / name, target / name, dirs_exist_ok=True)
+            # Через временное имя (второй одновременный старт не увидит
+            # недописанный файл); config.json — последним: он признак «данные
+            # уже здесь».
             for name in sorted(cls._DATA_FILES, key=lambda n: n == "config.json"):
                 if (base / name).is_file():
-                    shutil.copy2(base / name, target / name)
+                    temp = target / f"{name}.copying"
+                    shutil.copy2(base / name, temp)
+                    os.replace(temp, target / name)
         except OSError:
             return False
         return True
