@@ -395,3 +395,48 @@ def test_russian_texts_have_no_english_leftovers():
     assert "auto" not in s.err_check_downloader and "Авто" in s.err_check_downloader
     assert _fmt_size(12_900_000, s) == "12.3 МБ" and _fmt_size(512, s) == "512 Б"
     assert _fmt_size(512, Locale.load("en")) == "512 B"
+
+
+# ── Характеризация фазы 15 (план 6, шаг 15.0) ─────────────────────────────────
+
+def _controls(control):
+    yield control
+    for child in (getattr(control, "controls", None) or []):
+        yield from _controls(child)
+    content = getattr(control, "content", None)
+    if isinstance(content, ft.Control):
+        yield from _controls(content)
+
+
+def _open_folder_target(ui, monkeypatch, rec):
+    """Куда ведёт кнопка «Открыть папку» записи rec."""
+    from i18n import Locale
+    s = Locale.load(ui.svc.state.language)
+    screen, _ = _history(ui, rec, monkeypatch)
+    screen.layout.visible = True
+    screen.refresh()
+    [button] = [c for c in _controls(screen._list)
+                if isinstance(c, ft.IconButton) and c.tooltip == s.btn_open_folder]
+    button.on_click(None)
+    _fn, args = ui.page.tasks[-1]
+    return args[0]
+
+
+def test_open_folder_of_a_video_torrent_folder_and_multi_file_result(ui, monkeypatch, tmp_path):
+    """Характеризация: «Открыть папку» одиночного видео — его папка сервиса;
+    папки торрента и многофайлового итога aria2c — папка загрузки."""
+    import json
+    import os
+    dl = tmp_path / "dl"
+    video = DownloadRecord(task_id="v", url="https://youtu.be/x", source="yt-dlp",
+                           status="completed", started_at=1.0, finished_at=2.0,
+                           error_message=None,
+                           params=json.dumps({"download_path": str(dl), "save_to_source": True}),
+                           meta=json.dumps({"extractor_key": "Youtube"}),
+                           file_path=str(dl / "Youtube" / "v.mp4"))
+    assert _open_folder_target(ui, monkeypatch, video) == os.path.join(str(dl), "Youtube")
+    torrent = _record("completed", content_hash="a", file_path=str(dl / "Album"),
+                      params=json.dumps({"download_path": str(dl)}))
+    assert _open_folder_target(ui, monkeypatch, torrent) == str(dl)
+    multi = _record("completed", file_path=str(dl), params=json.dumps({"download_path": str(dl)}))
+    assert _open_folder_target(ui, monkeypatch, multi) == str(dl)

@@ -365,3 +365,14 @@ def test_at_sign_in_a_proxy_password_is_encoded_not_rejected():
     assert address == "http://u:p%40ss@host:8080"
     assert httpx.URL(address).password == "p@ss"
     assert normalize_proxy(address) == address                     # повторно — то же
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("--http://u:p@h:1", "--http://***@h:1"),
+    ("url=http://u:p@h/x?id=1", "url=http://***@h/x?id=1"),
+])
+def test_redact_url_hides_credentials_glued_to_other_text(text, expected):
+    """Характеризация (план 6, шаг 15.0): адрес, приклеенный к «-» или «=»,
+    маскируется так же."""
+    from config import redact_url
+    assert redact_url(text) == expected

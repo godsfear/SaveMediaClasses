@@ -1374,3 +1374,23 @@ def test_busy_result_is_waited_for_seconds_not_a_blink(monkeypatch, tmp_path):
     (tmp_path / "a").write_bytes(b"x")
     providers_module._replace_retrying(str(tmp_path / "a"), str(tmp_path / "b"))
     assert (tmp_path / "b").exists() and sum(pauses) >= 3
+
+
+# ── Характеризация фазы 15 (план 6, шаг 15.0) ─────────────────────────────────
+
+def test_real_torrents_give_their_name_and_infohash(tmp_path):
+    """Разбор настоящих .torrent: один файл, папка, имя в name.utf-8."""
+    from tests.aria2_real import bencode, make_torrent
+    single = make_torrent(str(tmp_path / "c1"), "clip.bin", {"clip.bin": b"x" * 40000},
+                          str(tmp_path / "t1"), "http://127.0.0.1:9/a")
+    assert torrent_name(single.path) == "clip.bin"
+    assert torrent_infohash(single.path) == single.btih == content_hash(single.path)
+    multi = make_torrent(str(tmp_path / "c2"), "Альбом", {"a.flac": b"a", "b/c.flac": b"bc"},
+                         str(tmp_path / "t2"), "http://127.0.0.1:9/a")
+    assert torrent_name(multi.path) == "Альбом" and torrent_infohash(multi.path) == multi.btih
+    info = {b"name": b"latin", b"name.utf-8": "Юникод".encode(), b"length": 1,
+            b"piece length": 16384, b"pieces": b"\0" * 20}
+    utf8 = tmp_path / "utf8.torrent"
+    utf8.write_bytes(bencode({b"announce": b"http://127.0.0.1:9/a", b"info": info}))
+    assert torrent_name(str(utf8)) == "Юникод"
+    assert torrent_infohash(str(utf8)) == hashlib.sha1(bencode(info)).hexdigest()
