@@ -59,9 +59,43 @@ _LEGACY_DEFAULTS_ANY_SCHEMA: dict[tuple[str, ...], tuple[Any, ...]] = {
 }
 
 
-# Разделы config.json с фиксированными ключами: неизвестный ключ в них —
-# от более новой версии той же схемы (или ручная правка) и сохраняется.
-_FIXED_SECTIONS = ("settings", "window", "timeouts")
+# Неизвестные ключи config.json текущей схемы (новая версия, ручная правка)
+# сохраняются на любой глубине словарей с фиксированными ключами. Под этими
+# ключами — словари с ключами пользователя (пресеты, аргументы, наборы темы,
+# менеджеры пакетов): «неизвестное» там — удалённое им, его не возвращаем;
+# бинарники, которых код не знает (ffplay), не переносятся.
+_USER_KEYED = frozenset({"optional_args", "presets", "saved", "package_managers",
+                         "detectors", "binaries"})
+# Ключи корня, которые читает load(), но не пишет save(): переходные ключи
+# темы (сохранённые, они вернули бы старые цвета) и служебные.
+_ROOT_KNOWN = frozenset({"schema", "language", "theme_mode", "theme_dark", "theme_light",
+                         "saved_themes"})
+
+
+def _unknown_tree(raw: Dict[str, Any], default: Dict[str, Any]) -> Dict[str, Any]:
+    """Ключи raw, которых нет в default, — рекурсивно по словарям с
+    фиксированными ключами (кроме _USER_KEYED)."""
+    unknown: Dict[str, Any] = {}
+    for key, value in raw.items():
+        if key not in default:
+            unknown[key] = value
+        elif (isinstance(value, dict) and isinstance(default[key], dict)
+              and key not in _USER_KEYED):
+            nested = _unknown_tree(value, default[key])
+            if nested:
+                unknown[key] = nested
+    return unknown
+
+
+def _merge_unknown(diff: Dict[str, Any], unknown: Dict[str, Any]) -> Dict[str, Any]:
+    """Вернуть неизвестные ключи в сохраняемое (своё — главнее)."""
+    merged = dict(diff)
+    for key, value in unknown.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _merge_unknown(merged[key], value)
+        elif key not in merged:
+            merged[key] = value
+    return merged
 
 
 def _drop_legacy(raw: Dict[str, Any], table: dict[tuple[str, ...], tuple[Any, ...]]) -> None:
@@ -72,6 +106,17 @@ def _drop_legacy(raw: Dict[str, Any], table: dict[tuple[str, ...], tuple[Any, ..
             node = node.get(key) if isinstance(node, dict) else None
         if isinstance(node, dict) and node.get(path[-1]) in old_values:
             del node[path[-1]]
+
+
+def _same_path(value: Any, path: str) -> bool:
+    """Строка value — тот же путь, что path (регистр и разделители не важны)."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    return _norm_path(value.strip()) == _norm_path(path)
+
+
+def _norm_path(path: str) -> str:
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
 
 
 def _registry_tool_defaults() -> Dict[str, ToolConfig]:
@@ -162,8 +207,6 @@ class ConfigManager:
         # Ключи config.json текущей схемы, которых эта версия не знает (новый
         # выпуск той же схемы, ручная правка): save() возвращает их на место.
         self._unknown: dict[str, Any] = {}
-        # Неизвестные ключи разделов с фиксированными ключами (_FIXED_SECTIONS).
-        self._unknown_in: dict[str, dict[str, Any]] = {}
 
     # ── Загрузка ──────────────────────────────────────────────────────────────
 
@@ -175,7 +218,7 @@ class ConfigManager:
         """Читает config.json и возвращает заполненный AppState.
         При любой ошибке возвращает AppState с дефолтами."""
         defaults = self.defaults()
-        self._unknown, self._unknown_in = {}, {}
+        self._unknown = {}
         raw = self._read_raw()
         if raw is None:
             return defaults
@@ -199,14 +242,9 @@ class ConfigManager:
             # удалённое им, и запомнить его значило бы вернуть удалённое.
             # Переходные ключи темы load() ещё читает (_load_themes) — это не
             # «неизвестное»: сохранённые, они вернули бы старые цвета.
-            default_raw = self._serialize(defaults)
-            known = {*default_raw, "schema", "theme_mode", "theme_dark",
-                     "theme_light", "saved_themes"}
-            self._unknown = {k: v for k, v in raw.items() if k not in known}
-            self._unknown_in = {
-                section: {k: v for k, v in raw[section].items()
-                          if k not in default_raw[section]}
-                for section in _FIXED_SECTIONS if isinstance(raw.get(section), dict)}
+            self._unknown = _unknown_tree(
+                {k: v for k, v in raw.items() if k not in _ROOT_KNOWN},
+                self._serialize(defaults))
         settings = settings_from_dict(cfg, defaults)
         raw_proxy = settings["proxy_address"]
         try:
@@ -333,12 +371,10 @@ class ConfigManager:
             return True
         diff = dict_diff(self._serialize(state), self._serialize(self.defaults()),
                          atomic={"optional_args"})
-        for section, extra in self._unknown_in.items():
-            if extra:
-                diff[section] = {**extra, **diff.get(section, {})}
+        diff = _merge_unknown(diff, self._unknown)
         # Язык — всегда: его дефолт зависит от языка ОС, и выбор, совпавший с
         # ним, иначе не сохранился бы (смена языка Windows меняла бы и наш).
-        data = {"schema": CONFIG_SCHEMA, **self._unknown, **diff, "language": state.language}
+        data = {"schema": CONFIG_SCHEMA, **diff, "language": state.language}
         # Без изменений — не перезаписываем: время изменения config.json —
         # признак «данные менялись» при выборе папки данных (paths.py).
         if self._same_as_on_disk(self.config_file, data):
@@ -446,6 +482,11 @@ class ConfigManager:
             except OSError:
                 self._log.warning("Failed to back up %s", self.config_file, exc_info=True)
         cfg = raw.get("settings") if isinstance(raw.get("settings"), dict) else {}
+        # Схема 1 хранила всё — и прежний дефолт папки загрузки (%USERPROFILE%\\
+        # Downloads): это снимок, а не выбор — пусть действует текущий
+        # (перенесённые «Загрузки»).
+        if _same_path(cfg.get("download_path"), os.path.join(os.path.expanduser("~"), "Downloads")):
+            del cfg["download_path"]
         overrides = cfg.get("managed_overrides")
         # Бинарники, которых в приложении больше нет (ffplay), — не переносим.
         known = {name for tool in self._tool_defaults().values() for name in tool.binaries}

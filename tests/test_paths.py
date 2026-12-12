@@ -269,3 +269,11 @@ def test_local_build_does_not_pack_moved_aside_user_files():
     exclude = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))[
         "tool"]["flet"]["app"]["exclude"]
     assert "backup" in exclude
+
+
+def test_moved_aside_and_saved_torrent_folders_are_not_committed():
+    """В режиме из исходников папка данных — корень репозитория: отложенная
+    база истории и сохранённые .torrent не должны попасть в git (R118)."""
+    root = Path(__file__).resolve().parent.parent
+    ignored = (root / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert "/backup/" in ignored and "/torrents/" in ignored

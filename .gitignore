@@ -3,6 +3,7 @@
 /tools/
 /graphify-out/
 /torrents/
+/backup/
 
 __pycache__/
 *.py[cod]

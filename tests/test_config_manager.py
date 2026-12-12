@@ -1,6 +1,7 @@
 """Тесты ConfigManager: roundtrip save/load и мягкие миграции старых форматов."""
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -760,3 +761,54 @@ def test_saving_unchanged_settings_does_not_rewrite_the_file(mgr):
     state.download_tool = "aria2c"
     mgr.save(state)
     assert os.stat(mgr.config_file).st_mtime != 1_000_000
+
+
+# ── Конфигурация (план 5, шаг 13.4) ───────────────────────────────────────────
+
+@pytest.mark.parametrize("written", ["native", "slashes", "upper"])
+def test_v1_snapshot_of_the_old_downloads_default_is_not_a_choice(mgr, monkeypatch, written):
+    """Конфиг ≤ 1.2.x хранил всё, в т.ч. прежний дефолт %USERPROFILE%\\Downloads:
+    при перенесённых «Загрузках» действует папка по умолчанию (известная
+    папка Windows), а не снимок старого дефолта (R115)."""
+    import state as state_module
+    monkeypatch.setattr(state_module, "DEFAULT_DOWNLOAD_PATH", "D:\\Moved\\Downloads")
+    old = os.path.join(os.path.expanduser("~"), "Downloads")
+    value = {"native": old, "slashes": old.replace("\\", "/"), "upper": old.upper()}[written]
+    _write(mgr, {"settings": {"download_path": value}})
+    assert mgr.load().download_path == "D:\\Moved\\Downloads"
+
+
+def test_v1_download_folder_chosen_by_the_user_is_kept(mgr, monkeypatch):
+    import state as state_module
+    monkeypatch.setattr(state_module, "DEFAULT_DOWNLOAD_PATH", "D:\\Moved\\Downloads")
+    _write(mgr, {"settings": {"download_path": "E:\\Media"}})
+    assert mgr.load().download_path == "E:\\Media"
+
+
+def test_unknown_keys_survive_a_save_in_tools_tooling_and_theme(mgr):
+    """Ключи более новой версии той же схемы — и во вложенных разделах с
+    фиксированными ключами (новая группа параметров yt-dlp, новый ключ в
+    существующей, tooling, theme); удалённые пользователем пресет и набор
+    темы при этом не возвращаются (R121)."""
+    _write(mgr, {"schema": 2,
+                 "tools": {"yt-dlp": {"parameters": {
+                     "future_group": {"state": True},
+                     "audio_only": {"state": True, "future_flag": 1},
+                     "quality": {"presets": {"mine": "-f 18"}}}},
+                           "future_tool": {"x": 1}},
+                 "tooling": {"future_key": "v"},
+                 "theme": {"future_key": 2, "dark": {"future_color": "123456"},
+                           "saved": {"old": {"mode": "dark", "colors": {}}}}})
+    state = mgr.load()
+    del state.ytdlp.parameters.quality.presets["mine"]
+    del state.saved_themes["old"]
+    mgr.save(state)
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    yt = saved["tools"]["yt-dlp"]["parameters"]
+    assert yt["future_group"] == {"state": True}
+    assert yt["audio_only"] == {"state": True, "future_flag": 1}
+    assert "mine" not in yt.get("quality", {}).get("presets", {})
+    assert saved["tools"]["future_tool"] == {"x": 1}
+    assert saved["tooling"]["future_key"] == "v"
+    assert saved["theme"]["future_key"] == 2 and saved["theme"]["dark"]["future_color"] == "123456"
+    assert "old" not in saved["theme"].get("saved", {})
