@@ -287,10 +287,16 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         """Файл могли удалить, пока экран открыт: нет — убрать кнопку, а не
         молча ничего не сделать."""
         if await asyncio.to_thread(HistoryService.probe_paths, [path]):
-            await asyncio.to_thread(open_path, path)   # stat и ShellExecute — не в цикле
+            await asyncio.to_thread(open_path, path, "file")   # stat и ShellExecute — не в цикле
         else:
             self._file_exists[path] = ""
             self.refresh()
+
+    async def _open_folder(self, folder: str) -> None:
+        """Папку переименовали или диск отключили — сообщить, а не молча
+        ничего не сделать."""
+        if not await asyncio.to_thread(open_path, folder, "folder"):
+            self._bus.emit(StatusMessageEvent(Msg.of("folder_missing", "warning", path=folder)))
 
     def rebuild_for_language(self) -> None:
         """Статичные тексты — по регистрации (apply_language); динамика —
@@ -408,7 +414,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             icon=ft.Icons.FOLDER_OPEN_OUTLINED,
             icon_color=muted_c, icon_size=16,
             tooltip=s.btn_open_folder, disabled=not bool(folder),
-            on_click=lambda _, f=folder: self._page.run_task(asyncio.to_thread, open_path, f),
+            on_click=lambda _, f=folder: self._page.run_task(self._open_folder, f),
         )
         btn_delete = ft.IconButton(
             icon=ft.Icons.DELETE_OUTLINE_ROUNDED,

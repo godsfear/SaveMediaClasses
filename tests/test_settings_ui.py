@@ -257,13 +257,22 @@ def test_history_open_file_checks_the_file_first(ui, monkeypatch, tmp_path):
     video = tmp_path / "v.mp4"
     video.write_bytes(b"x")
     opened = []
-    monkeypatch.setattr(module, "open_path", opened.append)
+    monkeypatch.setattr(module, "open_path", lambda path, kind: opened.append((path, kind)))
     screen, _ = _history(ui, _record("completed", file_path=str(video)), monkeypatch)
     asyncio.run(screen._open_file(str(video)))
-    assert opened == [str(video)]
+    assert opened == [(str(video), "file")]
     video.unlink()
     asyncio.run(screen._open_file(str(video)))
-    assert opened == [str(video)]                         # удалённый не открывается
+    assert opened == [(str(video), "file")]               # удалённый не открывается
+
+
+def test_history_open_folder_reports_a_missing_folder(ui, monkeypatch, tmp_path):
+    """Папки нет (переименована, диск отключён) — сообщение, а не тишина
+    (план 5, шаг 13.2; R114)."""
+    screen, _ = _history(ui, _record("completed", file_path=str(tmp_path / "x.mp4")), monkeypatch)
+    asyncio.run(screen._open_folder(str(tmp_path / "gone")))
+    [status] = [e for e in ui.events if isinstance(e, StatusMessageEvent)]
+    assert status.msg.key == "folder_missing"
 
 
 def test_history_screen_controls_are_flet_controls(ui, monkeypatch):
@@ -306,9 +315,34 @@ def test_open_path_never_lets_windows_pick_a_program_next_to_the_path(tmp_path, 
     video = tmp_path / "v.mp4"
     video.write_bytes(b"x")
 
-    for path in (folder, str(folder).replace("\\", "/"), noext, tmp_path / "missing.mp4", video):
-        ui_utils.open_path(str(path))
+    for path, kind in ((folder, "folder"), (str(folder).replace("\\", "/"), "folder"),
+                       (noext, "file"), (tmp_path / "missing.mp4", "file"), (video, "file")):
+        ui_utils.open_path(str(path), kind)
     assert opened == [str(folder) + os.sep, str(folder) + os.sep, str(video)]
+
+
+def test_open_path_checks_the_kind_of_target_when_clicked(tmp_path, monkeypatch):
+    """Вид цели проверяется в момент клика (R107): «папка» — только папка
+    (файл с тем же именем не запускается), «файл» — только из списка
+    открываемых (папка торрента — как папка), «лог» — журнал .log."""
+    import os
+    import sys
+
+    import ui_utils
+    opened = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ui_utils.os, "startfile", opened.append, raising=False)
+    exe = tmp_path / "Album.v1.exe"
+    exe.write_bytes(b"MZ")
+    log = tmp_path / "savemedia.log"
+    log.write_text("x")
+    folder = tmp_path / "Album"
+    folder.mkdir()
+    results = [ui_utils.open_path(str(exe), "folder"), ui_utils.open_path(str(exe), "file"),
+               ui_utils.open_path(str(log), "file"), ui_utils.open_path(str(log), "log"),
+               ui_utils.open_path(str(folder), "file")]
+    assert results == [False, False, False, True, True]
+    assert opened == [str(log), str(folder) + os.sep]
 
 
 def test_seed_button_is_disabled_while_the_content_is_checked(ui, monkeypatch):

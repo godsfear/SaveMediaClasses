@@ -351,7 +351,8 @@ class MainScreen(ThemeTarget, I18nTarget):
         self._log_btn = self.register_icon_buttons(ft.IconButton(
             icon=ft.Icons.RECEIPT_LONG_ROUNDED, icon_color=ft.Colors.GREY_500,
             icon_size=18, tooltip=s.btn_open_log,
-            on_click=lambda _: self._page.run_task(asyncio.to_thread, open_path, self._log_file)
+            on_click=lambda _: self._page.run_task(asyncio.to_thread, open_path, self._log_file,
+                                                   "log")
         ))
         self.register_i18n(self._log_btn, tooltip="btn_open_log")
 
