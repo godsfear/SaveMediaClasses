@@ -73,6 +73,9 @@ def test_resolve_provider_for_url(url, expected):
     ("[download] 100.0% of ~5MiB",            1.0),
     ("[Merger] Merging formats",              None),
     ("random text 50%",                       None),   # без [download]
+    (r"[download] Destination: C:\dl\Top 10% tricks.mp4", None),        # % в имени файла
+    (r"[download] C:\dl\100% legit.mp4 has already been downloaded", None),
+    ("[download]  12.5% of ~ 100.00MiB at 1MiB/s ETA 01:00 (frag 3/30)", 0.125),
 ])
 def test_ytdlp_parse_progress(line, expected):
     assert YtDlpProvider.parse_progress(None, line) == expected
@@ -304,13 +307,51 @@ def test_aria2_parse_progress_plain(paths):
     assert p.parse_progress(job, "plain notice line") is None              # не сводка
 
 
-def test_aria2_magnet_metadata_phase_suppressed(paths):
+@pytest.fixture
+def fixed_gid(monkeypatch):
+    """GID первой фазы, который build_command передаёт aria2c (--gid)."""
+    monkeypatch.setattr(providers_module, "_new_gid", lambda: "aaaa11" + "0" * 10)
+
+
+@pytest.mark.parametrize("url", ["magnet:?xt=urn:btih:abc", "https://h/x.torrent",
+                                 "https://h/x.metalink"])
+def test_aria2_first_phase_progress_is_hidden_by_its_gid(paths, fixed_gid, url):
+    """Двухфазные загрузки (метаданные magnet, скачивание .torrent/.metalink по
+    ссылке): первая фаза узнаётся по GID, который мы задали (--gid), а не по
+    порядку появления (план 4, шаг 11.1)."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap(url, download_path="C:/dl"))
+    assert "--gid=aaaa110000000000" in job.argv
+    assert p.parse_progress(job, "[#aaaa11 15KiB/15KiB(100%)]") is None
+    assert p.parse_progress(job, "[#bbbb22 1MiB/10MiB(10%)]") == 0.10
+
+
+def test_aria2_magnet_progress_shows_even_when_metadata_readouts_have_no_percent(
+        paths, fixed_gid):
+    """Типичный вывод aria2: фаза метаданных — «0B/0B» без процента, потом
+    контент. Раньше GID метаданных не учитывался, контент считался «первой
+    фазой», и прогресс не показывался до конца (R52)."""
     p = Aria2cProvider(paths)
     job = p.build_command("aria2c.exe", snap("magnet:?xt=urn:btih:abc", download_path="C:/dl"))
-    # Первый GID — метаданные: его 100% подавляется
-    assert p.parse_progress(job, "[#aaaa11 15KiB/15KiB(100%)]") is None
-    # Второй GID — контент: прогресс идёт
-    assert p.parse_progress(job, "[#bbbb22 1MiB/10MiB(10%)]") == 0.10
+    lines = ["[#aaaa11 0B/0B CN:1 DL:0B]", "[#aaaa11 0B/0B CN:3 DL:0B]",
+             "[#d4e5f6 12MiB/700MiB(1%) CN:5 DL:2MiB]", "[#d4e5f6 350MiB/700MiB(50%) CN:9 DL:3MiB]"]
+    assert [p.parse_progress(job, line) for line in lines] == [None, None, 0.01, 0.5]
+
+
+def test_aria2_remote_torrent_progress_shows_when_its_first_phase_was_not_seen(
+        paths, fixed_gid):
+    """.torrent по ссылке скачивается быстрее секунды — его сводки может не
+    быть: первая же сводка контента показывает прогресс."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("https://h/x.torrent", download_path="C:/dl"))
+    assert p.parse_progress(job, "[#c0ffee 1MiB/10MiB(10%)]") == 0.10
+
+
+def test_aria2_single_phase_downloads_get_no_gid(paths):
+    p = Aria2cProvider(paths)
+    for url in ("https://ex.com/f.zip", "C:/films/movie.torrent"):
+        assert not any(a.startswith("--gid") for a in
+                       p.build_command("aria2c.exe", snap(url, download_path="C:/dl")).argv)
 
 
 def test_aria2_build_command_uses_part_dir(paths):
@@ -753,7 +794,7 @@ def _attempt(provider, snapshot, exe):
 
 
 def test_magnet_attempt_moves_the_result_and_hides_metadata_progress(paths, tmp_path,
-                                                                      monkeypatch):
+                                                                      monkeypatch, fixed_gid):
     s = snap("magnet:?xt=urn:btih:abc", download_path=str(tmp_path))
     part = Aria2cProvider.part_dir_for(s)
 
@@ -772,7 +813,7 @@ def test_magnet_attempt_moves_the_result_and_hides_metadata_progress(paths, tmp_
 
 
 def test_aria2_attempt_resumed_twice_suppresses_metadata_each_time(paths, tmp_path,
-                                                                    monkeypatch):
+                                                                    monkeypatch, fixed_gid):
     """Повтор попытки (пауза → продолжить) снова подавляет фазу метаданных."""
     s = snap("magnet:?xt=urn:btih:abc", download_path=str(tmp_path))
     provider = Aria2cProvider(paths, FakeResolver())

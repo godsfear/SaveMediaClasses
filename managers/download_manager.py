@@ -237,6 +237,7 @@ class DownloadManager:
         if task and task.paused and not task.cancelled:
             task.paused = False
             task.attempt += 1   # прежняя попытка могла ещё не выйти — она уступит новой
+            task._last_pct = -1.0   # первую сводку докачки — сообщить, даже на том же %
             self._bus.emit(DownloadResumedEvent(
                 task_id=task_id))
             task._handle = self._task_runner(self._run, task, task.attempt)

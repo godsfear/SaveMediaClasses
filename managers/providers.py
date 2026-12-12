@@ -25,7 +25,7 @@ import shlex
 import shutil
 import subprocess
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
 from urllib.parse import urlsplit
 
@@ -136,8 +136,10 @@ class Attempt:
     temp_dir:   str = ""     # временная папка (yt-dlp: -P temp; aria2c: .part/<id>)
     final_dir:  str = ""     # aria2c: куда перенести результат из temp_dir
     playlist:   bool = False # yt-dlp: файлов много — итогового пути нет
-    magnet:     bool = False # aria2c: первый GID — фаза метаданных, её 100% не прогресс
-    gids:       list[str] = field(default_factory=list)
+    # aria2c, двухфазная загрузка (метаданные magnet, скачивание .torrent или
+    # .metalink по ссылке): начало GID первой фазы (aria2 печатает 6 знаков).
+    # Её сводки — не прогресс контента.
+    first_phase_gid: str = ""
     final_path: str = ""     # скачанный файл или папка после успеха; '' — неизвестен
 
 
@@ -435,6 +437,7 @@ class YtDlpProvider(SubprocessProvider):
     # Строки вывода, из которых извлекается путь итогового файла. Порядок фаз
     # yt-dlp: download → merge → extract/convert → move; последнее совпадение
     # и есть финальный файл (у плейлиста — последний из файлов).
+    _PROGRESS_RE = re.compile(r"^\[download\]\s+([0-9.]+)%\s+of\b")
     _PATH_RES = (
         re.compile(r"^\[download\] Destination: (.+)$"),
         re.compile(r"^\[download\] (.+) has already been downloaded"),
@@ -578,13 +581,14 @@ class YtDlpProvider(SubprocessProvider):
 
     @classmethod
     def parse_progress(cls, attempt: Attempt | None, line: str) -> float | None:
-        if "[download]" in line and "%" in line:
-            m = re.search(r"([0-9.]+)%", line)
-            if m:
-                try:
-                    return float(m.group(1)) / 100.0
-                except ValueError:
-                    pass  # процент не число — строка не прогресс
+        # Только строка прогресса «[download]  45.0% of …»: «%» в имени файла
+        # (Destination, «has already been downloaded») — не прогресс.
+        m = cls._PROGRESS_RE.match(line)
+        if m:
+            try:
+                return float(m.group(1)) / 100.0
+            except ValueError:
+                pass  # процент не число — строка не прогресс
         return None
 
     @classmethod
@@ -777,10 +781,13 @@ class Aria2cProvider(SubprocessProvider):
     _ETA_RE      = re.compile(r"ETA:([^\s\]]+)")
     _GID_RE      = re.compile(r"\[#(\w+)")
 
-    # У magnet первая под-загрузка — это метаданные (.torrent): свой GID,
-    # доходит до 100% на ~десятках КиБ. Реальный контент идёт под СЛЕДУЮЩИМ
-    # GID. Чтобы бар не прыгал 100%→0%, прогресс метаданных подавляется
-    # (Attempt.magnet/gids). aria2 пишет сразу в финальные имена: чтобы папка
+    # У magnet и у .torrent/.metalink по ссылке первая под-загрузка — метаданные
+    # или сам файл-задание: доходит до 100% на десятках КиБ, а контент идёт под
+    # НОВЫМ GID. GID первой фазы мы задаём сами (--gid) и её сводки не считаем
+    # прогрессом (Attempt.first_phase_gid): по порядку появления GID узнать её
+    # нельзя — сводка печатается раз в секунду, и быстрой фазы может не быть
+    # вовсе, а сводки метаданных magnet часто без процента («0B/0B»).
+    # aria2 пишет сразу в финальные имена: чтобы папка
     # загрузки не засорялась недокачанным, качаем во временную
     # <download>/.part/<id> (Attempt.temp_dir), а по успеху переносим
     # содержимое в саму папку загрузки (Attempt.final_dir).
@@ -814,22 +821,27 @@ class Aria2cProvider(SubprocessProvider):
             raise ValueError(f"aria2c does not support SOCKS proxies: {redact_url(s.proxy_url)}")
         low    = safe_str(s.url).strip().lower()
         magnet = low.startswith("magnet:")
+        # Двухфазная загрузка — своя GID первой фазы (метаданные / файл-задание).
+        two_phase = magnet or (low.startswith(("http://", "https://", "ftp://", "sftp://"))
+                               and low.split("?", 1)[0].endswith((".torrent", ".metalink")))
+        gid = _new_gid() if two_phase else ""
+        gid_args = [f"--gid={gid}"] if gid else []
 
         # Режим РАЗДАЧИ: файлы уже в папке загрузки (без .part, без перемещения),
         # aria2 проверит их и начнёт сидировать (флаги из конфига, seed_args).
         if s.seed:
-            args = [exe, "--no-conf=true", *_split_args(o.aria2_seed_args)]
+            args = [exe, "--no-conf=true", *gid_args, *_split_args(o.aria2_seed_args)]
             if safe_str(s.download_path):
                 args.append(f"--dir={safe_str(s.download_path)}")
             if s.proxy_url:
                 args.append(f"--all-proxy={s.proxy_url}")
             args.append(self._url_arg(s.url))
-            return Attempt(args, magnet=magnet)
+            return Attempt(args, first_phase_gid=gid[:6])
 
         # Фиксированные флаги aria2c — из конфига (Aria2Options), а не из кода.
         # --no-conf: aria2c читал бы %USERPROFILE%\.aria2\aria2.conf — его
         # настройки (в т.ч. on-download-complete) не должны действовать.
-        args = [exe, "--no-conf=true", *_split_args(o.aria2_args)]
+        args = [exe, "--no-conf=true", *gid_args, *_split_args(o.aria2_args)]
 
         # Контент с хешами кусков (торрент/metalink): сверить уже лежащие в
         # .part файлы. Без этого брошенная загрузка без контрольного .aria2
@@ -853,7 +865,8 @@ class Aria2cProvider(SubprocessProvider):
             args.append(f"--all-proxy={s.proxy_url}")
 
         args.append(self._url_arg(s.url))
-        return Attempt(args, temp_dir=part_dir, final_dir=final_dir, magnet=magnet)
+        return Attempt(args, temp_dir=part_dir, final_dir=final_dir,
+                       first_phase_gid=gid[:6])
 
     async def run(self, attempt: Attempt,
                   on_line: Callable[[str], None],
@@ -1012,14 +1025,11 @@ class Aria2cProvider(SubprocessProvider):
         # Строка прогресса вида: [#7d2e8c 4.5MiB/10MiB(45%) CN:5 DL:2.3MiB ETA:2s]
         if not self._is_real_progress(line):
             return None
-        # magnet: пока не появился ВТОРОЙ GID, идёт фаза метаданных — её 100%
-        # к прогрессу файла не относится, поэтому подавляем.
-        if attempt.magnet:
+        # Первая фаза двухфазной загрузки (метаданные / файл-задание): её 100%
+        # к прогрессу контента не относится.
+        if attempt.first_phase_gid:
             m = self._GID_RE.search(line)
-            gid = m.group(1) if m else ""
-            if gid and gid not in attempt.gids:
-                attempt.gids.append(gid)
-            if len(attempt.gids) < 2:
+            if m and m.group(1).lower().startswith(attempt.first_phase_gid):
                 return None
         try:
             return min(int(self._PROGRESS_RE.search(line).group(1)) / 100.0, 1.0)
@@ -1217,6 +1227,11 @@ def content_hash(url: str) -> str:
 
 
 _PART_ID_RE = re.compile(r"[0-9a-f]{16}")   # имя папки задания внутри .part
+
+
+def _new_gid() -> str:
+    """GID для aria2c (--gid): 16 hex-знаков, у каждой попытки свой."""
+    return os.urandom(8).hex()
 
 
 def _job_dir(download_path: str, part_dirname: str, url: str) -> str:

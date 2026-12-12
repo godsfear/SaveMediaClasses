@@ -524,3 +524,40 @@ def test_is_active_reports_live_tasks():
         assert not dm.is_active(tid)
 
     asyncio.run(scenario())
+
+
+def test_progress_after_resume_is_reported_even_if_it_did_not_move():
+    """После «Продолжить» первая сводка докачки сообщается, даже если процент
+    тот же, что до паузы: карточка снимает статус «Пауза» сразу, а не через
+    1% прогресса (план 4, шаг 11.1; R67)."""
+    from events import DownloadProgressEvent
+
+    class Progressing(FakeProvider):
+        """Каждая попытка сразу печатает 45% и ждёт release."""
+        def parse_progress(self, attempt, line):
+            return 0.45
+
+        async def run(self, attempt, on_line, on_finish):
+            on_line("45%")
+            await super().run(attempt, on_line, on_finish)
+
+    async def scenario():
+        bus, progress = EventBus(), []
+        bus.on(DownloadProgressEvent, progress.append)
+        provider = Progressing()
+        dm = make_live_dm({"fake": provider}, bus)
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)
+        provider.rc = 1                     # убитый паузой процесс
+        provider.release.set()              # первая попытка вышла
+        await _tick()
+        provider.release.clear()
+        provider.rc = 0
+        dm.resume(task_id)
+        await _tick()
+        assert [e.pct for e in progress] == [0.45, 0.45]
+        provider.release.set()
+        await _tick()
+
+    asyncio.run(scenario())

@@ -115,7 +115,12 @@ class DownloadCard:
         if paused:
             self._set_bar("status_warning_color")
             self._set_status_key("status_paused")
-        # При снятии паузы цвет/статус вернёт следующий set_progress.
+        else:
+            # Сразу — без «Пауза»: следующая сводка докачки может прийти не
+            # скоро (торрент без пиров).
+            self._set_bar("progress_color")
+            self._status_key   = None
+            self._status.value = ""
 
     def set_postprocessing(self) -> None:
         self._bar.value      = None

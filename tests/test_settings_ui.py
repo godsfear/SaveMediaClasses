@@ -327,3 +327,19 @@ def test_seed_button_is_disabled_while_the_content_is_checked(ui, monkeypatch):
     monkeypatch.setattr(ui.svc.downloads, "seed", seed)
     asyncio.run(screen._seed_start(rec, button))
     assert seen == [True] and button.disabled is False
+
+
+def test_resumed_card_drops_the_paused_status_at_once(ui):
+    """«Продолжить» — карточка сразу без «Пауза» и предупреждающего цвета
+    (план 4, шаг 11.1; R67)."""
+    from i18n import Locale
+    from screens.widgets.download_card import DownloadCard
+    s = Locale.load("en")
+    card = DownloadCard(task_id="t", title="x", on_cancel=lambda e: None, on_pause=lambda: None,
+                        s=s, t=ui.svc.state.theme)
+    card.set_progress(0.45, "4.5MiB/10MiB")
+    card.set_paused(True)
+    assert card._status.value == s.status_paused
+    card.set_paused(False)
+    assert card._status.value != s.status_paused and card._status_key is None
+    assert card._bar_key == "progress_color"
