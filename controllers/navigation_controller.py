@@ -30,6 +30,7 @@ from screens.widgets.about_dialog import AboutDialog
 from screens.widgets.quick_toggles import QuickToggles
 
 if TYPE_CHECKING:
+    from config import ThemeConfig
     from controllers.app_update_controller import AppUpdateController
     from controllers.window_controller import WindowController
     from i18n import Strings
@@ -116,7 +117,7 @@ class NavigationController(I18nTarget):
         screen.on_show()
         self._page.appbar = self._make_appbar(screen)
         self._page.bottom_appbar.content = screen.bottom_bar
-        self.apply_appbar_theme()
+        self.apply_theme(self._svc.state.theme)
         self._svc.safe_update()
 
     def _make_appbar(self, screen: Screen) -> ft.AppBar:
@@ -139,10 +140,10 @@ class NavigationController(I18nTarget):
 
     # ── Тема и язык шапки ─────────────────────────────────────────────────────
 
-    def apply_appbar_theme(self) -> None:
+    def apply_theme(self, t: "ThemeConfig") -> None:
         """Иконки и заголовок шапки — по активной палитре: основной текст поверх
-        шапки (палитра выбирается режимом, контраст сохраняется)."""
-        t  = self._svc.state.theme
+        шапки (палитра выбирается режимом, контраст сохраняется). Цель
+        ThemeController, как и экраны."""
         fg = hex_to_flet(t.text_color)
         self.toggles.apply_theme(t)
         for btn in (self.settings_btn, self.history_btn, self.folder_btn):
@@ -156,8 +157,9 @@ class NavigationController(I18nTarget):
             elif isinstance(getattr(ab.leading, "content", None), ft.Icon):
                 ab.leading.content.color = fg
 
-    def on_language_changed(self) -> None:
-        """Тексты шапки: подсказки кнопок, переключатели, заголовок экрана."""
+    def rebuild_for_language(self) -> None:
+        """Тексты шапки: подсказки кнопок, переключатели, заголовок экрана.
+        Цель LanguageController, как и экраны."""
         s = Locale.load(self._svc.state.language)
         self.apply_language(s)
         self.toggles.rebuild_for_language(s)

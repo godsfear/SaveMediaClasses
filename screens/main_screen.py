@@ -480,7 +480,7 @@ class MainScreen(ThemeTarget, I18nTarget):
     def rebuild_for_language(self) -> None:
         """Статичные тексты — по регистрации (apply_language); здесь только
         динамика: пункты дропдаунов и состояние-зависимые подписи.
-        Отрисовку завершает общий safe_update() оркестратора в app.py."""
+        Отрисовку завершает общий safe_update() LanguageController."""
         s = self._s()
         self.apply_language(s)
         self.quality_dropdown.options   = self._quality_options(s)

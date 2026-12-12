@@ -10,11 +10,11 @@ from controllers import (
 )
 from events import (
     ToolsCheckedEvent, ToolsRestoredEvent,
-    SettingsChangedEvent, LanguageChangedEvent, ThemeChangedEvent,
-    ResumeDownloadEvent, AppClosingEvent,
+    SettingsChangedEvent, ResumeDownloadEvent, AppClosingEvent,
 )
 from i18n import Locale
 from controllers.app_update_controller import AppUpdateController
+from controllers.language_controller import LanguageController
 from managers.app_updater import take_update_failure
 from managers.tool_registry import DEFAULT_TOOLS
 from managers.config_persister import ConfigPersister
@@ -132,11 +132,6 @@ class SaveMediaApp:
         # ── Контроллеры ───────────────────────────────────────────────────────
         window_ctrl = WindowController(page, svc)
 
-        theme_ctrl = ThemeController(
-            page, svc,
-            screens=[main_screen, settings_screen, history_screen],
-        )
-
         tools_ctrl     = ToolsController(svc, task_runner=page.run_task)
         app_update     = AppUpdateController(svc.state, svc.paths, svc.bus, svc.downloads,
                                              exit_app=lambda: window_ctrl.force_exit(None))
@@ -152,18 +147,12 @@ class SaveMediaApp:
             app_update=app_update,
         )
 
-        # ── Обработчики событий приложения ───────────────────────────────────
-        def _on_language_changed(_e: LanguageChangedEvent) -> None:
-            settings_screen.rebuild_for_language()
-            main_screen.rebuild_for_language()
-            history_screen.rebuild_for_language()
-            nav_ctrl.on_language_changed()
-            safe_update()
+        # Смену темы и языка раздают списком целей (сами подписаны на шину).
+        ui_parts   = [main_screen, settings_screen, history_screen, nav_ctrl]
+        theme_ctrl = ThemeController(page, svc, targets=ui_parts)
+        LanguageController(svc, targets=ui_parts)
 
-        def _on_theme_changed(_e: ThemeChangedEvent) -> None:
-            theme_ctrl.apply()
-            nav_ctrl.apply_appbar_theme()
-            safe_update()
+        # ── Обработчики событий приложения ───────────────────────────────────
 
         def _on_tools_checked(e: ToolsCheckedEvent) -> None:
             svc.cache.last_check_time   = time.time()
@@ -178,8 +167,6 @@ class SaveMediaApp:
         svc.bus.on(ResumeDownloadEvent, lambda e: nav_ctrl.show_main())
         svc.bus.on(SettingsChangedEvent, persister.schedule)
         svc.bus.on(AppClosingEvent,      persister.flush)
-        svc.bus.on(LanguageChangedEvent, _on_language_changed)
-        svc.bus.on(ThemeChangedEvent,    _on_theme_changed)
         svc.bus.on(ToolsCheckedEvent,    _on_tools_checked)
 
         # ── Инициализация окна и AppBar ───────────────────────────────────────

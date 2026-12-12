@@ -83,7 +83,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
 
     def rebuild_for_language(self) -> None:
         """Статичные тексты — по регистрации (apply_language), разделы
-        обновляют динамику. Отрисовку завершает общий safe_update() в app.py."""
+        обновляют динамику. Отрисовку завершает общий safe_update() LanguageController."""
         self._s = Locale.load(self._state.language)
         self.apply_language(self._s)
         self.general.rebuild_for_language(self._s)

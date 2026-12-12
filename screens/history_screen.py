@@ -233,7 +233,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
     def rebuild_for_language(self) -> None:
         """Статичные тексты — по регистрации (apply_language); динамика —
-        фильтры и статистика. Отрисовку завершает safe_update() в app.py."""
+        фильтры и статистика. Отрисовку завершает safe_update() LanguageController."""
         s = self._s()
         self.apply_language(s)
         self._rebuild_filter_buttons()

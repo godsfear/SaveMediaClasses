@@ -13,7 +13,7 @@ apply_language() единым циклом переписывает все те�
 rebuild_for_language() после вызова apply_language().
 
 Отдельные widget.update() при смене языка не нужны: оркестратор
-(_on_language_changed в app.py) завершает обработку общим safe_update() —
+(LanguageController) завершает обработку общим safe_update() —
 страница дорисовывает все изменения разом.
 """
 

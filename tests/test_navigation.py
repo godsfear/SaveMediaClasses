@@ -14,8 +14,10 @@ import pytest
 from config import severity_color
 from controllers import NavigationController, ThemeController
 from controllers.app_update_controller import AppUpdateController, AppUpdateState
+from controllers.language_controller import LanguageController
 from events import (
-    DownloadPathChangedEvent, SettingsChangedEvent, StatusMessageEvent, ThemeChangedEvent,
+    DownloadPathChangedEvent, LanguageChangedEvent, SettingsChangedEvent, StatusMessageEvent,
+    ThemeChangedEvent,
 )
 from i18n import Locale
 from paths import AppPaths
@@ -57,15 +59,16 @@ def ui(tmp_path):
                               tool_binaries=["yt-dlp"])
     history = HistoryScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
                             history=svc.history, safe_update=svc.safe_update)
-    theme = ThemeController(page, svc, screens=[main, settings, history])
     update = AppUpdateController(svc.state, svc.paths, svc.bus, svc.downloads,
                                  exit_app=lambda: None)
     nav = NavigationController(page, svc, main_screen=main, settings_screen=settings,
                                history_screen=history,
                                window_ctrl=SimpleNamespace(request_exit=lambda e: None),
                                app_update=update)
-    # Как в app.py: смена темы перекрашивает экраны и шапку.
-    svc.bus.on(ThemeChangedEvent, lambda e: (theme.apply(), nav.apply_appbar_theme()))
+    # Как в app.py: тему и язык раздают списком целей.
+    parts = [main, settings, history, nav]
+    ThemeController(page, svc, targets=parts)
+    LanguageController(svc, targets=parts)
     nav.start()
     events = []
     for kind in (SettingsChangedEvent, ThemeChangedEvent, StatusMessageEvent,
@@ -121,7 +124,7 @@ def test_root_screen_has_full_toolbar_nested_has_back_and_theme(ui):
 def test_language_change_retitles_current_screen_and_toggles(ui):
     ui.nav.show_history()
     ui.svc.state.language = "ru"
-    ui.nav.on_language_changed()
+    ui.svc.bus.emit(LanguageChangedEvent())
     ru = Locale.load("ru")
     assert ui.page.appbar.title.value == ru.appbar_history
     assert ui.nav.toggles.proxy_btn.tooltip == ru.proxy_off
@@ -209,3 +212,19 @@ def test_about_dialog_unsubscribes_when_closed(ui, close):
     else:
         dialog.on_dismiss(None)
     assert ui.update.on_change is None
+
+
+def test_theme_and_language_reach_every_part_once(ui, monkeypatch):
+    """Тема и язык раздаются списком целей (6.2): каждая часть — ровно один
+    раз за событие, включая шапку (раньше её перекрашивали дважды)."""
+    calls = []
+    for name in ("main", "settings", "history", "nav"):
+        part = getattr(ui, name)
+        monkeypatch.setattr(part, "apply_theme",
+                            lambda t, n=name: calls.append(("theme", n)))
+        monkeypatch.setattr(part, "rebuild_for_language",
+                            lambda n=name: calls.append(("lang", n)))
+    ui.nav.toggles.theme_btn.on_click(None)
+    ui.svc.bus.emit(LanguageChangedEvent())
+    assert sorted(calls) == sorted([(kind, n) for kind in ("theme", "lang")
+                                    for n in ("main", "settings", "history", "nav")])

@@ -2,8 +2,9 @@
 ThemeController — применение темы ко всем экранам приложения.
 
 Ответственность:
-  - Хранить ссылки на все экраны, реализующие apply_theme().
-  - Читать ThemeConfig из AppState и раздавать его экранам.
+  - Хранить ссылки на все части интерфейса, реализующие apply_theme()
+    (экраны, шапка окна).
+  - По ThemeChangedEvent читать ThemeConfig из AppState и раздавать его им.
   - Выставлять page.theme_mode и seed Material-палитры (от accent_color).
   - Обновлять цвета AppBar/BottomAppBar, если они уже созданы.
 
@@ -49,15 +50,20 @@ class ThemeController:
         self,
         page: ft.Page,
         svc: "Services",
-        screens: list[Themeable],
+        targets: list[Themeable],
     ) -> None:
         """
-        screens — список экранов в порядке применения темы.
-                  Новый экран = просто добавить в список при вызове.
+        targets — части интерфейса в порядке применения темы.
+                  Новая часть = просто добавить в список при вызове.
         """
         self._page    = page
         self._svc     = svc
-        self._screens = screens
+        self._targets = targets
+        svc.bus.on(ThemeChangedEvent, lambda e: self._on_changed())
+
+    def _on_changed(self) -> None:
+        self.apply()
+        self._svc.safe_update()
 
     # ── Публичный API ─────────────────────────────────────────────────────────
 
@@ -72,8 +78,8 @@ class ThemeController:
         # (меню дропдаунов, шевроны ExpansionTile, TextButton в диалогах).
         self._page.theme = ft.Theme(color_scheme_seed=hex_to_flet(t.accent_color))
         self._page.bgcolor = hex_to_flet(t.bg_color)
-        for screen in self._screens:
-            screen.apply_theme(t)
+        for target in self._targets:
+            target.apply_theme(t)
         self._update_bars(t)
 
     # ── Приватное ─────────────────────────────────────────────────────────────
