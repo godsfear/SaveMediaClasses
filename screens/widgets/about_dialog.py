@@ -33,6 +33,16 @@ class AboutDialog:
         t = self._state.theme
         features = [line for line in s.about_features.splitlines() if line.strip()]
         version = self._update.version
+        section, render = self._update_section()
+
+        def unsubscribe() -> None:
+            if self._update.on_change is render:
+                self._update.on_change = None
+
+        def close(_=None) -> None:
+            unsubscribe()
+            self._page.pop_dialog()
+
         dialog = ft.AlertDialog(
             modal=False,
             bgcolor=hex_to_flet(t.card_color),
@@ -48,42 +58,41 @@ class AboutDialog:
                 ft.Divider(height=10),
                 *[ft.Text(f"• {f}", size=12) for f in features],
                 ft.Divider(height=10),
-                self._update_section(),
+                section,
                 ft.TextButton(REPO_URL.removeprefix("https://"), url=REPO_URL),
             ], tight=True, spacing=5, width=360),
-            actions=[ft.TextButton("OK", on_click=self._close)],
+            actions=[ft.TextButton("OK", on_click=close)],
             # Закрытие кликом мимо или Esc — тоже отписка.
-            on_dismiss=lambda e: self._unsubscribe(),
+            on_dismiss=lambda e: unsubscribe(),
         )
         self._page.show_dialog(dialog)
 
-    def _close(self, _=None) -> None:
-        self._unsubscribe()
-        self._page.pop_dialog()
-
-    def _unsubscribe(self) -> None:
-        if self._update.on_change == self._render:
-            self._update.on_change = None
-
     # ── Обновление SaveMedia ──────────────────────────────────────────────────
 
-    def _update_section(self) -> ft.Control:
+    def _update_section(self):
+        """Виджеты раздела — свои у каждого открытого диалога; render рисует
+        в них AppUpdateState (он же — подписка, которую снимает закрытие)."""
         t = self._state.theme
-        self._btn  = ft.TextButton()
-        self._text = ft.Text("", size=12, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS,
-                             color=hex_to_flet(t.text_muted_color))
-        self._bar  = ft.ProgressBar(value=0.0, visible=False)
-        self._update.on_change = self._render
-        self._render(self._update.view)
+        btn  = ft.TextButton()
+        text = ft.Text("", size=12, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS,
+                       color=hex_to_flet(t.text_muted_color))
+        bar  = ft.ProgressBar(value=0.0, visible=False)
+
+        def render(v: "AppUpdateState") -> None:
+            self._render(v, btn, text, bar)
+
+        self._update.on_change = render
+        render(self._update.view)
         # Строка статуса и прогресс — в контейнерах фиксированной высоты: иначе окно
         # «прыгает», когда текст появляется, исчезает или переносится на новую строку.
-        return ft.Column([self._btn,
-                          ft.Container(content=self._text, height=18),
-                          ft.Container(content=self._bar, height=4)],
-                         spacing=2, tight=True)
+        return ft.Column([btn,
+                          ft.Container(content=text, height=18),
+                          ft.Container(content=bar, height=4)],
+                         spacing=2, tight=True), render
 
-    def _render(self, v: "AppUpdateState") -> None:
-        s, btn = Locale.load(self._state.language), self._btn
+    def _render(self, v: "AppUpdateState", btn: ft.TextButton, text: ft.Text,
+                bar: ft.ProgressBar) -> None:
+        s = Locale.load(self._state.language)
         btn.disabled, btn.url = v.busy, None
         if v.action == "install":
             btn.content, btn.on_click = s.fmt("update_install", version=v.version), \
@@ -96,8 +105,8 @@ class AboutDialog:
         else:
             btn.content, btn.on_click = s.update_check, self._update.check
         message = s.fmt(v.message.key, **dict(v.message.params)) if v.message else ""
-        self._text.value, self._text.tooltip = message, message or None  # полный текст при обрезке
-        self._bar.visible, self._bar.value = v.progress_visible, v.progress
+        text.value, text.tooltip = message, message or None  # полный текст при обрезке
+        bar.visible, bar.value = v.progress_visible, v.progress
         self._safe_update()
 
     def _confirm_install_now(self, _=None) -> None:

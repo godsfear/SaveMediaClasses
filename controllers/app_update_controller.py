@@ -16,7 +16,8 @@ from app_logging import get_logger
 from events import Msg, StatusMessageEvent
 from i18n import Locale
 from managers.app_updater import (
-    InstallerNotStarted, can_self_update, current_version, download_release, fetch_latest,
+    DEV_VERSION, InstallerNotStarted, can_self_update, current_version, download_release,
+    fetch_latest,
     is_newer, start_install,
 )
 from ui_utils import ProgressThrottle
@@ -119,7 +120,11 @@ class AppUpdateController:
                 self._publish(Msg.of("update_check_failed"))
                 return
             newer = self._release is not None and is_newer(self.version, self._release.version)
-            self._publish(None if newer else Msg.of("update_latest"))
+            if self.version == DEV_VERSION and self._release is not None:
+                # Из исходников сравнивать не с чем — назвать последний релиз.
+                self._publish(Msg.of("update_dev_latest", version=self._release.version))
+            else:
+                self._publish(None if newer else Msg.of("update_latest"))
         finally:
             self._busy = False
 

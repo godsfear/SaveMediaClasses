@@ -140,6 +140,7 @@ class Strings:
     tool_update_error:       str = ""  # "error: {detail}"
     tool_update_busy:        str = ""  # "waiting for downloads to finish"
     tool_update_via_manager: str = ""  # "update it with {hint}"
+    update_dev_latest:       str = ""  # "{version}" — последний релиз (запуск из исходников)
     seed_content_missing:    str = ""
     seed_no_seeder:          str = ""
     config_proxy_required:   str = ""

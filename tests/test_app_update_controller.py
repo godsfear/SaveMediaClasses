@@ -197,3 +197,12 @@ def test_source_run_startup_check_announces_nothing(monkeypatch):
     ctrl.version = "dev"
     asyncio.run(ctrl.check_on_startup())
     assert statuses == [] and views[-1].action == "check"
+
+
+def test_source_run_manual_check_names_the_latest_release(monkeypatch):
+    """Из исходников «Установлена последняя версия» было бы неправдой."""
+    ctrl, views, _ = _controller(monkeypatch, _release("9.9.9"))
+    ctrl.version = "dev"
+    asyncio.run(ctrl.check())
+    assert views[-1].message.key == "update_dev_latest"
+    assert dict(views[-1].message.params) == {"version": "9.9.9"}

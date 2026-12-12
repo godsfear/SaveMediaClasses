@@ -245,3 +245,15 @@ def test_history_checks_files_off_the_ui_thread_once_per_show(svc, tmp_path, mon
 
     screen.on_show()                                          # новое открытие
     assert len(tasks) == 1
+    screen.refresh()                                          # проверка ещё идёт
+    assert len(tasks) == 1                                    # — не дублируется
+    fn, args = tasks.pop()
+    asyncio.run(fn(*args))
+
+    # Файл удалили, пока экран открыт: клик убирает кнопку, а не молчит.
+    video.unlink()
+    [button] = [b for b in _buttons(screen._list) if b.tooltip == open_file]
+    button.on_click(None)
+    fn, args = tasks.pop()
+    asyncio.run(fn(*args))
+    assert not has_open_button()

@@ -228,3 +228,15 @@ def test_theme_and_language_reach_every_part_once(ui, monkeypatch):
     ui.svc.bus.emit(LanguageChangedEvent())
     assert sorted(calls) == sorted([(kind, n) for kind in ("theme", "lang")
                                     for n in ("main", "settings", "history", "nav")])
+
+
+def test_closing_one_about_dialog_keeps_the_other_subscribed(ui):
+    ui.nav.show_main()
+    ui.page.appbar.leading.on_click(None)
+    ui.page.appbar.leading.on_click(None)
+    first, second = ui.page.dialogs
+    first.on_dismiss(None)                       # закрыли старый
+    ui.update.on_change(AppUpdateState(action="open_page", version="9.9.9",
+                                       page_url="https://page"))
+    button = second.content.controls[-2].controls[0]
+    assert "9.9.9" in button.content            # открытый продолжает обновляться

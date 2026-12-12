@@ -68,6 +68,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         # Есть ли файл результата: проверяется пачкой вне UI-потока и не на
         # каждое нажатие в поиске — заново при каждом открытии экрана.
         self._file_exists: dict[str, bool] = {}
+        self._checking: set[str] = set()      # проверка уже идёт — не дублировать
 
         self._build_widgets()
         self._build_layout()
@@ -236,16 +237,29 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self._safe_update()
         unknown = {r.file_path for r in records
                    if r.status == "completed" and r.file_path
-                   and r.file_path not in self._file_exists}
+                   and r.file_path not in self._file_exists} - self._checking
         if unknown:
+            self._checking |= unknown
             self._page.run_task(self._check_files, unknown)
 
     async def _check_files(self, paths: set[str]) -> None:
         """Наличие файлов — в потоке (сетевой диск, спящий HDD не морозят
         окно); затем список перерисовывается с кнопками «открыть файл»."""
-        found = await asyncio.to_thread(HistoryService.existing_files, paths)
+        try:
+            found = await asyncio.to_thread(HistoryService.existing_files, paths)
+        finally:
+            self._checking -= paths
         self._file_exists.update({path: path in found for path in paths})
         if found and self.layout.visible:
+            self.refresh()
+
+    async def _open_file(self, path: str) -> None:
+        """Файл могли удалить, пока экран открыт: нет — убрать кнопку, а не
+        молча ничего не сделать."""
+        if await asyncio.to_thread(HistoryService.existing_files, [path]):
+            open_path(path)
+        else:
+            self._file_exists[path] = False
             self.refresh()
 
     def rebuild_for_language(self) -> None:
@@ -339,7 +353,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         btn_file = ft.IconButton(
             icon=ft.Icons.PLAY_CIRCLE_OUTLINE_ROUNDED, icon_color=ok_c, icon_size=16,
             tooltip=s.btn_open_file,
-            on_click=lambda _, f=rec.file_path: open_path(f),
+            on_click=lambda _, f=rec.file_path: self._page.run_task(self._open_file, f),
         ) if acts.open_file else None
         btn_folder = ft.IconButton(
             icon=ft.Icons.FOLDER_OPEN_OUTLINED,

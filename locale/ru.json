@@ -220,6 +220,7 @@
     "update_check": "Проверить обновления",
     "update_checking": "Проверка обновлений…",
     "update_latest": "Установлена последняя версия",
+    "update_dev_latest": "Запуск из исходников; последний релиз — {version}",
     "update_available": "Доступна SaveMedia {version} — обновить можно в «О программе» (логотип слева вверху)",
     "update_install": "Обновить до {version}",
     "update_open_page": "Скачать {version}",

@@ -220,6 +220,7 @@
     "update_check": "Check for updates",
     "update_checking": "Checking for updates…",
     "update_latest": "You have the latest version",
+    "update_dev_latest": "Running from source; the latest release is {version}",
     "update_available": "SaveMedia {version} is available — update from About (logo, top left)",
     "update_install": "Update to {version}",
     "update_open_page": "Download {version}",
