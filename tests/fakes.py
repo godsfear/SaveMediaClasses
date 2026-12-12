@@ -66,6 +66,11 @@ class FakeDB:
     def delete(self, task_id):
         self.deleted.append(task_id)
 
+    def get(self, task_id):
+        """Запись есть, пока её не удалили."""
+        from types import SimpleNamespace
+        return None if task_id in self.deleted else SimpleNamespace(task_id=task_id)
+
 
 class FakeThumbs:
     async def fetch(self, task_id, snapshot, tool):  # pragma: no cover — не исполняется

@@ -296,41 +296,64 @@ def test_one_proxy_rule_for_settings_and_snapshots(enabled, address, expected):
     assert ("tag_proxy" in snap.tags()) == (expected is not None)
 
 
-# ── Раздача не перезаписывает файлы (план 4, шаг 10.6) ────────────────────────
+# ── Раздача не перезаписывает файлы (план 4, шаг 10.6; план 5, шаг 12.1) ──────
 
 @pytest.mark.parametrize("verdict, status", [
     ("changed", "content_changed"), ("unchecked", "seed_unchecked"), ("ok", "started")])
 def test_seed_starts_only_after_the_content_check_passes(content, monkeypatch, verdict, status):
     """С --check-integrity aria2c докачал бы недостающее и перезаписал бы
     изменённое: раздача — только если проверка без записи подтвердила, что
-    файлы целы (проверено на aria2c 1.37.0: --hash-check-only)."""
+    файлы целы; стартует она с проверенного локального .torrent."""
+    from managers.providers import SeedCheck
     dm = FakeDM()
     orch, _ = make_orch(dm=dm)
     checked = []
 
-    async def check(self, snapshot, content_root):
-        checked.append((snapshot.seed, content_root))
-        return verdict
+    async def check(self, snapshot, content_root, infohash=""):
+        checked.append((snapshot.seed, content_root, infohash))
+        return SeedCheck(verdict, "C:/data/torrents/a.torrent")
 
     monkeypatch.setattr(Aria2cProvider, "check_seed_content", check)
     rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
     outcome = asyncio.run(orch.seed(rec))
-    assert outcome.status == status and checked == [(True, str(content))]
+    assert outcome.status == status and checked == [(True, str(content), rec.content_hash)]
     assert len(dm.added) == (1 if verdict == "ok" else 0)
-    if verdict != "ok":
+    if verdict == "ok":
+        snap = dm.added[0][0]
+        assert snap.seed_torrent == "C:/data/torrents/a.torrent"
+        assert snap.url == rec.url           # по ссылке менеджер узнаёт идущую раздачу
+    else:
         assert outcome.msg().key == {"changed": "seed_content_changed",
                                      "unchecked": "seed_unchecked"}[verdict]
 
 
+def test_record_deleted_during_the_check_is_not_seeded(content, monkeypatch):
+    """Запись удалили, пока шла проверка: раздача вернула бы её в историю
+    (R96)."""
+    from managers.providers import SeedCheck
+    dm, db = FakeDM(), FakeDB()
+    orch, _ = make_orch(dm=dm, db=db)
+    rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
+
+    async def check(self, snapshot, content_root, infohash=""):
+        db.delete(rec.task_id)
+        return SeedCheck("ok")
+
+    monkeypatch.setattr(Aria2cProvider, "check_seed_content", check)
+    outcome = asyncio.run(orch.seed(rec))
+    assert dm.added == [] and outcome.msg() is None
+
+
 def test_second_seed_click_during_the_check_is_refused(content, monkeypatch):
     """Двойной клик, пока идёт проверка: вторая раздача не стартует."""
+    from managers.providers import SeedCheck
     dm = FakeDM()
     orch, _ = make_orch(dm=dm)
     rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
 
-    async def check(self, snapshot, content_root):
+    async def check(self, snapshot, content_root, infohash=""):
         await asyncio.sleep(0.05)
-        return "ok"
+        return SeedCheck("ok")
 
     monkeypatch.setattr(Aria2cProvider, "check_seed_content", check)
 
@@ -342,6 +365,31 @@ def test_second_seed_click_during_the_check_is_refused(content, monkeypatch):
     assert len(dm.added) == 1
 
 
+def _seed_check_setup(tmp_path, monkeypatch, hash_check):
+    """Запись с локальным .torrent (альбом из двух файлов) и подставной
+    aria2c: `-S` печатает файлы торрента, проверка хешей — hash_check(argv)."""
+    import managers.providers as providers_module
+    from managers.infra.process import ProcessResult
+    from tests.aria2_real import make_torrent
+    t = make_torrent(str(tmp_path), "Album", {"a.bin": b"data", "b.bin": b"more"},
+                     str(tmp_path / "t"), "http://127.0.0.1:9/a")
+    seen = []
+
+    async def run_process(argv, *, timeout, env):
+        seen.append((argv, timeout))
+        if "-S" in argv:
+            return ProcessResult(0, b"  1|./Album/a.bin\n   |4B (4)\n---+---\n"
+                                    b"  2|./Album/b.bin\n   |4B (4)\n", False)
+        return hash_check(argv)
+
+    monkeypatch.setattr(providers_module, "run_process", run_process)
+    provider = Aria2cProvider(SimpleNamespace(torrents_dir=str(tmp_path / "torrents")),
+                              SimpleNamespace(resolve=lambda name: SimpleNamespace(
+                                  path="C:/tools/aria2c.exe"), process_env=lambda: {}))
+    snap = DownloadSnapshot(t.path, download_path=str(tmp_path), seed=True)
+    return provider, snap, t, seen
+
+
 @pytest.mark.parametrize("rc, output, timed_out, verdict", [
     (0, b"709988|OK  |       0B/s|C:/dl/Album/a.bin (1more)", False, "ok"),
     (1, b"f8a339|ERR |       0B/s|C:/dl/Album/a.bin (1more)", False, "changed"),
@@ -350,33 +398,39 @@ def test_second_seed_click_during_the_check_is_refused(content, monkeypatch):
 ], ids=["intact", "changed", "network", "timeout"])
 def test_aria2c_seed_check_reads_the_hash_check_result(tmp_path, monkeypatch, rc, output,
                                                        timed_out, verdict):
-    """Проверка — отдельный запуск с --hash-check-only (ничего не скачивает и
-    не перезаписывает); пустые файлы, которые aria2c создаёт на месте
-    удалённых, убираются."""
-    import managers.providers as providers_module
+    """Размеры совпали — отдельный запуск с --hash-check-only по локальному
+    .torrent (ничего не скачивает и не перезаписывает); пустые файлы, которые
+    aria2c создаёт на месте удалённых, и контрольный .aria2 убираются."""
     from managers.infra.process import ProcessResult
     root = tmp_path / "Album"
-    root.mkdir()
-    (root / "a.bin").write_bytes(b"data")
-    seen = []
 
-    async def run_process(argv, *, timeout, env):
-        seen.append(argv)
-        (root / "b.bin").write_bytes(b"")              # так aria2c ведёт себя на деле:
+    def hash_check(argv):
+        (root / "c.bin").write_bytes(b"")               # так aria2c ведёт себя на деле:
         (tmp_path / "Album.aria2").write_bytes(b"ctl")  # пустой файл и контрольный рядом
         return ProcessResult(rc, output, timed_out)
 
-    monkeypatch.setattr(providers_module, "run_process", run_process)
-    provider = Aria2cProvider(SimpleNamespace(), SimpleNamespace(
-        resolve=lambda name: SimpleNamespace(path="C:/tools/aria2c.exe"),
-        process_env=lambda: {}))
-    snap = DownloadSnapshot("magnet:?xt=urn:btih:abc", download_path=str(tmp_path), seed=True)
-    assert asyncio.run(provider.check_seed_content(snap, str(root))) == verdict
-    [argv] = seen
+    provider, snap, t, seen = _seed_check_setup(tmp_path, monkeypatch, hash_check)
+    check = asyncio.run(provider.check_seed_content(snap, str(root), t.btih))
+    assert check.verdict == verdict
+    argv, timeout = seen[-1]
     assert "--hash-check-only=true" in argv and "--check-integrity=true" in argv
-    assert argv[-1] == "magnet:?xt=urn:btih:abc"
-    assert sorted(p.name for p in root.iterdir()) == ["a.bin"]   # созданный пустой — убран
+    assert argv[-1] == check.torrent == str(tmp_path / "torrents" / f"{t.btih}.torrent")
+    assert timeout == provider.SEED_CHECK_LOCAL_TIMEOUT + 8 / 10e6    # 10 МБ/с (R97)
+    assert sorted(p.name for p in root.iterdir()) == ["a.bin", "b.bin"]
     assert not (tmp_path / "Album.aria2").exists()
+
+
+def test_seed_check_refuses_a_size_mismatch_without_running_aria2c(tmp_path, monkeypatch):
+    """Дописанное в конец файла aria2c обрезал бы и при проверке — расхождение
+    размеров видно без него (R88)."""
+    def hash_check(argv):
+        raise AssertionError("aria2c не запускается")
+
+    provider, snap, t, seen = _seed_check_setup(tmp_path, monkeypatch, hash_check)
+    (tmp_path / "Album" / "b.bin").write_bytes(b"more+TAG")
+    assert asyncio.run(provider.check_seed_content(snap, str(tmp_path / "Album"),
+                                                   t.btih)).verdict == "changed"
+    assert (tmp_path / "Album" / "b.bin").read_bytes() == b"more+TAG"
 
 
 @pytest.mark.parametrize("error", [ValueError("option-like url"), OSError("cannot start")])
@@ -384,33 +438,31 @@ def test_seed_check_failure_is_reported_not_raised(tmp_path, monkeypatch, error)
     """Сбой самой проверки (старая запись со «ссылкой-опцией», exe не
     запускается) — исход «не удалось проверить», а не исключение в задаче
     экрана (ревью фазы 10)."""
-    import managers.providers as providers_module
-
-    async def run_process(argv, *, timeout, env):
+    def hash_check(argv):
         raise error
 
-    monkeypatch.setattr(providers_module, "run_process", run_process)
-    provider = Aria2cProvider(SimpleNamespace(), SimpleNamespace(
-        resolve=lambda name: SimpleNamespace(path="C:/tools/aria2c.exe"),
-        process_env=lambda: {}))
-    snap = DownloadSnapshot("magnet:?xt=urn:btih:abc", download_path=str(tmp_path), seed=True)
-    assert asyncio.run(provider.check_seed_content(snap, str(tmp_path / "Album"))) == "unchecked"
+    provider, snap, t, _ = _seed_check_setup(tmp_path, monkeypatch, hash_check)
+    assert asyncio.run(provider.check_seed_content(snap, str(tmp_path / "Album"),
+                                                   t.btih)).verdict == "unchecked"
 
 
 def test_seed_check_never_removes_files_from_the_whole_download_folder(tmp_path, monkeypatch):
     """Результат из нескольких элементов — сама папка загрузки: новый пустой
     файл в ней может быть чужим (браузер начал загрузку) — не трогаем."""
-    import managers.providers as providers_module
     from managers.infra.process import ProcessResult
 
-    async def run_process(argv, *, timeout, env):
+    def hash_check(argv):
         (tmp_path / "chrome-download.crdownload").write_bytes(b"")
         return ProcessResult(1, b"x|ERR |", False)
 
-    monkeypatch.setattr(providers_module, "run_process", run_process)
-    provider = Aria2cProvider(SimpleNamespace(), SimpleNamespace(
-        resolve=lambda name: SimpleNamespace(path="C:/tools/aria2c.exe"),
-        process_env=lambda: {}))
-    snap = DownloadSnapshot("https://h/m.metalink", download_path=str(tmp_path), seed=True)
-    asyncio.run(provider.check_seed_content(snap, str(tmp_path)))
+    provider, snap, t, _ = _seed_check_setup(tmp_path, monkeypatch, hash_check)
+    asyncio.run(provider.check_seed_content(snap, str(tmp_path), t.btih))
     assert (tmp_path / "chrome-download.crdownload").exists()
+
+
+def test_aria2c_show_files_output_is_parsed():
+    from managers.providers import _parse_show_files
+    text = ("Files:\nidx|path/length\n===+===\n  1|./Na%3Ame%3F/a.bin\n"
+            "   |2.0MiB (2,097,152)\n---+---\n  2|./Na%3Ame%3F/empty.txt\n   |0B\n")
+    assert _parse_show_files(text) == [("Na%3Ame%3F/a.bin", 2_097_152),
+                                       ("Na%3Ame%3F/empty.txt", 0)]

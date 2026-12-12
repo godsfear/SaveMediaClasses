@@ -232,6 +232,12 @@ class AppPaths:
         return self._writable_base / "update_failed.json"
 
     @property
+    def torrents_dir(self) -> Path:
+        """Сохранённые .torrent раздаваемых записей (<infohash>.torrent): magnet
+        после загрузки и для раздачи не ищет метаданные у пиров заново."""
+        return self._writable_base / "torrents"
+
+    @property
     def tools_dir(self) -> Path:
         """Записываемая папка для скачиваемых инструментов (data_dir, фолбэк — app_dir)."""
         return self._writable_base / "tools"

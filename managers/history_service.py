@@ -47,9 +47,12 @@ def _openable(path: str) -> bool:
 
 class HistoryService:
 
-    def __init__(self, db: "DownloadRepository", dm: "DownloadManager") -> None:
+    def __init__(self, db: "DownloadRepository", dm: "DownloadManager",
+                 torrents_dir: str = "") -> None:
         self._db = db
         self._dm = dm
+        # Сохранённые .torrent раздаваемых записей (AppPaths.torrents_dir).
+        self._torrents_dir = torrents_dir
 
     def search(self, text: str, status: str | None = None,
                limit: int = 200) -> list:
@@ -62,6 +65,7 @@ class HistoryService:
         """Удалить запись; живую задачу (загрузка, пауза, раздача) — остановить."""
         self._dm.cancel(task_id)        # не активна — ничего не делает
         self._db.delete(task_id)
+        self.prune_torrents()
 
     def get(self, task_id: str) -> "DownloadRecord | None":
         return self._db.get(task_id)
@@ -104,3 +108,21 @@ class HistoryService:
     def purge_older_than(self, keep_days: int) -> None:
         """Удалить финальные записи старше keep_days (0 — хранить всё)."""
         self._db.purge_older_than(keep_days)
+        self.prune_torrents()
+
+    def prune_torrents(self) -> None:
+        """Убрать сохранённые .torrent, на которые не ссылается ни одна запись
+        (запись удалили — раздавать её больше нечем)."""
+        folder = self._torrents_dir
+        if not folder or not os.path.isdir(folder):
+            return
+        known = self._db.content_hashes()
+        if known is None:            # история не прочиталась — ничего не трогаем
+            return
+        for name in os.listdir(folder):
+            stem, ext = os.path.splitext(name)
+            if ext.lower() == ".torrent" and stem.lower() not in known:
+                try:
+                    os.remove(os.path.join(folder, name))
+                except OSError:
+                    pass      # занят — уберётся в следующий раз

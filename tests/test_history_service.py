@@ -1,6 +1,8 @@
 """HistoryService: удаление записи останавливает живую задачу; правила
 действий записи (план 2, шаг 6.3)."""
 
+from types import SimpleNamespace
+
 import pytest
 
 from managers.history_service import HistoryService, RecordActions
@@ -77,3 +79,19 @@ def test_torrent_folder_without_dots_is_opened_as_a_folder():
     rec = _rec("completed", file_path="C:/dl/Show S01")
     assert HistoryService.actions(rec, True, is_dir=True).open_file is True
     assert HistoryService.actions(rec, True, is_dir=False).open_file is False
+
+
+@pytest.mark.parametrize("known, left", [
+    ({"aa"}, ["aa.torrent", "notes.txt"]),
+    (None, ["aa.torrent", "bb.torrent", "notes.txt"]),
+], ids=["prunes-orphans", "db-unreadable"])
+def test_saved_torrents_of_deleted_records_are_removed(tmp_path, known, left):
+    """Запись удалили — её сохранённый .torrent тоже (решение 9.4); история
+    не прочиталась — ничего не трогаем (план 5, шаг 12.1)."""
+    from managers.history_service import HistoryService
+    for name in ("aa.torrent", "bb.torrent", "notes.txt"):
+        (tmp_path / name).write_bytes(b"x")
+    db = SimpleNamespace(delete=lambda task_id: None, content_hashes=lambda: known)
+    dm = SimpleNamespace(cancel=lambda task_id: None)
+    HistoryService(db, dm, str(tmp_path)).delete_record("t")
+    assert sorted(p.name for p in tmp_path.iterdir()) == left

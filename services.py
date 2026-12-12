@@ -128,7 +128,7 @@ class Services:
             dm=dm,
             thumbs=thumbs,
             downloads=downloads,
-            history=HistoryService(db, dm),
+            history=HistoryService(db, dm, str(paths.torrents_dir)),
             notifier=platform_notifier(paths),
             db=db,
             state=state,

@@ -67,6 +67,10 @@ class DownloadSnapshot:
     # менеджер и история, поэтому он общий, а не опция провайдера.
     seed:          bool = False
     options:       ProviderOptions = ProviderOptions()
+    # Раздача: локальный .torrent, проверенный перед стартом (magnet — его
+    # сохранённые метаданные). url остаётся ссылкой записи: по ней менеджер
+    # узнаёт идущую раздачу. В историю не пишется.
+    seed_torrent:  str = ""
 
     @property
     def proxy_url(self) -> str | None:

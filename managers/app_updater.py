@@ -46,7 +46,7 @@ EXE_NAME     = "SaveMedia.exe"
 # Данные портативной папки (paths.py): не перезаписываются, даже окажись они в архиве.
 _KEEP_FILES = ("config.json", "savemedia.db", "savemedia.db-wal", "savemedia.db-shm",
                "savemedia.log*", "update_failed.json", "cache.json", "config.json.v1.bak")
-_KEEP_DIRS  = ("tools",)
+_KEEP_DIRS  = ("tools", "torrents", "backup")
 # Папки кода сборки flet: зеркалируются (лишнее удаляется, с копией для отката).
 _MIRROR_DIRS = ("app", "Lib", "DLLs", "site-packages", "data")
 # Новая версия отмечается при старте (main.py пишет файл из этой переменной

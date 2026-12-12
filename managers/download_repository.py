@@ -471,6 +471,18 @@ class DownloadRepository:
         except Exception:
             self._log.exception("Failed to save metadata: %s", task_id)
 
+    def content_hashes(self) -> set[str] | None:
+        """Ключи контента всех записей (для уборки сохранённых .torrent);
+        None — прочитать не удалось."""
+        try:
+            with self._connect() as conn:
+                rows = conn.execute("SELECT DISTINCT content_hash FROM downloads "
+                                    "WHERE content_hash != ''").fetchall()
+        except Exception:
+            self._log.exception("Failed to read content hashes")
+            return None
+        return {safe_str(row[0]).lower() for row in rows}
+
     def delete(self, task_id: str) -> None:
         """Удалить запись из истории."""
         try:

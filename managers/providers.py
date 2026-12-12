@@ -24,6 +24,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
@@ -141,6 +142,21 @@ class Attempt:
     # Её сводки — не прогресс контента.
     first_phase_gid: str = ""
     final_path: str = ""     # скачанный файл или папка после успеха; '' — неизвестен
+    # aria2c: .torrent записи сохраняется в torrents/ (keep_as) — раздача берёт
+    # его, не ища метаданные у пиров. keep_move: метаданные magnet из .part/<id>
+    # переносятся после загрузки; иначе — копия локального .torrent при старте.
+    keep_torrent: str = ""
+    keep_as:      str = ""
+    keep_move:    bool = False
+
+
+@dataclass(frozen=True)
+class SeedCheck:
+    """Итог проверки перед раздачей. verdict: "ok" | "changed" (неполный или
+    изменённый контент) | "unchecked" (проверить не удалось); torrent —
+    локальный .torrent, с которого стартует раздача ('' — ссылка записи)."""
+    verdict: str
+    torrent: str = ""
 
 
 class DownloadProvider(ABC):
@@ -280,11 +296,11 @@ class DownloadProvider(ABC):
         """(JPEG-байты превью, метаданные) — у провайдеров с SUPPORTS_METADATA."""
         return b"", {}
 
-    async def check_seed_content(self, snapshot: DownloadSnapshot, content_root: str) -> str:
+    async def check_seed_content(self, snapshot: DownloadSnapshot, content_root: str,
+                                 infohash: str = "") -> SeedCheck:
         """Перед раздачей: цел ли контент на диске — без записи в него.
-        "ok" | "changed" (неполный или изменённый) | "unchecked" (проверить не
-        удалось). Провайдер без проверки — "ok"."""
-        return "ok"
+        infohash — ключ контента записи. Провайдер без проверки — "ok"."""
+        return SeedCheck("ok")
 
 
 # ── Общая база: запуск/останов внешнего процесса ──────────────────────────────
@@ -836,7 +852,9 @@ class Aria2cProvider(SubprocessProvider):
         if not self.supports_proxy(s.proxy_url):
             # Текст уходит в лог и запись истории — без пароля прокси.
             raise ValueError(f"aria2c does not support SOCKS proxies: {redact_url(s.proxy_url)}")
-        low    = safe_str(s.url).strip().lower()
+        # Раздача стартует с проверенного локального .torrent, если он есть.
+        url    = s.seed_torrent if s.seed and s.seed_torrent else s.url
+        low    = safe_str(url).strip().lower()
         magnet = low.startswith("magnet:")
         # Двухфазная загрузка — своя GID первой фазы (метаданные / файл-задание).
         two_phase = magnet or (low.startswith(("http://", "https://", "ftp://", "sftp://"))
@@ -854,7 +872,7 @@ class Aria2cProvider(SubprocessProvider):
                 args.append(f"--dir={safe_str(s.download_path)}")
             if s.proxy_url:
                 args.append(f"--all-proxy={s.proxy_url}")
-            args.append(self._url_arg(s.url))
+            args.append(self._url_arg(url))
             return Attempt(args, first_phase_gid=gid[:6])
 
         # Фиксированные флаги aria2c — из конфига (Aria2Options), а не из кода.
@@ -883,9 +901,24 @@ class Aria2cProvider(SubprocessProvider):
         if s.proxy_url:
             args.append(f"--all-proxy={s.proxy_url}")
 
+        # .torrent записи — в torrents/ (раздача берёт его, не ища метаданные
+        # у пиров): magnet сохраняет метаданные рядом с контентом в .part/<id>
+        # (проверено на aria2c 1.37.0), их уносим до переноса результата.
+        keep, keep_move = "", False
+        infohash = content_hash(s.url)
+        if magnet and part_dir:
+            args.append("--bt-save-metadata=true")
+            keep, keep_move = (os.path.join(part_dir, f"{infohash}.torrent") if infohash
+                               else ""), True
+        elif infohash and _is_local(s.url):
+            keep = safe_str(s.url).strip()
+        keep_as = (os.path.join(self._torrents_dir(), f"{infohash}.torrent")
+                   if keep and infohash else "")
+
         args.append(self._url_arg(s.url))
         return Attempt(args, temp_dir=part_dir, final_dir=final_dir,
-                       first_phase_gid=gid[:6])
+                       first_phase_gid=gid[:6], keep_torrent=keep, keep_as=keep_as,
+                       keep_move=keep_move)
 
     async def run(self, attempt: Attempt,
                   on_line: Callable[[str], None],
@@ -900,6 +933,9 @@ class Aria2cProvider(SubprocessProvider):
         await super().run(attempt, on_line, lambda rc: captured.__setitem__("rc", rc))
         rc = captured.get("rc", 1)
 
+        if rc == 0 and attempt.keep_move and attempt.keep_torrent:
+            # Метаданные magnet — в torrents/, иначе они легли бы в итог.
+            await asyncio.to_thread(_stash_torrent, attempt.keep_torrent, attempt.keep_as, True)
         if rc == 0 and attempt.temp_dir and attempt.temp_dir != attempt.final_dir:
             try:
                 await asyncio.to_thread(self._move_to_final, attempt)
@@ -911,6 +947,9 @@ class Aria2cProvider(SubprocessProvider):
         on_finish(rc)
 
     async def _prepare(self, attempt: Attempt) -> None:
+        if attempt.keep_torrent and not attempt.keep_move:
+            # Копия локального .torrent: исходный могут удалить или заменить.
+            await asyncio.to_thread(_stash_torrent, attempt.keep_torrent, attempt.keep_as, False)
         if not attempt.temp_dir:
             return
         try:
@@ -950,26 +989,126 @@ class Aria2cProvider(SubprocessProvider):
         except OSError:
             pass  # не пуста (другие докачки) — так и задумано
 
-    # Проверка перед раздачей: ожидание метаданных (magnet, .torrent по ссылке —
-    # пиры находятся не сразу) или старт для локального .torrent, плюс
-    # хеширование с запасом на медленный диск — 50 МБ/с.
+    # Проверка перед раздачей: получение метаданных magnet у пиров; чтение
+    # .torrent; хеширование с запасом на медленный диск (NAS, USB 2) — 10 МБ/с.
     SEED_CHECK_METADATA_TIMEOUT = 300.0
     SEED_CHECK_LOCAL_TIMEOUT = 30.0
-    SEED_CHECK_BYTES_PER_SECOND = 50e6
+    SEED_CHECK_BYTES_PER_SECOND = 10e6
 
-    async def check_seed_content(self, snapshot: DownloadSnapshot, content_root: str) -> str:
+    def _torrents_dir(self) -> str:
+        """Папка сохранённых .torrent (AppPaths.torrents_dir); без неё —
+        временная (тесты, провайдер без путей)."""
+        folder = safe_str(getattr(self._paths, "torrents_dir", "") or "")
+        return folder or os.path.join(tempfile.gettempdir(), "savemedia-torrents")
+
+    async def check_seed_content(self, snapshot: DownloadSnapshot, content_root: str,
+                                 infohash: str = "") -> SeedCheck:
         """Раздача идёт с --check-integrity: недостающее aria2c докачал бы, а
-        изменённое (теги, правка) — перезаписал бы исходными данными. Поэтому
-        до раздачи — отдельный запуск с --hash-check-only (проверено на aria2c
-        1.37.0: цел — код 0 и «OK», удалён или изменён файл — код 1 и «ERR»,
-        данные не трогаются). Пустые файлы, которые aria2c при этом создаёт
-        на месте удалённых, и его контрольный <контент>.aria2 рядом убираются."""
+        изменённое (теги, правка) — перезаписал бы исходными данными. Проверка
+        до раздачи — по локальному .torrent записи (у magnet без метаданных
+        --hash-check-only сразу отвечает ERR):
+          1. размеры файлов на диске — по путям, которые создаёт aria2c
+             (`aria2c -S`): дописанное в конец файла (теги) aria2c обрезал бы
+             даже при проверке, поэтому при расхождении он не запускается;
+          2. при совпадении — --hash-check-only (проверено на aria2c 1.37.0:
+             цел — код 0 и «OK», изменён — код 1 и «ERR», при равных размерах
+             данные не трогаются). Пустые файлы, которые aria2c создаёт на месте
+             удалённых, и его контрольный <контент>.aria2 убираются."""
         try:
             exe = self.resolve_exe()
         except Exception:
             exe = ""
         if not exe:
-            return "ok"           # нечем проверять — запуск раздачи сообщит no_exe
+            return SeedCheck("ok")   # нечем проверять — запуск раздачи сообщит no_exe
+        log = get_logger(self.SOURCE_NAME)
+        infohash = (infohash or content_hash(snapshot.url)).lower()
+        torrent = await self._seed_torrent(exe, snapshot, infohash)
+        if not torrent:
+            return SeedCheck("unchecked")
+        files = await self._torrent_files(exe, torrent)
+        if files is None:
+            return SeedCheck("unchecked", torrent)
+        differs = await asyncio.to_thread(_size_mismatch, safe_str(snapshot.download_path), files)
+        if differs:
+            log.warning("Seed content check: %s differs from the torrent", differs)
+            return SeedCheck("changed", torrent)
+        verdict = await self._hash_check(exe, replace(snapshot, seed_torrent=torrent),
+                                         content_root, sum(size for _p, size in files))
+        return SeedCheck(verdict, torrent)
+
+    async def _seed_torrent(self, exe: str, snapshot: DownloadSnapshot, infohash: str) -> str:
+        """Локальный .torrent записи с тем же infohash или '': сохранённый в
+        torrents/ → сам локальный .torrent записи (копируется в torrents/) →
+        метаданные magnet у пиров (для записи с пропавшим .torrent — magnet по
+        infohash)."""
+        url = safe_str(snapshot.url).strip()
+        saved = os.path.join(self._torrents_dir(), f"{infohash}.torrent") if infohash else ""
+        local = url if _is_local(url) else ""
+        for candidate in (saved, local):
+            if candidate and await asyncio.to_thread(_torrent_matches, candidate, infohash):
+                if candidate == local and saved:
+                    # Раздача — с копии: исходный .torrent могут удалить.
+                    await asyncio.to_thread(_stash_torrent, local, saved, False)
+                    if await asyncio.to_thread(_torrent_matches, saved, infohash):
+                        return saved
+                return candidate
+        if not infohash:
+            return ""
+        magnet = url if url.lower().startswith("magnet:") else f"magnet:?xt=urn:btih:{infohash}"
+        return await self._fetch_metadata(exe, snapshot, magnet, infohash, saved)
+
+    async def _fetch_metadata(self, exe: str, snapshot: DownloadSnapshot, magnet: str,
+                              infohash: str, saved: str) -> str:
+        """Метаданные magnet у пиров: --bt-metadata-only --bt-save-metadata
+        (проверено на aria2c 1.37.0: <infohash>.torrent в --dir за секунды при
+        доступном пире) → torrents/. Пиров нет за тайм-аут — ''."""
+        log = get_logger(self.SOURCE_NAME)
+        try:
+            job = self.build_command(exe, replace(snapshot, url=magnet, seed_torrent=""))
+        except ValueError:
+            log.warning("Seed content check: command refused", exc_info=True)
+            return ""
+        work = await asyncio.to_thread(tempfile.mkdtemp, prefix="savemedia-metadata-")
+        try:
+            argv = [*(a for a in job.argv[:-1] if not a.startswith("--dir=")),
+                    "--bt-metadata-only=true", "--bt-save-metadata=true", f"--dir={work}",
+                    job.argv[-1]]
+            try:
+                result = await run_process(argv, timeout=self.SEED_CHECK_METADATA_TIMEOUT,
+                                           env=self._resolver.process_env())
+            except (OSError, ValueError):
+                log.warning("Seed content check could not start", exc_info=True)
+                return ""
+            fetched = os.path.join(work, f"{infohash}.torrent")
+            if result.timed_out or not await asyncio.to_thread(_torrent_matches, fetched, infohash):
+                log.warning("Seed content check: no metadata for %s", infohash)
+                return ""
+            await asyncio.to_thread(_stash_torrent, fetched, saved, True)
+            return saved if await asyncio.to_thread(os.path.isfile, saved) else ""
+        finally:
+            await asyncio.to_thread(lambda: shutil.rmtree(work, ignore_errors=True))
+
+    async def _torrent_files(self, exe: str, torrent: str) -> list[tuple[str, int]] | None:
+        """Файлы торрента так, как aria2c создаст их на диске: `aria2c -S`
+        только читает .torrent и печатает пути по своим правилам (name.utf-8,
+        %XX вместо "*:<>?\\| , «/» в имени — подпапка; проверено на 1.37.0)."""
+        log = get_logger(self.SOURCE_NAME)
+        try:
+            result = await run_process([exe, "--no-conf=true", "-S", torrent],
+                                       timeout=self.SEED_CHECK_LOCAL_TIMEOUT,
+                                       env=self._resolver.process_env())
+        except (OSError, ValueError):
+            log.warning("Seed content check could not start", exc_info=True)
+            return None
+        files = _parse_show_files(_decode_cli_output(result.output))
+        if result.timed_out or result.returncode != 0 or not files:
+            log.warning("Seed content check: cannot list %s", torrent)
+            return None
+        return files
+
+    async def _hash_check(self, exe: str, snapshot: DownloadSnapshot, content_root: str,
+                          size: int) -> str:
+        """--hash-check-only по локальному .torrent (размеры уже совпали)."""
         log = get_logger(self.SOURCE_NAME)
         try:
             attempt = self.build_command(exe, snapshot)
@@ -985,12 +1124,10 @@ class Aria2cProvider(SubprocessProvider):
         # загрузку) — его не трогаем.
         whole_folder = (os.path.normcase(os.path.abspath(content_root))
                         == os.path.normcase(os.path.abspath(safe_str(snapshot.download_path))))
-        before, size = await asyncio.to_thread(_tree_snapshot, content_root)
+        before, _size = await asyncio.to_thread(_tree_snapshot, content_root)
         control = content_root.rstrip("\\/") + ".aria2"
         had_control = await asyncio.to_thread(os.path.exists, control)
-        local = not urlsplit(snapshot.url).scheme or len(urlsplit(snapshot.url).scheme) == 1
-        timeout = ((self.SEED_CHECK_LOCAL_TIMEOUT if local else self.SEED_CHECK_METADATA_TIMEOUT)
-                   + size / self.SEED_CHECK_BYTES_PER_SECOND)
+        timeout = self.SEED_CHECK_LOCAL_TIMEOUT + size / self.SEED_CHECK_BYTES_PER_SECOND
         try:
             result = await run_process(argv, timeout=timeout, env=self._resolver.process_env())
         except (OSError, ValueError):
@@ -1344,6 +1481,73 @@ def _remove_new_empty(root: str, before: set[str]) -> None:
                 os.rmdir(path)
         except OSError:
             pass
+
+
+def _is_local(url: str) -> bool:
+    """Путь к файлу, а не ссылка: без схемы или с буквой диска."""
+    scheme = urlsplit(safe_str(url).strip()).scheme
+    return not scheme or len(scheme) == 1
+
+
+def _torrent_matches(path: str, infohash: str) -> bool:
+    """.torrent на месте и описывает тот же контент (infohash записи)."""
+    return os.path.isfile(path) and (not infohash or torrent_infohash(path) == infohash)
+
+
+def _stash_torrent(src: str, dst: str, move: bool) -> None:
+    """.torrent записи — в torrents/ (dst). move — метаданные magnet из .part
+    после загрузки: не перенесён — удаляется (иначе лёг бы в итог рядом с
+    контентом); иначе — копия локального .torrent (уже есть — не трогаем)."""
+    if not os.path.isfile(src):
+        return                  # aria2c метаданные не сохранил — переносить нечего
+    try:
+        if dst:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if move:
+                os.replace(src, dst)
+            elif not os.path.exists(dst):
+                shutil.copy2(src, dst)
+            return
+    except OSError:
+        get_logger("aria2c").warning("Failed to keep torrent %s", src, exc_info=True)
+    if move:
+        _remove_quietly(src)
+
+
+_SHOW_PATH_RE = re.compile(r"^\s*\d+\|(.+?)\s*$")
+_SHOW_SIZE_RE = re.compile(r"^\s*\|.*?(?:\(([\d,]+)\)|(\d+)B)\s*$")
+
+
+def _parse_show_files(text: str) -> list[tuple[str, int]]:
+    """Файлы из вывода `aria2c -S`: пары строк «  1|./путь» и «   |2.0MiB
+    (2,097,152)» → [(путь относительно --dir, длина в байтах)]."""
+    files: list[tuple[str, int]] = []
+    path = None
+    for line in text.splitlines():
+        if m := _SHOW_PATH_RE.match(line):
+            path = m.group(1)
+            continue
+        if path is not None and (m := _SHOW_SIZE_RE.match(line)):
+            rel = path[2:] if path.startswith("./") else path
+            files.append((rel, int((m.group(1) or m.group(2)).replace(",", ""))))
+            path = None
+    return files
+
+
+def _size_mismatch(root: str, files: list[tuple[str, int]]) -> str:
+    """Первый файл, чей размер на диске не совпал с торрентом ('' — все
+    совпали). Файлы нулевой длины пропускаются: aria2c воссоздаёт их сам."""
+    for rel, length in files:
+        if length == 0:
+            continue
+        path = os.path.join(root, *rel.split("/"))
+        try:
+            size = os.path.getsize(path) if os.path.isfile(path) else -1
+        except OSError:
+            size = -1
+        if size != length:
+            return path
+    return ""
 
 
 def _remove_quietly(path: str) -> None:

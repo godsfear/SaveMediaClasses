@@ -381,14 +381,20 @@ class DownloadOrchestrator:
         self._seed_checks.add(rec.task_id)
         self._bus.emit(StatusMessageEvent(Msg.of("seed_checking")))
         try:
-            verdict = await self._providers.create(tool).check_seed_content(
-                snapshot, rec.file_path)
+            check = await self._providers.create(tool).check_seed_content(
+                snapshot, rec.file_path, rec.content_hash)
         finally:
             self._seed_checks.discard(rec.task_id)
-        if verdict == "changed":
+        if check.verdict == "changed":
             return SubmitOutcome("content_changed", tool=tool)
-        if verdict == "unchecked":
+        if check.verdict == "unchecked":
             return SubmitOutcome("seed_unchecked", tool=tool)
+        # Запись удалили, пока шла проверка: раздача вернула бы её в историю.
+        if self._db.get(rec.task_id) is None:
+            return SubmitOutcome("record_gone", tool=tool)
+        # Раздача — с проверенного локального .torrent (magnet не ищет
+        # метаданные заново); ссылка записи остаётся url снимка.
+        snapshot = replace(snapshot, seed_torrent=check.torrent)
         # Пока шла проверка, могли начать установку обновления или раздачу.
         if self._installing():
             return SubmitOutcome("app_installing")

@@ -55,14 +55,16 @@ class Torrent:
 
 
 def make_torrent(content_dir: str, name: str, files: dict[str, bytes], torrent_dir: str,
-                 announce: str, piece_length: int = 16384) -> Torrent:
+                 announce: str, piece_length: int = 16384, disk_name: str = "") -> Torrent:
     """Записать контент в content_dir и .torrent для него. files: {относительный
-    путь: данные}; один файл без «/» с тем же именем, что name, — однофайловый."""
+    путь: данные}; один файл без «/» с тем же именем, что name, — однофайловый.
+    disk_name — имя корня на диске, если aria2 его экранирует (`:` → %3A)."""
     single = list(files) == [name]
     blob = b""
     entries = []
     for rel, data in files.items():
-        full = os.path.join(content_dir, name if single else os.path.join(name, rel))
+        root = disk_name or name
+        full = os.path.join(content_dir, root if single else os.path.join(root, rel))
         os.makedirs(os.path.dirname(full), exist_ok=True)
         with open(full, "wb") as f:
             f.write(data)
@@ -75,7 +77,7 @@ def make_torrent(content_dir: str, name: str, files: dict[str, bytes], torrent_d
         info["length"] = len(blob)
     else:
         info["files"] = entries
-    path = os.path.join(torrent_dir, f"{name}.torrent")
+    path = os.path.join(torrent_dir, f"{hashlib.sha1(name.encode()).hexdigest()[:8]}.torrent")
     os.makedirs(torrent_dir, exist_ok=True)
     with open(path, "wb") as f:
         f.write(bencode({"announce": announce, "info": info}))
@@ -127,12 +129,14 @@ class Swarm:
             self._server.server_close()
 
 
-def aria2_provider(paths=None):
-    """Aria2cProvider, запускающий настоящий aria2c."""
+def aria2_provider(paths=None, torrents_dir: str = ""):
+    """Aria2cProvider, запускающий настоящий aria2c; torrents_dir — папка
+    сохранённых .torrent (как AppPaths.torrents_dir)."""
     from managers.providers import Aria2cProvider
     resolver = SimpleNamespace(resolve=lambda name: SimpleNamespace(path=ARIA2),
                                process_env=lambda: dict(os.environ))
-    provider = Aria2cProvider(paths or SimpleNamespace(tools_dir="", app_dir=""), resolver)
+    provider = Aria2cProvider(paths or SimpleNamespace(tools_dir="", app_dir="",
+                                                        torrents_dir=torrents_dir), resolver)
     provider.resolve_exe = lambda: ARIA2
     return provider
 
