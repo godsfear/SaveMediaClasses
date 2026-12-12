@@ -41,6 +41,19 @@ def test_record_actions_for_every_status(rec, exists, expected):
     assert HistoryService.actions(rec, exists) == expected
 
 
+@pytest.mark.parametrize("name, openable", [
+    ("Movie.mp4", True), ("song.MP3", True), ("cover.jpg", True), ("book.pdf", True),
+    ("Show S01", True),                                   # папка многофайлового торрента
+    ("Movie.mp4.exe", False), ("setup.msi", False), ("x.scr", False), ("a.lnk", False),
+    ("page.url", False), ("help.chm", False), ("run.bat", False), ("tool.unknownext", False),
+])
+def test_open_file_only_for_media_and_documents(name, openable):
+    """Скачанный исполняемый файл не запускается кнопкой «Открыть файл» —
+    для него остаётся «Открыть папку» (план 3, шаг 7.2)."""
+    rec = _rec("completed", file_path=f"C:/dl/{name}")
+    assert HistoryService.actions(rec, True).open_file is openable
+
+
 def test_existing_files_checks_each_path(tmp_path):
     here = tmp_path / "a.mp4"
     here.write_bytes(b"x")

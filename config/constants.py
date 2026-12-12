@@ -91,3 +91,16 @@ COOKIE_BROWSERS = [
     ("edge",    "cookies_edge"),
     ("opera",   "cookies_opera"),
 ]
+
+# Что «Открыть файл» в истории открывает ассоциацией Windows: медиа, субтитры,
+# документы, архивы. Остальное (exe, scr, lnk, url, chm, скрипты, неизвестное)
+# скачано из сети и могло бы запуститься — для него только «Открыть папку».
+# Без расширения — папка многофайлового торрента (или файл, который Windows
+# сама предложит открыть программой).
+OPENABLE_EXTENSIONS = frozenset({
+    ".mp4", ".mkv", ".webm", ".avi", ".mov", ".m4v", ".flv", ".wmv", ".mpg", ".mpeg",
+    ".ts", ".3gp", ".mp3", ".m4a", ".aac", ".opus", ".ogg", ".oga", ".flac", ".wav",
+    ".wma", ".alac", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".avif",
+    ".srt", ".vtt", ".ass", ".ssa", ".lrc", ".pdf", ".txt", ".epub", ".fb2", ".djvu",
+    ".zip", ".7z", ".rar", ".tar", ".gz",
+})

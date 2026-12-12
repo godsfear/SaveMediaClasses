@@ -12,6 +12,8 @@ import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable
 
+from config.constants import OPENABLE_EXTENSIONS
+
 if TYPE_CHECKING:
     from managers.download_manager import DownloadManager
     from managers.download_repository import DownloadRepository
@@ -27,13 +29,19 @@ class RecordActions:
     # Раздать нельзя: путь результата неизвестен — aria2 искал бы контент в
     # папке загрузки и при совпадении имён писал бы в чужой файл.
     seed_needs_path: bool = False
-    open_file: bool = False       # файл результата на месте
+    open_file: bool = False       # файл результата на месте и не исполняемый
     # Идущую загрузку или раздачу сначала останавливают — удаление записи из-под
     # живого процесса оставляло бы его работать.
     delete:  bool = True
     details: bool = False         # сохранён хвост вывода упавшего процесса
 
 _RESUME = {"incomplete": "resume", "failed": "retry", "cancelled": "retry"}
+
+
+def _openable(path: str) -> bool:
+    """Открыть ассоциацией можно только медиа и документы (OPENABLE_EXTENSIONS)."""
+    ext = os.path.splitext(path)[1].lower()
+    return not ext or ext in OPENABLE_EXTENSIONS
 
 
 class HistoryService:
@@ -71,7 +79,8 @@ class HistoryService:
             resume=_RESUME.get(status),
             seed="stop" if status == "seeding" else "start" if torrent_done else None,
             seed_needs_path=torrent_done and not rec.file_path,
-            open_file=status == "completed" and bool(rec.file_path) and file_exists,
+            open_file=(status == "completed" and bool(rec.file_path) and file_exists
+                       and _openable(rec.file_path)),
             delete=status not in ("running", "seeding"),
             details=status == "failed" and bool(rec.error_output),
         )
