@@ -29,7 +29,7 @@ from typing import Generator, List, Optional
 
 from app_logging import get_logger
 from managers.models import DownloadRecord
-from config import magnet_btih, redact_proxy, redact_url, safe_str
+from config import HISTORY_KEEP_DAYS_MAX, magnet_btih, redact_proxy, redact_url, safe_str
 from events import (
     EventBus,
     DownloadStartedEvent,
@@ -137,6 +137,12 @@ def _casefold(value):
 
 
 # ── Репозиторий ───────────────────────────────────────────────────────────────
+
+def _cutoff(days: int) -> float:
+    """Граница «старше days дней». Срок ограничен (огромное значение из
+    config.json переполняло бы вычисление и роняло запуск)."""
+    return time.time() - min(days, HISTORY_KEEP_DAYS_MAX) * 86_400
+
 
 class DownloadRepository:
 
@@ -484,7 +490,7 @@ class DownloadRepository:
         try:
             with self._connect() as conn:
                 return conn.execute(f"SELECT COUNT(*) FROM downloads {self._PURGEABLE}",
-                                    (time.time() - days * 86_400,)).fetchone()[0]
+                                    (_cutoff(days),)).fetchone()[0]
         except Exception:
             self._log.exception("History count failed")
             return 0
@@ -496,7 +502,7 @@ class DownloadRepository:
         число удалённых записей. Вызывается при старте и при смене настройки."""
         if days <= 0:
             return 0
-        cutoff = time.time() - days * 86_400
+        cutoff = _cutoff(days)
         try:
             with self._connect() as conn:
                 cur = conn.execute(f"DELETE FROM downloads {self._PURGEABLE}", (cutoff,))

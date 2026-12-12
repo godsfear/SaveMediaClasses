@@ -36,6 +36,9 @@ class AppPaths:
     # Данные скопированы из этой папки (она стала только для чтения) — старт
     # сообщает пользователю, где теперь его настройки и история.
     data_moved_from: Path | None = None
+    # В этой папке (портативной, только для чтения) данные новее выбранных —
+    # старт сообщает, что используются более старые.
+    data_stale_from: Path | None = None
 
     # ── Фабрика ───────────────────────────────────────────────────────────────
 
@@ -50,7 +53,10 @@ class AppPaths:
         base = cls._flet_build_dir() or Path(__file__).resolve().parent
         data = cls._choose_data_dir(base)
         moved = data != base and cls._copy_data(base, data)
-        return cls(app_dir=base, data_dir=data, data_moved_from=base if moved else None)
+        stale = (data != base and not cls.dir_writable(base) and cls._copy_of(data, base)
+                 and cls._freshness(base) > cls._freshness(data))
+        return cls(app_dir=base, data_dir=data, data_moved_from=base if moved else None,
+                   data_stale_from=base if stale else None)
 
     @classmethod
     def _choose_data_dir(cls, base: Path) -> Path:
@@ -61,10 +67,41 @@ class AppPaths:
         Данных нет — рядом с программой, если она записываемая (портативный
         режим), иначе профиль пользователя."""
         user = cls.user_data_dir()
+        if ((base / "config.json").is_file() and (user / "config.json").is_file()
+                and cls._copy_of(user, base) and cls.dir_writable(user)):
+            # Профиль — копия этой портативной папки (она была только для
+            # чтения): данные там, где они новее. Иначе снова записываемая
+            # портативная папка со старой копией молча откатывала бы настройки
+            # и историю. Ничья (copy2 сохраняет время) — профиль.
+            fresher_base = cls._freshness(base) > cls._freshness(user)
+            return base if fresher_base and cls.dir_writable(base) else user
         for candidate in (base, user):
             if (candidate / "config.json").is_file() and cls.dir_writable(candidate):
                 return candidate
         return base if cls.dir_writable(base) else user
+
+    # Метка в профиле: из какой портативной папки скопированы данные. Профиль
+    # (%LOCALAPPDATA%) общий для всех установок — правило «свежее» действует
+    # только между папкой и её собственной копией.
+    _COPY_MARK = "copied-from.txt"
+
+    @classmethod
+    def _copy_of(cls, target: Path, base: Path) -> bool:
+        try:
+            source = (target / cls._COPY_MARK).read_text(encoding="utf-8").strip()
+        except OSError:
+            return False
+        return bool(source) and (os.path.normcase(os.path.abspath(source))
+                                 == os.path.normcase(os.path.abspath(base)))
+
+    @staticmethod
+    def _freshness(folder: Path) -> float:
+        """Время последнего изменения данных папки: config.json не меняется,
+        если сохранение заблокировано, а база — меняется."""
+        times = [(folder / name).stat().st_mtime
+                 for name in ("config.json", "savemedia.db", "savemedia.db-wal")
+                 if (folder / name).is_file()]
+        return max(times, default=0.0)
 
     # Что переносится в профиль, когда портативная папка стала только для чтения.
     _DATA_FILES = ("config.json", "cache.json", "savemedia.db", "savemedia.db-wal")
@@ -80,6 +117,7 @@ class AppPaths:
         import shutil
         try:
             target.mkdir(parents=True, exist_ok=True)
+            (target / cls._COPY_MARK).write_text(str(base), encoding="utf-8")
             # config.json — последним: он признак «данные уже здесь».
             for name in sorted(cls._DATA_FILES, key=lambda n: n == "config.json"):
                 if (base / name).is_file():

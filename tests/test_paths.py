@@ -100,7 +100,68 @@ def test_read_only_portable_data_is_copied_to_the_profile(tmp_path, monkeypatch)
 
     assert paths.data_dir == user and paths.data_moved_from == base
     assert sorted(p.name for p in user.iterdir()) == [
-        "cache.json", "config.json", "savemedia.db", "savemedia.db-wal"]
+        "cache.json", "config.json", "copied-from.txt", "savemedia.db", "savemedia.db-wal"]
     assert (user / "savemedia.db-wal").read_bytes() == b"wal"
     assert (base / "config.json").exists()                      # исходные не трогаем
     assert AppPaths.detect().data_moved_from is None            # второй раз — уже в профиле
+
+
+# ── Две папки данных (план 4, шаг 10.7) ───────────────────────────────────────
+
+def _two_copies(tmp_path, monkeypatch, *, base_writable, copied_from=None,
+                base_age=0, user_age=0):
+    """Портативная папка и профиль, оба с config.json; профиль — копия
+    copied_from (по умолчанию — этой портативной). age — на сколько секунд
+    данные старше «сейчас»."""
+    import os
+    import time
+    base, user = tmp_path / "app", tmp_path / "user"
+    for folder, age in ((base, base_age), (user, user_age)):
+        folder.mkdir()
+        for name in ("config.json", "savemedia.db"):
+            (folder / name).write_text("{}")
+            os.utime(folder / name, (time.time() - age,) * 2)
+    (user / "copied-from.txt").write_text(str(copied_from or base), encoding="utf-8")
+    monkeypatch.setattr(AppPaths, "_flet_build_dir", staticmethod(lambda: base))
+    monkeypatch.setattr(AppPaths, "user_data_dir", staticmethod(lambda: user))
+    monkeypatch.setattr(AppPaths, "dir_writable",
+                        staticmethod(lambda p: base_writable or p != base))
+    return base, user
+
+
+def test_portable_folder_writable_again_does_not_roll_data_back(tmp_path, monkeypatch):
+    """Данные ушли в профиль, пока папка была только для чтения, и там жили
+    дальше — снова записываемая портативная папка со старой копией не
+    перехватывает их (раньше — молча; R54)."""
+    base, user = _two_copies(tmp_path, monkeypatch, base_writable=True,
+                             base_age=3 * 86400, user_age=60)
+    assert AppPaths.detect().data_dir == user
+
+
+def test_fresher_portable_copy_wins_when_it_is_writable(tmp_path, monkeypatch):
+    base, user = _two_copies(tmp_path, monkeypatch, base_writable=True,
+                             base_age=60, user_age=3 * 86400)
+    assert AppPaths.detect().data_dir == base
+
+
+def test_equal_copies_stay_in_the_profile(tmp_path, monkeypatch):
+    base, user = _two_copies(tmp_path, monkeypatch, base_writable=True)
+    paths = AppPaths.detect()
+    assert paths.data_dir == user and paths.data_stale_from is None
+
+
+def test_profile_of_another_installation_does_not_capture_a_portable_copy(tmp_path,
+                                                                          monkeypatch):
+    """%LOCALAPPDATA%\\savemediaclasses — общий для всех установок: копия
+    другой установки (метка с другим путём) не забирает портативную."""
+    base, user = _two_copies(tmp_path, monkeypatch, base_writable=True,
+                             copied_from=tmp_path / "Program Files" / "SaveMedia",
+                             base_age=3 * 86400, user_age=60)
+    assert AppPaths.detect().data_dir == base
+
+
+def test_fresher_but_read_only_portable_copy_is_reported(tmp_path, monkeypatch):
+    base, user = _two_copies(tmp_path, monkeypatch, base_writable=False,
+                             base_age=60, user_age=3 * 86400)
+    paths = AppPaths.detect()
+    assert paths.data_dir == user and paths.data_stale_from == base

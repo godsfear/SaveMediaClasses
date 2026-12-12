@@ -236,6 +236,12 @@ class SaveMediaApp:
             s = Locale.load(svc.state.language)
             nav_ctrl.show_notice(s.config_issue_title, s.fmt(
                 "data_moved", src=svc.paths.data_moved_from, dst=svc.paths.data_dir))
+        # Свежие данные — в портативной папке, куда нельзя писать: работаем со
+        # старой копией в профиле — сказать, где новые.
+        if svc.paths.data_stale_from is not None:
+            s = Locale.load(svc.state.language)
+            nav_ctrl.show_notice(s.config_issue_title, s.fmt(
+                "data_stale", src=svc.paths.data_stale_from, dst=svc.paths.data_dir))
         # История загрузок была повреждена — отложена, начата новая.
         if svc.db.load_issue is not None:
             kind, detail = svc.db.load_issue

@@ -21,7 +21,7 @@ from app_logging import get_logger
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
     ToolingConfig,
-    MAX_PARALLEL_CEILING, _LEGACY_YT_DLP_ARGS, _LEGACY_ARIA2_ARGS, _LEGACY_ARIA2_SEED_ARGS,
+    MAX_PARALLEL_CEILING, HISTORY_KEEP_DAYS_MAX, _LEGACY_YT_DLP_ARGS, _LEGACY_ARIA2_ARGS, _LEGACY_ARIA2_SEED_ARGS,
     safe_str, safe_int, safe_float, safe_bool, normalize_proxy, dict_diff, redact_proxy,
 )
 from state import AppState, RuntimeCache
@@ -101,7 +101,8 @@ _SETTINGS: dict[str, Callable[[Any, Any], Any]] = {
     "max_parallel":       lambda value, default: max(1, min(MAX_PARALLEL_CEILING,
                                                             safe_int(value, default))),
     "clipboard_watch":    safe_bool,
-    "history_keep_days":  lambda value, default: max(0, safe_int(value, default)),
+    "history_keep_days":  lambda value, default: max(0, min(HISTORY_KEEP_DAYS_MAX,
+                                                            safe_int(value, default))),
     "notify_on_complete": safe_bool,
 }
 

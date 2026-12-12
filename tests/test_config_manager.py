@@ -659,3 +659,17 @@ def test_invalid_proxy_notice_does_not_show_the_password(mgr):
     mgr.load()
     [issue] = [i for i in mgr.load_issues if i.kind == "proxy_invalid"]
     assert "S3cret" not in issue.detail and "proxy.corp" in issue.detail
+
+
+def test_huge_history_keep_days_neither_crashes_startup_nor_purge(mgr, tmp_path):
+    """1e304 — конечное, но 305-значное целое: time.time() − days·86400 падал
+    OverflowError вне try и ронял запуск (план 4, шаг 10.7; дополняет R12)."""
+    from events import EventBus
+    from managers.download_repository import DownloadRepository
+    _write(mgr, {"schema": 2, "settings": {"history_keep_days": 1e304}})
+    days = mgr.load().history_keep_days
+    assert 0 < days <= 36500
+    repo = DownloadRepository(db_path=str(tmp_path / "h.db"), bus=EventBus())
+    assert repo.purge_older_than(int(1e308)) == 0
+    assert repo.count_older_than(int(1e308)) == 0
+    repo.dispose()
