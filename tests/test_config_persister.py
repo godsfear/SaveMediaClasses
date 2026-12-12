@@ -12,7 +12,7 @@ STEP = 0.02
 
 
 def _persister(writes: list) -> ConfigPersister:
-    return ConfigPersister(lambda: writes.append(1),
+    return ConfigPersister(lambda: writes.append(1) or True,
                            task_runner=lambda fn: asyncio.ensure_future(fn()),
                            delay=DELAY)
 
@@ -62,16 +62,19 @@ def _wired(tmp_path, monkeypatch=None):
     bus, failures, tasks = EventBus(), [], []
     mgr = ConfigManager(tmp_path / "config.json", languages=Locale)
     state = mgr.load()
-    wire_persistence(bus, mgr, state, RuntimeCache(),
-                     task_runner=lambda fn: tasks.append(fn), delay=0,
-                     on_failure=failures.append)
+    persister = wire_persistence(bus, mgr, state, RuntimeCache(),
+                                 task_runner=lambda fn: tasks.append(fn), delay=0,
+                                 on_failure=failures.append)
+    closed = []
 
     def change_and_close():
         state.download_tool = "aria2c"
         bus.emit(SettingsChangedEvent())
         assert tasks                                       # запись отложена
-        bus.emit(AppClosingEvent())                        # закрытие — сразу
+        closed.append(persister.flush())                   # закрытие — сразу (WindowController)
+        bus.emit(AppClosingEvent())                        # второй записи нет
         asyncio.run(tasks[-1]())                           # отменённая запись не вредит
+    change_and_close.closed = closed
     return mgr, failures, change_and_close
 
 
@@ -81,6 +84,7 @@ def test_change_then_close_writes_the_config(tmp_path):
     change_and_close()
     saved = json.loads(open(mgr.config_file, encoding="utf-8").read())
     assert saved["settings"]["download_tool"] == "aria2c" and failures == []
+    assert change_and_close.closed == [True]
 
 
 def test_failed_write_is_reported_once(tmp_path):
@@ -96,5 +100,6 @@ def test_failed_write_is_reported_once(tmp_path):
         change_and_close()
     finally:
         os.chmod(mgr.config_file, stat.S_IWRITE | stat.S_IREAD)
-    assert failures == [str(mgr.config_file)]
+    assert failures == [str(mgr.config_file)]             # отложенная запись — сообщение
+    assert change_and_close.closed == [False, False]      # выход — решает WindowController
     assert not os.path.exists(f"{mgr.config_file}.tmp")

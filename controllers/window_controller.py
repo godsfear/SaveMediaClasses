@@ -26,6 +26,7 @@ from i18n import Locale
 _log = get_logger("app")
 
 if TYPE_CHECKING:
+    from managers.config_persister import ConfigPersister
     from services import Services
 
 
@@ -177,6 +178,8 @@ class WindowController:
         self._svc  = svc
         self._log  = get_logger("app")
         self._exit_dialog_open = False
+        # Запись конфига при выходе (wire_persistence в app.py); None — нечего писать.
+        self.persister: "ConfigPersister | None" = None
 
     # ── Публичный API ─────────────────────────────────────────────────────────
 
@@ -288,13 +291,54 @@ class WindowController:
         self._exit_dialog_open = True
         self._page.show_dialog(dlg)
 
-    async def force_exit(self, _) -> None:
-        """Сохранить и уничтожить окно без вопросов (после подтверждения,
-        перед установкой обновления)."""
+    def save_now(self) -> bool:
+        """Геометрия окна и настройки — на диск сейчас. False — config.json не
+        записан (только для чтения, занят)."""
         try:
             self.save()
         except Exception:
-            self._log.exception("Failed to save config before exit")
+            self._log.exception("Failed to save window geometry before exit")
+        return self.persister is None or self.persister.flush()
+
+    async def force_exit(self, _=None) -> None:
+        """Сохранить и закрыть без вопросов о загрузках (после подтверждения).
+        Настройки не записались — спросить, закрыть ли без сохранения."""
+        await self._exit(cancellable=True)
+
+    async def exit_for_install(self) -> None:
+        """Закрыться ради установщика: он уже ждёт выхода — отменить нельзя,
+        сбой сохранения только сообщается."""
+        await self._exit(cancellable=False)
+
+    async def _exit(self, cancellable: bool) -> None:
+        if self._exit_dialog_open:          # уже спрашиваем — повторный крестик
+            return
+        # Запись — ДО AppClosingEvent: на нём останавливаются загрузки и
+        # освобождаются экраны, после него «Отмена» вернула бы мёртвое окно.
+        if self.save_now():
+            await self._destroy()
+            return
+        s = Locale.load(self._svc.state.language)
+
+        def dismiss(_e=None) -> None:
+            self._exit_dialog_open = False
+            self._page.pop_dialog()
+
+        async def close_unsaved(_e) -> None:
+            dismiss()
+            await self._destroy()
+
+        actions = [ft.TextButton(s.btn_close_unsaved, on_click=close_unsaved)]
+        if cancellable:
+            actions.insert(0, ft.TextButton(s.btn_cancel, on_click=dismiss))
+        self._exit_dialog_open = True
+        self._page.show_dialog(ft.AlertDialog(
+            modal=True, title=ft.Text(s.config_issue_title),
+            content=ft.Text(s.fmt("exit_save_failed",
+                                  detail=str(self._svc.config_mgr.config_file)), width=380),
+            actions=actions))
+
+    async def _destroy(self) -> None:
         self._close()
         await self._page.window.destroy()
 

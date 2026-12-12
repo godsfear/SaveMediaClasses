@@ -121,7 +121,7 @@ class SaveMediaApp:
 
         tools_ctrl     = ToolsController(svc, task_runner=page.run_task)
         app_update     = AppUpdateController(svc.state, svc.paths, svc.bus, svc.downloads,
-                                             exit_app=lambda: window_ctrl.force_exit(None),
+                                             exit_app=window_ctrl.exit_for_install,
                                              activity=svc.activity)
         clipboard_ctrl = ClipboardController(page, svc)
         NotificationController(svc.bus, svc.state, svc.db, svc.notifier)  # живёт подпиской на шину
@@ -163,9 +163,10 @@ class SaveMediaApp:
             s = Locale.load(svc.state.language)
             nav_ctrl.show_notice(s.config_issue_title, s.fmt("config_save_failed", detail=path))
 
-        wire_persistence(svc.bus, svc.config_mgr, svc.state, svc.cache,
-                         task_runner=page.run_task, delay=PERSIST_DEBOUNCE_SECONDS,
-                         on_failure=_config_save_failed)
+        window_ctrl.persister = wire_persistence(
+            svc.bus, svc.config_mgr, svc.state, svc.cache,
+            task_runner=page.run_task, delay=PERSIST_DEBOUNCE_SECONDS,
+            on_failure=_config_save_failed)
 
         # ── Инициализация окна и AppBar ───────────────────────────────────────
         window_ctrl.apply_geometry()

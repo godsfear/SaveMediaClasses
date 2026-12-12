@@ -37,6 +37,10 @@ class FakeWindow(_Guarded):
         object.__setattr__(self, "maximized", False)
         object.__setattr__(self, "minimized", False)
         object.__setattr__(self, "prevent_close", False)
+        object.__setattr__(self, "destroyed", False)
+
+    async def destroy(self):
+        object.__setattr__(self, "destroyed", True)
 
 
 class _Done:
@@ -110,9 +114,14 @@ def test_resume_is_started_before_switching_to_the_main_screen(tmp_path, monkeyp
 
 
 def test_settings_change_is_written_on_close(tmp_path, monkeypatch):
+    """Крестик: настройки записаны раньше AppClosingEvent (план 4, шаг 11.5)."""
+    from types import SimpleNamespace
     page, svc, paths = _run_app(tmp_path, monkeypatch)
     svc.state.download_tool = "aria2c"
     svc.bus.emit(SettingsChangedEvent())
-    svc.bus.emit(AppClosingEvent())
-    saved = json.loads(paths.config_file.read_text(encoding="utf-8"))
-    assert saved["settings"]["download_tool"] == "aria2c"
+    saved_at_close = []
+    svc.bus.on(AppClosingEvent, lambda e: saved_at_close.append(
+        json.loads(paths.config_file.read_text(encoding="utf-8"))))
+    asyncio.run(page.window.on_event(SimpleNamespace(type="close")))
+    assert page.window.destroyed
+    assert saved_at_close[0]["settings"]["download_tool"] == "aria2c"

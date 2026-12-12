@@ -292,6 +292,8 @@ class Strings:
     update_not_started:   str = ""  # {log}
     close_confirm_text:   str = ""
     btn_exit_anyway:      str = ""
+    btn_close_unsaved:    str = ""
+    exit_save_failed:     str = ""  # {detail} — путь к config.json
     config_issue_title:   str = ""
     config_broken:        str = ""  # {detail}
     config_unreadable:    str = ""  # {detail}

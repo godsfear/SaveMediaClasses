@@ -172,3 +172,59 @@ def test_exit_during_tool_update_asks_with_the_reason():
     [dlg] = page.dialogs
     assert dlg.content.value == Locale.load(ctrl._svc.state.language).close_confirm_tools
     assert not page.window.destroyed and closing == []
+
+
+# ── Сбой сохранения при выходе (план 4, шаг 11.5; R69) ────────────────────────
+
+def _failing_save(ctrl, closing):
+    """config.json не записывается; запись — до AppClosingEvent."""
+    order = []
+    ctrl._svc.config_mgr = SimpleNamespace(config_file="C:/ro/config.json")
+    ctrl._svc.bus.on(AppClosingEvent, lambda e: order.append("closing"))
+    ctrl.persister = SimpleNamespace(flush=lambda: order.append("save") or False)
+    return order
+
+
+def test_failed_save_on_exit_keeps_the_window_and_asks():
+    """Сбой финальной записи: окно не закрывается, загрузки живы (нет
+    AppClosingEvent), диалог «Закрыть без сохранения / Отмена»."""
+    from i18n import Locale
+    ctrl, page, closing = _controller(running=False)
+    order = _failing_save(ctrl, closing)
+    asyncio.run(ctrl.request_exit())
+    assert not page.window.destroyed and closing == [] and order == ["save"]
+    [dlg] = page.dialogs
+    s = Locale.load(ctrl._svc.state.language)
+    cancel, close = dlg.actions
+    assert (cancel.content, close.content) == (s.btn_cancel, s.btn_close_unsaved)
+    assert "C:/ro/config.json" in dlg.content.value
+    asyncio.run(ctrl.request_exit())                      # повторный крестик
+    assert len(page.dialogs) == 1
+    cancel.on_click(None)
+    assert page.dialogs == [] and not page.window.destroyed
+    asyncio.run(ctrl.request_exit())
+    asyncio.run(page.dialogs[-1].actions[1].on_click(None))
+    assert page.window.destroyed and closing and order[-1] == "closing"
+
+
+def test_saved_config_is_written_before_the_app_closes():
+    ctrl, page, closing = _controller(running=False)
+    order = []
+    ctrl._svc.bus.on(AppClosingEvent, lambda e: order.append("closing"))
+    ctrl.persister = SimpleNamespace(flush=lambda: order.append("save") or True)
+    asyncio.run(ctrl.request_exit())
+    assert order == ["save", "closing"] and page.window.destroyed
+
+
+def test_exit_for_the_installer_offers_no_cancel_when_saving_fails():
+    """Установщик уже ждёт выхода: отменить закрытие нельзя — только
+    сообщить и закрыть без сохранения."""
+    from i18n import Locale
+    ctrl, page, closing = _controller(running=False)
+    _failing_save(ctrl, closing)
+    asyncio.run(ctrl.exit_for_install())
+    [dlg] = page.dialogs
+    assert [b.content for b in dlg.actions] == [
+        Locale.load(ctrl._svc.state.language).btn_close_unsaved]
+    asyncio.run(dlg.actions[0].on_click(None))
+    assert page.window.destroyed and closing

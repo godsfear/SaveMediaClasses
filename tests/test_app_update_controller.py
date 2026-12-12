@@ -329,3 +329,31 @@ def test_install_now_never_installs_an_older_download_than_shown(monkeypatch):
     asyncio.run(ctrl.check())
     assert ctrl._ready is None and views[-1].action == "install"
     assert views[-1].version == "1.4.0"
+
+
+def test_startup_check_finishing_during_the_update_download_changes_nothing(monkeypatch):
+    """Стартовая проверка вернулась, пока скачивается обновление: ни версия,
+    ни прогресс в «О программе» не меняются, скачивание ставит то, что
+    показано (план 4, шаг 11.5; R68)."""
+    ctrl, views, _ = _controller(monkeypatch, _release("1.3.0"))
+
+    async def scenario():
+        hold = asyncio.Event()
+        calls = _stub_install(monkeypatch, ctrl, hold=hold)
+        await ctrl.check()
+        installing = asyncio.ensure_future(ctrl.install())
+        await asyncio.sleep(0)
+        shown = ctrl.view
+
+        async def newer(*args):
+            return _release("1.4.0")
+
+        monkeypatch.setattr(module, "fetch_latest", newer)
+        await ctrl.check_on_startup()
+        assert ctrl.view == shown and ctrl._release.version == "1.3.0"
+        hold.set()
+        await installing
+        return calls
+
+    calls = asyncio.run(scenario())
+    assert calls["installed"] == ["new-dir"]
