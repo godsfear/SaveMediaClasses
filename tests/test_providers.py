@@ -705,3 +705,10 @@ def test_history_thumbnail_is_small_but_sharp(thumbnails, expected):
     каждое обновление истории (план 3, шаг 8.6)."""
     from managers.providers import pick_thumbnail
     assert pick_thumbnail(thumbnails, "fallback") == expected
+
+
+def test_ytdlp_and_aria2c_never_share_a_job_dir(paths):
+    """Повтор упавшей в yt-dlp ссылки через aria2c не должен забрать хлам
+    yt-dlp в папку загрузки (ревью фазы 8)."""
+    s = snap("https://example.com/file.zip", download_path="C:/dl")
+    assert YtDlpProvider(paths).temp_dir_for(s) != Aria2cProvider.part_dir_for(s)

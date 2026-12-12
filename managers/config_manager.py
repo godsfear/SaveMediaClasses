@@ -174,11 +174,14 @@ class ConfigManager:
             # Только уровни с фиксированными ключами: в словарях с ключами
             # пользователя (theme.saved, optional_args) «неизвестное» — это
             # удалённое им, и запомнить его значило бы вернуть удалённое.
-            known = self._serialize(defaults)
-            self._unknown = {k: v for k, v in raw.items()
-                             if k not in known and k != "schema"}
+            # Переходные ключи темы load() ещё читает (_load_themes) — это не
+            # «неизвестное»: сохранённые, они вернули бы старые цвета.
+            defaults_settings = settings_to_dict(defaults)
+            known = {*self._serialize(defaults), "schema", "theme_mode", "theme_dark",
+                     "theme_light", "saved_themes"}
+            self._unknown = {k: v for k, v in raw.items() if k not in known}
             self._unknown_settings = {k: v for k, v in cfg.items()
-                                      if k not in known["settings"]}
+                                      if k not in defaults_settings}
         settings = settings_from_dict(cfg, defaults)
         raw_proxy = settings["proxy_address"]
         try:

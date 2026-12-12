@@ -177,6 +177,7 @@
     "update_redownload": "The downloaded update was removed by temporary file cleanup — download it again.",
     "update_wait_tools": "Wait for the tool update to finish — installing SaveMedia closes the program.",
     "err_app_installing": "A SaveMedia update is being installed — new downloads are not started.",
+    "err_cleaning_temp": "Temporary folders are being cleaned — start the download after that.",
     "close_confirm_tools_title": "Tools are being updated",
     "close_confirm_tools": "Closing will interrupt the tool update (yt-dlp, ffmpeg, aria2c): a system installation may be left unfinished. Close anyway?",
     "close_confirm_title": "Downloads are running",

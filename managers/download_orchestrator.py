@@ -51,8 +51,8 @@ class BatchOutcome:
 
 # Какую причину назвать, если в пакете не пошла ни одна ссылка: та, что
 # пользователь исправит первой (поставить инструмент важнее, чем ждать слот).
-_REFUSAL_PRIORITY = ("app_installing", "no_exe", "proxy_unsupported", "at_capacity",
-                     "already_active", "invalid")
+_REFUSAL_PRIORITY = ("app_installing", "cleaning_temp", "no_exe", "proxy_unsupported",
+                     "at_capacity", "already_active", "invalid")
 
 
 @dataclass(frozen=True)
@@ -60,7 +60,8 @@ class SubmitOutcome:
     """Исход постановки загрузки. status:
     "started" | "invalid" | "at_capacity" | "already_active" | "duplicate" | "no_exe"
     | "proxy_unsupported" | "content_missing" (раздача: файлов нет на диске)
-    | "no_seeder" | "app_installing" (ставится обновление SaveMedia).
+    | "no_seeder" | "app_installing" (ставится обновление SaveMedia)
+    | "cleaning_temp" (идёт очистка временных папок).
     prev — запись истории для "duplicate" (экран показывает диалог подтверждения);
     tool — провайдер, которому ушла бы ссылка (для сообщения "no_exe")."""
     status:  str
@@ -83,6 +84,7 @@ class SubmitOutcome:
             "content_missing":   Msg.of("seed_content_missing", "warning"),
             "no_seeder":         Msg.of("seed_no_seeder", "warning"),
             "app_installing":    Msg.of("err_app_installing", "warning"),
+            "cleaning_temp":     Msg.of("err_cleaning_temp", "warning"),
         }
         return texts.get(self.status)
 
@@ -99,6 +101,9 @@ class DownloadOrchestrator:
         # Запускается установщик SaveMedia — приложение вот-вот закроется:
         # новые загрузки оборвались бы.
         self._installing  = installing
+        # Идёт очистка временных папок (в потоке): новая загрузка могла бы
+        # лечь в папку, которую очистка уже собралась удалить.
+        self._cleaning    = False
         self._bus         = bus
         self._state       = state
         self._dm          = dm
@@ -146,8 +151,8 @@ class DownloadOrchestrator:
         """Одна ссылка: полный набор проверок, включая повтор по истории
         (по URL/контент-хешу, без учёта source)."""
         tool = self.resolve_tool(url, selected)
-        if self._installing():
-            return SubmitOutcome("app_installing")
+        if blocked := self._blocked():
+            return SubmitOutcome(blocked)
         if not self._providers.get(tool).is_valid_url(url):
             return SubmitOutcome("invalid")
         if self._dm.at_capacity:
@@ -173,8 +178,8 @@ class DownloadOrchestrator:
             tool = self.resolve_tool(url, selected)
             provider = self._providers.get(tool)
             refusal = None
-            if self._installing():
-                refusal = SubmitOutcome("app_installing")
+            if blocked := self._blocked():
+                refusal = SubmitOutcome(blocked)
             elif not provider.is_valid_url(url):
                 refusal = SubmitOutcome("invalid")
             elif self._dm.at_capacity:
@@ -195,7 +200,19 @@ class DownloadOrchestrator:
         refusals.sort(key=lambda o: _REFUSAL_PRIORITY.index(o.status))
         return BatchOutcome(started, leftover, refusals[0] if refusals else None)
 
+    def _blocked(self) -> str | None:
+        """Новые загрузки сейчас нельзя: установщик закроет приложение или идёт
+        очистка временных папок."""
+        if self._installing():
+            return "app_installing"
+        if self._cleaning:
+            return "cleaning_temp"
+        return None
+
     def _start(self, url: str, tool: str) -> SubmitOutcome:
+        # start_anyway (после диалога повтора) идёт сюда, минуя submit.
+        if blocked := self._blocked():
+            return SubmitOutcome(blocked)
         provider = self._providers.get(tool)
         snapshot = self._snapshot(url, tool)
         if not provider.supports_proxy(snapshot.proxy_url):
@@ -233,8 +250,8 @@ class DownloadOrchestrator:
         НА ПАУЗЕ — просто снять с паузы (вид карточки обновит DownloadResumedEvent);
         иначе реконструировать снимок и запустить заново (докачка идёт через
         детерминированную .part)."""
-        if self._installing():
-            self._report(SubmitOutcome("app_installing"))
+        if blocked := self._blocked():
+            self._report(SubmitOutcome(blocked))
             return
         if self._dm.is_paused(e.task_id):
             self._dm.resume(e.task_id)
@@ -368,8 +385,12 @@ class DownloadOrchestrator:
         exclude = self._dm.active_temp_dirs()
         providers = [(cls, cls.Options.from_state(self._state))
                      for cls in (self._providers.get(key) for key in self._providers.keys)]
-        return await asyncio.to_thread(self._clean_temp_files, exclude,
-                                       self._state.download_path, providers)
+        self._cleaning = True
+        try:
+            return await asyncio.to_thread(self._clean_temp_files, exclude,
+                                           self._state.download_path, providers)
+        finally:
+            self._cleaning = False
 
     @staticmethod
     def _clean_temp_files(exclude: set[str], download_path: str,

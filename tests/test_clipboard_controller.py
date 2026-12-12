@@ -30,7 +30,7 @@ class FakeClipboard:
         return self._texts.pop(0)
 
 
-def _run(monkeypatch, texts, files=None, watch=True):
+def _run(monkeypatch, texts, files=None, watch=True, has_text=False):
     bus, found = EventBus(), []
     bus.on(ClipboardUrlEvent, lambda e: found.append(e.urls))
     svc = SimpleNamespace(state=AppState(clipboard_watch=watch), bus=bus,
@@ -39,6 +39,7 @@ def _run(monkeypatch, texts, files=None, watch=True):
     monkeypatch.setattr(module, "CLIPBOARD_POLL_SECONDS", 0)
     monkeypatch.setattr(module, "clipboard_file_paths",
                         lambda: files.pop(0) if files else [])
+    monkeypatch.setattr(module, "clipboard_has_text", lambda: has_text)
     clipboard = FakeClipboard(texts, lambda: bus.emit(AppClosingEvent()))
     ctrl = ClipboardController(PageWithoutClipboard(), svc, clipboard=clipboard)
 
@@ -83,3 +84,15 @@ def test_same_task_file_after_something_else_is_offered_again(monkeypatch):
     torrent = r"C:\dl\movie.torrent"
     found = _run(monkeypatch, ["", "", "", ""], files=[[], [torrent], [], [torrent]])
     assert found == [(torrent,)] * 2
+
+
+def test_busy_clipboard_does_not_reset_the_baseline(monkeypatch):
+    """Буфер на миг занят (менеджер буфера, другой процесс): прочитать не
+    удалось — это не «буфер опустел», и то же самое не предлагается снова
+    (ревью фазы 8)."""
+    torrent = r"C:\dl\movie.torrent"
+    found = _run(monkeypatch, ["", "", "", ""], files=[[], [torrent], None, [torrent]])
+    assert found == [(torrent,)]
+    found = _run(monkeypatch, ["", "https://youtu.be/x", "", "https://youtu.be/x"],
+                 has_text=True)                        # текст в буфере есть, но не прочитан
+    assert found == [("https://youtu.be/x",)]

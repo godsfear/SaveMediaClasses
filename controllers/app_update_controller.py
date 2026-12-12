@@ -173,9 +173,6 @@ class AppUpdateController:
         — на стороне UI, см. needs_confirmation)."""
         if self._busy or self._ready is None:
             return
-        if self._activity.tools_updating:
-            self._announce(Msg.of("update_wait_tools", "warning"))
-            return
         self._busy = True
         try:
             await self._install_ready()
@@ -183,6 +180,11 @@ class AppUpdateController:
             self._busy = False
 
     async def _install_ready(self) -> None:
+        if self._activity.tools_updating:
+            # Обновление инструментов начали, пока качался релиз: установщик
+            # оборвал бы его. Релиз скачан — ставится кнопкой «Установить сейчас».
+            self._announce(Msg.of("update_wait_tools", "warning"))
+            return
         if not self._ready.ready:
             # Пока ждали загрузок, очистка %TEMP% удалила скачанное: установщик
             # упал бы уже после закрытия приложения — скачать заново.
@@ -206,7 +208,12 @@ class AppUpdateController:
             self._log.exception("App update failed")
             self._announce(Msg.of("update_failed", "error", detail=str(err)))
             return
-        await self._exit_app()
+        try:
+            await self._exit_app()
+        finally:
+            # Приложение не закрылось (сбой выхода) — загрузки не блокируются
+            # навсегда.
+            self._activity.app_installing = False
 
     def _on_progress(self, pct: float | None) -> None:
         # Прогресс приходит на каждый чанк — перерисовываем не чаще, чем на 1%.

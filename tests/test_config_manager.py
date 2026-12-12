@@ -634,3 +634,12 @@ def test_schema_1_keys_are_not_carried_over(mgr):
     mgr.save(mgr.load())
     saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
     assert "old_section" not in saved and "obsolete" not in saved.get("settings", {})
+
+
+def test_legacy_theme_keys_are_not_kept_as_unknown(mgr):
+    """Переходные ключи темы в корне load() ещё читает: сохранённые «как
+    неизвестные», они вернули бы старые цвета после сброса темы (ревью фазы 8)."""
+    _write(mgr, {"schema": 2, "theme_mode": "light", "theme_dark": {"bg_color": "123456"}})
+    mgr.save(mgr.load())
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    assert "theme_mode" not in saved and "theme_dark" not in saved

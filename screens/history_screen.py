@@ -313,8 +313,9 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         """Всё, от чего зависит вид карточки (кроме темы и языка — их смена
         сбрасывает кеш целиком)."""
         return (rec.status, rec.file_path, rec.error_message, rec.error_output,
-                rec.finished_at, rec.content_hash, rec.thumbnail is not None,
-                rec.display_name, self._file_exists.get(rec.file_path, ""))
+                rec.started_at, rec.finished_at, rec.content_hash,
+                rec.thumbnail is not None, rec.display_name, repr(rec.meta),
+                repr(rec.params), self._file_exists.get(rec.file_path, ""))
 
     def _make_card(self, rec: DownloadRecord) -> ft.Container:
         s     = self._s()

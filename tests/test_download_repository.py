@@ -319,3 +319,16 @@ def test_old_base32_magnet_records_get_the_hex_content_hash(tmp_path, bus):
     conn.close()
     repo = DownloadRepository(db_path=path, bus=bus)
     assert repo.find_completed("C:/f.torrent", "c12fe1c06bba254a9dc9f519b335aa7c1367a88a").task_id == "m"
+
+
+def test_base32_hashes_of_a_1_1_database_become_hex(tmp_path, bus):
+    """База 1.1.x (user_version 0) тоже хранила btih как в ссылке."""
+    path = str(tmp_path / "old.db")
+    _old_db_with_fat_meta(path)
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO downloads (task_id, url, status, started_at, content_hash) "
+                 "VALUES ('m', 'magnet:?xt=urn:btih:YEX6DQDLXISUVHOJ6UM3GNNKPQJWPKEK', 'completed', 1, 'yex6dqdlxisuvhoj6um3gnnkpqjwpkek')")
+    conn.commit()
+    conn.close()
+    repo = DownloadRepository(db_path=path, bus=bus)
+    assert repo.find_completed("C:/f.torrent", "c12fe1c06bba254a9dc9f519b335aa7c1367a88a").task_id == "m"

@@ -206,11 +206,10 @@ class DownloadRepository:
                 for column, ddl in _COLUMNS_ADDED.items():
                     if column not in existing:
                         conn.execute(ddl)
-                self._backfill_content_hash(conn)
             if version < 2:
                 self._trim_stored_meta(conn)
-            if 1 <= version < 3:
-                self._backfill_content_hash(conn, only_missing=False)
+            if version < 3:
+                self._backfill_content_hash(conn)
             if version < _SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             # Индексы — после столбцов: индекс по content_hash требует колонки.
@@ -231,14 +230,13 @@ class DownloadRepository:
                 conn.execute("UPDATE downloads SET meta = ? WHERE task_id = ?",
                              (json.dumps(trim_meta(meta), ensure_ascii=False), task_id))
 
-    def _backfill_content_hash(self, conn, only_missing: bool = True) -> None:
-        """Миграции 1 и 3: content_hash magnet-записей — btih из URL (с 3 — в hex
-        и для base32-ссылок). Новые записи получают его при вставке. .torrent не
-        бэкфиллим — файла может уже не быть."""
-        missing = "(content_hash IS NULL OR content_hash = '') AND " if only_missing else ""
+    def _backfill_content_hash(self, conn) -> None:
+        """Миграции 1 и 3: content_hash всех magnet-записей — btih из URL, в hex
+        и для base32-ссылок (раньше хранился как в ссылке). Новые записи
+        получают его при вставке. .torrent не бэкфиллим — файла может уже не быть."""
         try:
             rows = conn.execute(
-                f"SELECT task_id, url FROM downloads WHERE {missing}url LIKE 'magnet:%'"
+                "SELECT task_id, url FROM downloads WHERE url LIKE 'magnet:%'"
             ).fetchall()
             for task_id, url in rows:
                 ch = magnet_btih(url)

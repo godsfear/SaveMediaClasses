@@ -264,3 +264,35 @@ def test_app_installing_flag_is_set_while_the_installer_starts(monkeypatch):
     asyncio.run(ctrl.check())
     asyncio.run(ctrl.install())
     assert seen == [True] and calls["exited"] == 1
+
+
+def test_tool_update_started_during_the_download_delays_the_install(monkeypatch):
+    """«Обновить инструменты» нажали, пока скачивался релиз: установщик не
+    запускается, обновление ждёт кнопки «Установить сейчас» (ревью фазы 8)."""
+    from managers.app_activity import AppActivity
+    ctrl, _views, statuses = _controller(monkeypatch, _release("1.3.0"))
+    hold = asyncio.Event()
+    calls = _stub_install(monkeypatch, ctrl, hold=hold)
+    ctrl._activity = AppActivity(lambda: False)
+
+    async def scenario():
+        await ctrl.check()
+        task = asyncio.create_task(ctrl.install())
+        await asyncio.sleep(0)
+        ctrl._activity.tools_updating = True       # пока качается релиз
+        hold.set()
+        await task
+
+    asyncio.run(scenario())
+    assert calls["installed"] == [] and calls["exited"] == 0
+    assert ctrl._ready is not None and statuses[-1].msg.key == "update_wait_tools"
+
+
+def test_app_installing_is_cleared_if_the_app_did_not_exit(monkeypatch):
+    from managers.app_activity import AppActivity
+    ctrl, _views, _statuses = _controller(monkeypatch, _release("1.3.0"))
+    _stub_install(monkeypatch, ctrl)
+    ctrl._activity = AppActivity(lambda: False)
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())                     # exit_app-заглушка вернулась
+    assert ctrl._activity.app_installing is False

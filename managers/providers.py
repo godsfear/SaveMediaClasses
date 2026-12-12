@@ -417,7 +417,10 @@ class YtDlpProvider(SubprocessProvider):
         отмены или сбоя они не засоряют папку загрузки, и ручная очистка их
         находит. '' — без папки загрузки (тогда yt-dlp пишет как раньше)."""
         final_dir = safe_str(snapshot.download_path)
-        return _job_dir(final_dir, PART_DIRNAME, snapshot.url) if final_dir else ""
+        # Своё пространство id: та же ссылка у aria2c (повтор после сбоя yt-dlp)
+        # не должна найти в своей папке хлам yt-dlp и перенести его в загрузки.
+        return (_job_dir(final_dir, PART_DIRNAME, f"yt-dlp\n{snapshot.url}")
+                if final_dir else "")
 
     @classmethod
     def clean_temp(cls, download_dir: str, exclude: set[str],
@@ -1056,7 +1059,7 @@ def _bdecode(data: bytes, i: int = 0):
     return data[start:start + n], start + n
 
 
-@functools.lru_cache(maxsize=16)
+@functools.lru_cache(maxsize=2)
 def _torrent_bytes(path: str, _mtime_ns: int, _size: int) -> bytes:
     with open(path, "rb") as f:
         return f.read()

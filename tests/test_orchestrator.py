@@ -288,3 +288,23 @@ def test_torrent_file_is_read_once_per_launch(tmp_path, monkeypatch):
     orch, _ = make_orch()
     assert orch.submit(str(torrent), "aria2c").status == "started"
     assert len(opened) == 1
+
+
+def test_no_downloads_start_while_temp_folders_are_cleaned(monkeypatch):
+    """Очистка идёт в потоке: загрузка, начатая в это время, легла бы в папку,
+    которую поток уже собрался удалить (ревью фазы 8)."""
+    import asyncio
+    orch, _ = make_orch()
+    seen = []
+
+    def clean(exclude, download_path, providers):
+        seen.append((orch.submit("https://a/b.zip", "aria2c").status,
+                     orch.start_anyway("https://a/b.zip", "aria2c").status))
+        return 0, 0
+
+    monkeypatch.setattr(orch, "_clean_temp_files", clean)
+    asyncio.run(orch.clean_temp())
+    assert seen == [("cleaning_temp", "cleaning_temp")]
+    from managers.download_orchestrator import SubmitOutcome
+    assert SubmitOutcome("cleaning_temp").msg().key == "err_cleaning_temp"
+    assert orch.submit("https://a/b.zip", "aria2c").status == "started"

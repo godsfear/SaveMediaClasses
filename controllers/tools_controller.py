@@ -174,6 +174,10 @@ class ToolsController:
         if self._downloads.has_running_processes():
             self._publish(message=Msg.of("update_busy", "warning"))
             return
+        if self._activity is not None and self._activity.app_installing:
+            # Установщик SaveMedia вот-вот закроет приложение вместе с winget.
+            self._publish(message=Msg.of("err_app_installing", "warning"))
+            return
         self._publish(mode="updating", message=Msg.of("status_prep", "ok"),
                       progress=0.0, progress_visible=True)
 

@@ -169,3 +169,15 @@ def test_tool_update_marks_the_app_busy_while_it_runs():
     ctrl._activity = activity
     asyncio.run(ctrl._update_tools())
     assert seen == [True] and activity.tools_updating is False
+
+
+def test_tool_update_is_refused_while_the_app_update_installs():
+    """Установщик SaveMedia вот-вот закроет приложение — winget оборвался бы
+    посреди установки (ревью фазы 8)."""
+    from managers.app_activity import AppActivity
+    tools = FakeTools()
+    ctrl, panels, _svc = _controller(tools)
+    ctrl._activity = AppActivity(lambda: False)
+    ctrl._activity.app_installing = True
+    asyncio.run(ctrl._update_tools())
+    assert tools.calls == [] and panels[-1].message.key == "err_app_installing"

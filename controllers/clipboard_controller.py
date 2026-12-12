@@ -33,15 +33,26 @@ if TYPE_CHECKING:
     from services import Services
 
 _CF_HDROP = 15   # стандартный формат буфера Windows: список скопированных файлов
+_CF_UNICODETEXT = 13
 
 
-def clipboard_file_paths() -> list[str]:
+def clipboard_has_text() -> bool:
+    """Есть ли в буфере текст. Пустой ответ при тексте в буфере — неудачное
+    чтение (буфер на миг занят), а не «буфер опустел»."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    return bool(ctypes.windll.user32.IsClipboardFormatAvailable(_CF_UNICODETEXT))
+
+
+def clipboard_file_paths() -> list[str] | None:
     """Пути файлов из буфера обмена (копирование в проводнике Windows).
 
     Читает CF_HDROP напрямую через WinAPI (ctypes): OpenClipboard →
-    GetClipboardData → DragQueryFileW. На не-Windows и при любой ошибке
-    (буфер занят другим процессом, нет файлов) — пустой список: опрос
-    повторится на следующем тике.
+    GetClipboardData → DragQueryFileW. Файлов нет (и не-Windows) — пустой
+    список; файлы есть, но буфер занят другим процессом или чтение
+    сорвалось — None: это не «буфер опустел», опрос повторится на следующем
+    тике.
     """
     if os.name != "nt":
         return []
@@ -62,7 +73,7 @@ def clipboard_file_paths() -> list[str]:
         if not user32.IsClipboardFormatAvailable(_CF_HDROP):
             return []
         if not user32.OpenClipboard(None):
-            return []
+            return None
         try:
             handle = user32.GetClipboardData(_CF_HDROP)
             if handle:
@@ -77,7 +88,7 @@ def clipboard_file_paths() -> list[str]:
             user32.CloseClipboard()
     except Exception:
         get_logger("app").debug("CF_HDROP clipboard read failed", exc_info=True)
-        return []
+        return None
     return paths
 
 
@@ -119,7 +130,12 @@ class ClipboardController:
                 enabled = self._svc.state.clipboard_watch
                 if enabled:
                     text  = safe_str(await self._clipboard.get())
-                    files = tuple(clipboard_file_paths())
+                    read  = clipboard_file_paths()
+                    # Не прочиталось (буфер на миг занят) — это не «опустел»:
+                    # база остаётся, иначе то же самое предлагалось бы снова.
+                    files = last_files if read is None else tuple(read)
+                    if not text and was_enabled and clipboard_has_text():
+                        text = last_text
                     if not was_enabled:
                         # Только что включили: запомнить как базу, не обрабатывать.
                         last_text, last_files = text, files
