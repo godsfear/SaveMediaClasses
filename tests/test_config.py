@@ -180,10 +180,10 @@ def test_extra_args_default_has_no_format():
     assert "--merge-output-format" in tokens
 
 
-def test_extra_args_legacy_default_migrates():
-    """Нетронутый старый дефолт (с -f bestvideo+bestaudio/best) → новый без формата."""
-    migrated = ParamExtraArgs.from_dict({"value": _LEGACY_YT_DLP_ARGS})
-    assert migrated.value == DEFAULT_YT_DLP_ARGS
+def test_extra_args_are_read_as_typed():
+    """Старый дефолт снимает только миграция схемы 1 (ConfigManager); то же
+    значение, введённое пользователем, читается как есть."""
+    assert ParamExtraArgs.from_dict({"value": _LEGACY_YT_DLP_ARGS}).value == _LEGACY_YT_DLP_ARGS
 
 
 def test_extra_args_user_value_untouched():

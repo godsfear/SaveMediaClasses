@@ -502,3 +502,32 @@ def test_newer_schema_is_read_but_never_overwritten(mgr):
     assert [issue.kind for issue in mgr.load_issues] == ["newer_schema"]
     assert Path(mgr.config_file).read_text(encoding="utf-8") == before
     assert not Path(f"{mgr.config_file}.v1.bak").exists()
+
+
+# ── ConfigManager без дублирования (план 2, шаг 6.6) ─────────────────────────
+
+def _ytdlp_args(state):
+    return state.tools["yt-dlp"].parameters.extra_args.value
+
+
+def test_legacy_ytdlp_args_are_dropped_only_by_schema_1_migration(mgr):
+    from config import DEFAULT_YT_DLP_ARGS, _LEGACY_YT_DLP_ARGS
+    legacy = {"tools": {"yt-dlp": {"parameters": {"extra_args": {
+        "value": _LEGACY_YT_DLP_ARGS}}}}}
+    _write(mgr, legacy)                                   # схема 1
+    assert _ytdlp_args(mgr.load()) == DEFAULT_YT_DLP_ARGS
+    _write(mgr, {"schema": 2, **legacy})                  # ввёл пользователь
+    assert _ytdlp_args(mgr.load()) == _LEGACY_YT_DLP_ARGS
+
+
+def test_default_language_is_injected(tmp_path):
+    mgr = ConfigManager(tmp_path / "config.json", default_language=lambda: "ru")
+    assert mgr.defaults().language == "ru"
+    assert mgr.load().language == "ru"                    # файла нет — язык ОС
+
+
+def test_app_state_does_not_need_configured_locale(monkeypatch):
+    from i18n import Locale
+    from state import AppState
+    monkeypatch.setattr(Locale, "_paths", None)           # Locale.configure не вызван
+    assert AppState().language == "en"

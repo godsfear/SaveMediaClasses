@@ -21,8 +21,8 @@ from app_logging import get_logger
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
     ToolingConfig,
-    MAX_PARALLEL_CEILING,
-    safe_str, safe_int, safe_float, safe_bool, get_fallback_bool, normalize_proxy, dict_diff,
+    MAX_PARALLEL_CEILING, _LEGACY_YT_DLP_ARGS,
+    safe_str, safe_int, safe_float, safe_bool, normalize_proxy, dict_diff,
 )
 from i18n import Locale
 from state import AppState, RuntimeCache
@@ -36,6 +36,8 @@ _LEGACY_DEFAULTS: dict[tuple[str, ...], tuple[Any, ...]] = {
     # До 2026-08: full-сборка ffmpeg (~200 МБ) вместо essentials.
     ("tools", "ffmpeg", "download_url"):
         ("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip",),
+    # До 2026-07: формат в аргументах yt-dlp (теперь его задают пресеты качества).
+    ("tools", "yt-dlp", "parameters", "extra_args", "value"): (_LEGACY_YT_DLP_ARGS,),
     # До 1.4.0: проверка winget с --proxy (см. config/tooling.py).
     ("tooling", "package_managers", "winget", "check", "optional_args"):
         ({"proxy_url": ["--proxy", "{proxy_url}"]},),
@@ -62,15 +64,50 @@ class ConfigLoadIssue:
     detail: str
 
 
+# ── Настройки AppState (блок "settings") — ОДИН список для чтения и записи ──
+# ключ → чтение(значение из файла, дефолт). Нет ключа — дефолт.
+
+def _str_or_default(value: Any, default: str) -> str:
+    return default if value is None or value == "" else str(value)
+
+
+_SETTINGS: dict[str, Callable[[Any, Any], Any]] = {
+    "download_path":      _str_or_default,
+    # Пустой адрес — выбор пользователя (очистил поле), а не «нет значения»:
+    # иначе после перезапуска кнопка в шапке включила бы прокси на удалённый адрес.
+    "proxy_address":      lambda value, default: safe_str(value),
+    "proxy_enabled":      safe_bool,
+    "download_tool":      _str_or_default,
+    "max_parallel":       lambda value, default: max(1, min(MAX_PARALLEL_CEILING,
+                                                            safe_int(value, default))),
+    "clipboard_watch":    safe_bool,
+    "history_keep_days":  lambda value, default: max(0, safe_int(value, default)),
+    "notify_on_complete": safe_bool,
+}
+
+
+def settings_to_dict(state: AppState) -> Dict[str, Any]:
+    return {key: getattr(state, key) for key in _SETTINGS}
+
+
+def settings_from_dict(cfg: Dict[str, Any], defaults: AppState) -> Dict[str, Any]:
+    """Значения настроек для AppState(**...): прочитанные или дефолтные."""
+    return {key: read(cfg[key], getattr(defaults, key)) if key in cfg
+            else getattr(defaults, key) for key, read in _SETTINGS.items()}
+
+
 class ConfigManager:
 
     def __init__(self, config_file: str, cache_file: str | None = None,
-                 tool_defaults: Callable[[], Dict[str, ToolConfig]] | None = None) -> None:
+                 tool_defaults: Callable[[], Dict[str, ToolConfig]] | None = None,
+                 default_language: Callable[[], str] | None = None) -> None:
         """tool_defaults — дефолтные конфиги инструментов (реестр); по умолчанию
-        реестр приложения, тесты могут подставить свой."""
+        реестр приложения, тесты могут подставить свой. default_language — язык
+        «из коробки» (в приложении — язык ОС); по умолчанию — Locale.default_language."""
         self.config_file = config_file
         self.cache_file = cache_file or str(Path(config_file).with_name("cache.json"))
         self._tool_defaults = tool_defaults or _registry_tool_defaults
+        self._default_language = default_language or Locale.default_language
         self._log = get_logger("app")
         # Кэш из конфига схемы 1 (до появления cache.json) — забирает load_cache.
         self._legacy_cache: RuntimeCache | None = None
@@ -83,7 +120,7 @@ class ConfigManager:
 
     def defaults(self) -> AppState:
         """Настройки «из коробки» — с дефолтами инструментов из реестра."""
-        return AppState(tools=self._tool_defaults())
+        return AppState(tools=self._tool_defaults(), language=self._default_language())
 
     def load(self) -> AppState:
         """Читает config.json и возвращает заполненный AppState.
@@ -104,36 +141,20 @@ class ConfigManager:
             self.load_issues.append(ConfigLoadIssue("newer_schema", str(self.config_file)))
 
         cfg = raw.get("settings", {}) if isinstance(raw.get("settings"), dict) else {}
-
-        def fb_str(d: dict, k: str, default: str) -> str:
-            v = d.get(k)
-            return default if v is None or v == "" else str(v)
-
-        def fb_bool(d: dict, k: str, default: bool) -> bool:
-            return get_fallback_bool(d, k, default)
-
-        dp = fb_str(cfg, "download_path", "")
-        if not dp:
-            dp = defaults.download_path
-
-        proxy_enabled = fb_bool(cfg, "proxy_enabled", defaults.proxy_enabled)
-        # Пустой адрес — выбор пользователя (очистил поле), а не «нет значения»:
-        # дефолт — только при отсутствии ключа, иначе после перезапуска кнопка
-        # на панели включила бы прокси на адрес, который он удалил.
-        raw_proxy = (safe_str(cfg["proxy_address"]) if "proxy_address" in cfg
-                     else defaults.proxy_address)
+        settings = settings_from_dict(cfg, defaults)
+        raw_proxy = settings["proxy_address"]
         try:
-            proxy_address = normalize_proxy(raw_proxy)
+            settings["proxy_address"] = normalize_proxy(raw_proxy)
         except ValueError:
             # Невалидный адрес нельзя ни использовать (сеть падала бы), ни молча
             # игнорировать при включённом прокси (трафик пошёл бы мимо него).
             self._log.warning("Invalid proxy address in config: %r", raw_proxy)
-            proxy_enabled, proxy_address = False, ""
+            settings.update(proxy_enabled=False, proxy_address="")
             self.load_issues.append(ConfigLoadIssue("proxy_invalid", raw_proxy))
-        if proxy_enabled and not proxy_address:
+        if settings["proxy_enabled"] and not settings["proxy_address"]:
             # Включён, но без адреса (ручная правка) — трафик шёл бы напрямую
             # при индикаторе «ВКЛ».
-            proxy_enabled = False
+            settings["proxy_enabled"] = False
             self.load_issues.append(ConfigLoadIssue("proxy_required", ""))
 
         tools_raw = raw.get("tools", {})
@@ -149,17 +170,7 @@ class ConfigManager:
         theme_mode, theme_dark, theme_light, saved_themes = self._load_themes(raw)
 
         return AppState(
-            download_path     = dp,
-            proxy_enabled     = proxy_enabled,
-            proxy_address     = proxy_address,
-            download_tool     = fb_str(cfg,  "download_tool",  defaults.download_tool),
-            max_parallel      = max(1, min(MAX_PARALLEL_CEILING,
-                                           safe_int(cfg.get("max_parallel"), defaults.max_parallel))),
-            clipboard_watch   = fb_bool(cfg, "clipboard_watch", defaults.clipboard_watch),
-            history_keep_days = max(0, safe_int(cfg.get("history_keep_days"),
-                                                defaults.history_keep_days)),
-            notify_on_complete = fb_bool(cfg, "notify_on_complete",
-                                         defaults.notify_on_complete),
+            **settings,
             tools         = tools,
             tooling       = ToolingConfig.from_dict(
                 raw.get("tooling", {}) if isinstance(raw.get("tooling"), dict) else {},
@@ -276,16 +287,7 @@ class ConfigManager:
     @staticmethod
     def _serialize(state: AppState) -> Dict[str, Any]:
         return {
-            "settings": {
-                "download_path":     state.download_path,
-                "proxy_address":     state.proxy_address,
-                "proxy_enabled":     state.proxy_enabled,
-                "download_tool":     state.download_tool,
-                "max_parallel":      state.max_parallel,
-                "clipboard_watch":   state.clipboard_watch,
-                "history_keep_days": state.history_keep_days,
-                "notify_on_complete": state.notify_on_complete,
-            },
+            "settings": settings_to_dict(state),
             "tools":    {k: v.to_dict() for k, v in state.tools.items()},
             "tooling":  state.tooling.to_dict(),
             "window":   state.window.to_dict(),

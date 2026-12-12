@@ -21,7 +21,6 @@ from config import (
     DEFAULT_DOWNLOAD_PATH, DEFAULT_PROXY_ADDRESS, DEFAULT_MAX_PARALLEL,
     safe_bool, safe_float,
 )
-from i18n import Locale
 
 
 @dataclass
@@ -61,7 +60,9 @@ class AppState:
 
     # ── Геометрия и язык ──────────────────────────────────────────────────────
     window:   WindowConfig = field(default_factory=WindowConfig)
-    language: str          = field(default_factory=Locale.default_language)
+    # «Из коробки» — язык ОС: его подставляет ConfigManager (внедрённый
+    # default_language); сам AppState от глобального Locale не зависит.
+    language: str          = "en"
 
     # ── Сетевые таймауты ──────────────────────────────────────────────────────
     timeouts: TimeoutsConfig = field(default_factory=TimeoutsConfig)

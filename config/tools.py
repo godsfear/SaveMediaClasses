@@ -20,7 +20,7 @@ from typing import Any, Dict, Union
 
 from config.constants import (
     DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, DEFAULT_ARIA2_SEED_ARGS,
-    DEFAULT_YT_DLP_ARGS, _LEGACY_YT_DLP_ARGS,
+    DEFAULT_YT_DLP_ARGS,
 )
 from config.tooling import CommandSpec
 from config.utils import get_fallback_bool, safe_bool, safe_str
@@ -330,13 +330,9 @@ class ParamExtraArgs:
     @staticmethod
     def from_dict(d: Dict[str, Any], def_: "ParamExtraArgs | None" = None) -> "ParamExtraArgs":
         r = def_ or ParamExtraArgs()
-        value = safe_str(d["value"]) if "value" in d else r.value
-        # Мягкая миграция: нетронутый старый дефолт (с -f) → новый без формата.
-        # Пользовательские правки не трогаем — их -f продолжает работать
-        # (пресет качества "best" ничего не добавляет и не перебивает его).
-        if value.strip() == _LEGACY_YT_DLP_ARGS:
-            value = DEFAULT_YT_DLP_ARGS
-        return ParamExtraArgs(value=value)
+        # Старый дефолт (с -f) снимает миграция конфига схемы 1 (_LEGACY_DEFAULTS
+        # в ConfigManager); введённое пользователем здесь не переписывается.
+        return ParamExtraArgs(value=safe_str(d["value"]) if "value" in d else r.value)
 
 
 @dataclass
