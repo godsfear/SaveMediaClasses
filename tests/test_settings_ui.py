@@ -72,7 +72,53 @@ def test_save_apply_and_delete_named_theme(ui):
     assert st.theme_dark.accent_color == "123456" and st.theme_mode == "dark"
 
     ui.editor._delete_saved_theme(None)
+    ui.page.dialogs[-1].actions[1].on_click(None)         # «Удалить» в подтверждении
     assert "Mine" not in st.saved_themes and ui.editor.set_dropdown.value is None
+
+
+# ── Подтверждения (план 3, шаг 8.9): отказ ничего не меняет ───────────────────
+
+def _decline(ui):
+    dialog = ui.page.dialogs[-1]
+    dialog.actions[0].on_click(None)                      # «Отмена»
+    assert dialog not in ui.page.dialogs
+
+
+def test_reset_palette_asks_first(ui):
+    ui.svc.state.theme_dark.bg_color = "000001"
+    ui.editor._reset_theme(None)
+    _decline(ui)
+    assert ui.svc.state.theme_dark.bg_color == "000001"
+
+
+def test_delete_theme_set_asks_first(ui):
+    from config import NamedTheme, ThemeConfig
+    ui.svc.state.saved_themes["Mine"] = NamedTheme("dark", ThemeConfig())
+    ui.editor._refresh_set_options()
+    ui.editor.set_dropdown.value = "Mine"
+    ui.editor._delete_saved_theme(None)
+    assert "Mine" in ui.page.dialogs[-1].content.value
+    _decline(ui)
+    assert "Mine" in ui.svc.state.saved_themes
+
+
+def test_overwriting_a_theme_set_asks_first(ui):
+    from config import NamedTheme, ThemeConfig
+    st = ui.svc.state
+    st.saved_themes["Mine"] = NamedTheme("dark", ThemeConfig(accent_color="111111"))
+    st.theme_dark.accent_color = "222222"
+    ui.editor._open_save_dialog(None)
+    ui.page.dialogs[-1].content.value = "Mine"
+    ui.page.dialogs[-1].actions[1].on_click(None)         # «Сохранить» — имя занято
+    _decline(ui)
+    assert st.saved_themes["Mine"].config.accent_color == "111111"
+
+    ui.editor._open_save_dialog(None)
+    ui.page.dialogs[-1].content.value = "Mine"
+    ui.page.dialogs[-1].actions[1].on_click(None)
+    ui.page.dialogs[-1].actions[1].on_click(None)         # «Заменить»
+    assert st.saved_themes["Mine"].config.accent_color == "222222"
+    assert ui.page.dialogs == []
 
 
 def test_save_dialog_requires_a_name(ui):
@@ -88,6 +134,7 @@ def test_reset_restores_the_active_palette_defaults(ui):
     from config import ThemeConfig
     ui.svc.state.theme_dark.bg_color = "000001"
     ui.editor._reset_theme(None)
+    ui.page.dialogs[-1].actions[1].on_click(None)         # «Сбросить»
     assert ui.svc.state.theme_dark == ThemeConfig.dark_default()
 
 
@@ -163,10 +210,35 @@ def test_history_resume_asks_the_orchestrator(ui, monkeypatch):
     assert event.task_id == "t1"
 
 
-def test_history_delete_removes_the_record(ui, monkeypatch):
+def test_history_delete_asks_then_removes_the_record(ui, monkeypatch):
     screen, deleted = _history(ui, _record("failed"), monkeypatch)
-    screen._delete_record("t1")
+    screen._delete_record(_record("failed"))
+    _decline(ui)
+    assert deleted == []
+    screen._delete_record(_record("failed"))
+    ui.page.dialogs[-1].actions[1].on_click(None)
     assert deleted == ["t1"]
+
+
+def test_deleting_an_unfinished_record_warns_about_resume(ui, monkeypatch):
+    from i18n import Locale
+    s = Locale.load("en")
+    screen, _ = _history(ui, _record("incomplete"), monkeypatch)
+    screen._delete_record(_record("incomplete"))
+    text = ui.page.dialogs[-1].content.value
+    assert text == s.fmt("history_delete_confirm_unfinished", name=_record("incomplete").display_name)
+
+
+# ── Подсказки и кнопки (план 3, шаг 8.9) ──────────────────────────────────────
+
+def test_cancel_cross_and_color_preview_have_their_own_tooltips(ui):
+    from i18n import Locale
+    from screens.widgets.download_card import DownloadCard
+    s = Locale.load("en")
+    card = DownloadCard(task_id="t", title="x", on_cancel=lambda e: None, s=s,
+                        t=ui.svc.state.theme)
+    assert card._cancel_btn.tooltip == s.btn_cancel
+    assert _row(ui)._preview.tooltip == s.color_palette_tooltip
 
 
 def test_history_seed_refusal_is_reported(ui, monkeypatch):

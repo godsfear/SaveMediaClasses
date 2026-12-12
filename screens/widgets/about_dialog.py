@@ -61,7 +61,7 @@ class AboutDialog:
                 section,
                 ft.TextButton(REPO_URL.removeprefix("https://"), url=REPO_URL),
             ], tight=True, spacing=5, width=360),
-            actions=[ft.TextButton("OK", on_click=close)],
+            actions=[ft.TextButton(s.btn_close, on_click=close)],
             # Закрытие кликом мимо или Esc — тоже отписка.
             on_dismiss=lambda e: unsubscribe(),
         )

@@ -77,6 +77,16 @@ class Strings:
     btn_cancel:              str = ""
     btn_ok:                  str = ""
     btn_close:               str = ""
+    btn_back:                str = ""
+    btn_delete:              str = ""
+    btn_replace:             str = ""
+    btn_reset:               str = ""
+    color_palette_tooltip:   str = ""
+    theme_reset_confirm:     str = ""
+    theme_delete_confirm:    str = ""  # "{name}"
+    theme_overwrite_confirm: str = ""  # "{name}"
+    history_delete_confirm:  str = ""  # "{name}"
+    history_delete_confirm_unfinished: str = ""  # "{name}"
 
     # Поля настроек
     proxy_label:        str = ""

@@ -51,12 +51,13 @@ class ColorRow:
             hint_text="RRGGBB",
             on_change=self._on_field_change,
         ))
-        self._preview = target.register_borders(ft.Container(
+        self._preview = target.register_i18n(target.register_borders(ft.Container(
             width=28, height=28, border_radius=6,
             bgcolor=hex_to_flet(current),
             border=ft.Border.all(1, hex_to_flet(state.theme.border_color)),
+            tooltip=s.color_palette_tooltip,
             on_click=self._toggle_palette,
-        ))
+        )), tooltip="color_palette_tooltip")
 
         palette_grid = ft.Row(wrap=True, spacing=4, run_spacing=4, width=280)
         for c in PALETTE:

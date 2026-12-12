@@ -6,8 +6,11 @@ screens/widgets/common.py — общие строительные блоки э�
 """
 
 import base64
+from typing import Callable
 
 import flet as ft
+
+from config import hex_to_flet
 
 
 def section_card(target, *controls, spacing: int = 12) -> ft.Container:
@@ -49,3 +52,18 @@ def thumbnail_image(data: bytes, width: int = 96, height: int = 54) -> ft.Contai
         clip_behavior=ft.ClipBehavior.ANTI_ALIAS,
         content=ft.Image(src=src, width=width, height=height, fit=ft.BoxFit.COVER),
     )
+
+
+def confirm(page, s, theme, title: str, text: str, ok_label: str,
+            on_ok: Callable[[], None]) -> None:
+    """Подтверждение необратимого действия: «Отмена» ничего не меняет."""
+    def ok(_e) -> None:
+        page.pop_dialog()
+        on_ok()
+
+    page.show_dialog(ft.AlertDialog(
+        modal=True, title=ft.Text(title), content=ft.Text(text, width=420),
+        bgcolor=hex_to_flet(theme.card_color),
+        actions=[ft.TextButton(s.btn_cancel, on_click=lambda e: page.pop_dialog()),
+                 ft.TextButton(ok_label, on_click=ok)],
+    ))

@@ -43,7 +43,7 @@ class DownloadCard:
             )
         self._cancel_btn = ft.IconButton(
             icon=ft.Icons.CLOSE_ROUNDED, icon_color=hex_to_flet(t.status_error_color),
-            icon_size=16, tooltip=s.btn_clear, on_click=on_cancel
+            icon_size=16, tooltip=s.btn_cancel, on_click=on_cancel
         )
         top_row = [self._title] + ([self._pause_btn] if self._pause_btn else []) + [self._cancel_btn]
         self.container = ft.Container(
@@ -84,7 +84,7 @@ class DownloadCard:
         обработка, отмена). Текст прогресса и итога приходит извне — его
         обновит следующее событие (итог живёт до исчезновения карточки)."""
         self._s = s
-        self._cancel_btn.tooltip = s.btn_clear
+        self._cancel_btn.tooltip = s.btn_cancel
         if self._pause_btn:
             self._pause_btn.tooltip = s.btn_resume if self._paused else s.btn_pause
         if self._status_key:

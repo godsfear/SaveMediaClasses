@@ -260,3 +260,17 @@ def test_shown_message_is_translated_on_language_change(ui):
     ui.svc.state.language = "ru"
     ui.svc.bus.emit(LanguageChangedEvent())
     assert ui.nav.status_bar.text.value == Locale.load("ru").clipboard_added
+
+
+def test_back_button_and_notice_button_say_what_they_do(ui):
+    """«Назад» с подсказкой (и на новом языке); кнопка уведомления —
+    «Закрыть», а не «OK» (план 3, шаг 8.9)."""
+    from i18n import Locale
+    ui.nav.show_settings()
+    assert ui.page.appbar.leading.tooltip == Locale.load("en").btn_back
+    ui.svc.state.language = "ru"
+    ui.svc.bus.emit(LanguageChangedEvent())
+    s = Locale.load("ru")
+    assert ui.page.appbar.leading.tooltip == s.btn_back
+    ui.nav.show_notice("T", "M")
+    assert ui.page.dialogs[-1].actions[0].content == s.btn_close

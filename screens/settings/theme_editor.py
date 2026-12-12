@@ -13,7 +13,7 @@ from controllers.theme_controller import set_theme_mode
 from events import SettingsChangedEvent, ThemeChangedEvent
 from i18n import Strings
 from screens.color_row import ColorRow
-from screens.widgets.common import section_card
+from screens.widgets.common import confirm, section_card
 
 if TYPE_CHECKING:
     from events import EventBus
@@ -79,6 +79,11 @@ class ThemeEditor:
             row.refresh()
 
     def _reset_theme(self, _) -> None:
+        s = self._s
+        confirm(self._page, s, self._state.theme, s.btn_reset_theme, s.theme_reset_confirm,
+                s.btn_reset, self._do_reset_theme)
+
+    def _do_reset_theme(self) -> None:
         defaults = ThemeConfig.dark_default() if self._state.theme_mode == "dark" \
             else ThemeConfig.light_default()
         for key in vars(defaults):
@@ -172,11 +177,18 @@ class ThemeEditor:
 
     def _delete_saved_theme(self, _) -> None:
         name = safe_str(self.set_dropdown.value)
-        if name in self._state.saved_themes:
-            del self._state.saved_themes[name]
+        if name not in self._state.saved_themes:
+            return
+
+        def delete() -> None:
+            self._state.saved_themes.pop(name, None)
             self._refresh_set_options()
             self._bus.emit(SettingsChangedEvent())
             self._safe_update()
+
+        s = self._s
+        confirm(self._page, s, self._state.theme, s.btn_theme_delete,
+                s.fmt("theme_delete_confirm", name=name), s.btn_delete, delete)
 
     def _open_save_dialog(self, _) -> None:
         s = self._s
@@ -184,12 +196,7 @@ class ThemeEditor:
             label=s.theme_name_label, autofocus=True, border_radius=8, max_length=40,
         )
 
-        def do_save(_e) -> None:
-            name = safe_str(name_field.value).strip()
-            if not name:
-                name_field.border_color = hex_to_flet(self._state.theme.status_error_color)
-                name_field.update()
-                return
+        def save(name: str) -> None:
             self._state.saved_themes[name] = NamedTheme(
                 mode=self._state.theme_mode,
                 config=ThemeConfig.from_dict(self._state.theme.to_dict()),
@@ -197,8 +204,21 @@ class ThemeEditor:
             self._refresh_set_options()
             self.set_dropdown.value = name
             self._bus.emit(SettingsChangedEvent())
-            self._page.pop_dialog()
             self._safe_update()
+
+        def do_save(_e) -> None:
+            name = safe_str(name_field.value).strip()
+            if not name:
+                name_field.border_color = hex_to_flet(self._state.theme.status_error_color)
+                name_field.update()
+                return
+            self._page.pop_dialog()
+            if name in self._state.saved_themes:
+                confirm(self._page, s, self._state.theme, s.theme_save_dialog_title,
+                        s.fmt("theme_overwrite_confirm", name=name), s.btn_replace,
+                        lambda: save(name))
+            else:
+                save(name)
 
         self._page.show_dialog(ft.AlertDialog(
             modal=True,

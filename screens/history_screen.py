@@ -15,7 +15,7 @@ from config import (
 )
 from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
-from screens.widgets.common import thumbnail_image
+from screens.widgets.common import confirm, thumbnail_image
 from ui_utils import fmt_ts, fmt_duration, open_path
 
 from events import (
@@ -392,7 +392,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
             icon_color=muted_c, icon_size=16,
             tooltip=s.btn_delete_record,
-            on_click=lambda _, tid=rec.task_id: self._delete_record(tid),
+            on_click=lambda _, r=rec: self._delete_record(r),
         ) if acts.delete else None
         # Докачка и повтор идут одним путём (_resume → ResumeDownloadEvent).
         btn_resume = ft.IconButton(
@@ -516,9 +516,19 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         )
         self._page.show_dialog(dlg)
 
-    def _delete_record(self, task_id: str) -> None:
-        self._history.delete_record(task_id)
-        self.refresh()
+    def _delete_record(self, rec: DownloadRecord) -> None:
+        """Спросить и удалить запись. Незавершённую после удаления не
+        докачать — об этом в вопросе."""
+        s = self._s()
+        key = ("history_delete_confirm_unfinished" if rec.status in ("incomplete", "running")
+               else "history_delete_confirm")
+
+        def delete() -> None:
+            self._history.delete_record(rec.task_id)
+            self.refresh()
+
+        confirm(self._page, s, self._state.theme, s.btn_delete_record,
+                s.fmt(key, name=rec.display_name), s.btn_delete, delete)
 
     def _resume(self, rec: DownloadRecord) -> None:
         """Возобновить незавершённую (или повторить неудачную/отменённую)

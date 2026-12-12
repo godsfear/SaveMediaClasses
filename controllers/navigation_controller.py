@@ -134,7 +134,8 @@ class NavigationController(I18nTarget):
                        self.folder_btn, self.exit_btn]
         else:
             leading = ft.IconButton(icon=ft.Icons.ARROW_BACK_IOS_NEW_ROUNDED,
-                                    icon_size=16, on_click=self.show_main)
+                                    icon_size=16, on_click=self.show_main,
+                                    tooltip=Locale.load(self._svc.state.language).btn_back)
             leading_width, actions = None, [self.toggles.theme_btn]
         title = getattr(Locale.load(self._svc.state.language), screen.title_key)
         return ft.AppBar(
@@ -172,8 +173,8 @@ class NavigationController(I18nTarget):
         self.status_bar.rebuild_for_language()
         if self._page.appbar is not None:
             self._page.appbar.title.value = getattr(s, self._current.title_key)
-            if self._current.root:
-                self._page.appbar.leading.tooltip = s.about_tooltip
+            self._page.appbar.leading.tooltip = (s.about_tooltip if self._current.root
+                                                 else s.btn_back)
 
     # ── Диалоги ───────────────────────────────────────────────────────────────
 
@@ -185,7 +186,8 @@ class NavigationController(I18nTarget):
             bgcolor=hex_to_flet(self._svc.state.theme.card_color),
             title=ft.Text(title),
             content=ft.Text(message, selectable=True, width=420),
-            actions=[ft.TextButton("OK", on_click=lambda e: self._page.pop_dialog())],
+            actions=[ft.TextButton(Locale.load(self._svc.state.language).btn_close,
+                                   on_click=lambda e: self._page.pop_dialog())],
         ))
 
     # ── Приватное ─────────────────────────────────────────────────────────────
