@@ -266,7 +266,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         """Файл могли удалить, пока экран открыт: нет — убрать кнопку, а не
         молча ничего не сделать."""
         if await asyncio.to_thread(HistoryService.probe_paths, [path]):
-            open_path(path)
+            await asyncio.to_thread(open_path, path)   # stat и ShellExecute — не в цикле
         else:
             self._file_exists[path] = ""
             self.refresh()
@@ -387,7 +387,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             icon=ft.Icons.FOLDER_OPEN_OUTLINED,
             icon_color=muted_c, icon_size=16,
             tooltip=s.btn_open_folder, disabled=not bool(folder),
-            on_click=lambda _, f=folder: open_path(f),
+            on_click=lambda _, f=folder: self._page.run_task(asyncio.to_thread, open_path, f),
         )
         btn_delete = ft.IconButton(
             icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
@@ -416,7 +416,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
                 icon=ft.Icons.UPLOAD_ROUNDED, icon_color=run_c, icon_size=16,
                 tooltip=s.seed_no_path if acts.seed_needs_path else s.btn_seed,
                 disabled=acts.seed_needs_path,
-                on_click=lambda _, r=rec: self._page.run_task(self._seed_start, r),
+                on_click=lambda e, r=rec: self._page.run_task(self._seed_start, r, e.control),
             )
         else:
             btn_seed = None
@@ -543,11 +543,19 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             params=rec.params, title=title,
         ))
 
-    async def _seed_start(self, rec: DownloadRecord) -> None:
+    async def _seed_start(self, rec: DownloadRecord, button: ft.Control | None = None) -> None:
         """Запустить раздачу фоном (оркестратор: сначала проверка контента).
         Карточки на главном экране нет — статусом управляет эта кнопка, отказ —
-        строкой статуса."""
-        outcome = await self._downloads.seed(rec)
+        строкой статуса. Пока идёт проверка (на больших раздачах — минуты),
+        кнопка выключена."""
+        if button is not None:
+            button.disabled = True
+            self._safe_update()
+        try:
+            outcome = await self._downloads.seed(rec)
+        finally:
+            if button is not None:
+                button.disabled = False
         # Повторный клик по уже раздающейся записи — просто обновить список.
         if outcome.status != "already_active" and (msg := outcome.msg()) is not None:
             self._bus.emit(StatusMessageEvent(msg))

@@ -309,3 +309,21 @@ def test_open_path_never_lets_windows_pick_a_program_next_to_the_path(tmp_path, 
     for path in (folder, str(folder).replace("\\", "/"), noext, tmp_path / "missing.mp4", video):
         ui_utils.open_path(str(path))
     assert opened == [str(folder) + os.sep, str(folder) + os.sep, str(video)]
+
+
+def test_seed_button_is_disabled_while_the_content_is_checked(ui, monkeypatch):
+    """Проверка перед раздачей идёт минуты на больших раздачах — кнопка в это
+    время выключена, потом снова доступна (ревью фазы 10)."""
+    import flet as ft
+    rec = _record("completed", content_hash="a", file_path="C:/x")
+    screen, _ = _history(ui, rec, monkeypatch)
+    button = ft.IconButton(icon=ft.Icons.UPLOAD_ROUNDED)
+    seen = []
+
+    async def seed(r):
+        seen.append(button.disabled)
+        return SubmitOutcome("content_changed", tool="aria2c")
+
+    monkeypatch.setattr(ui.svc.downloads, "seed", seed)
+    asyncio.run(screen._seed_start(rec, button))
+    assert seen == [True] and button.disabled is False

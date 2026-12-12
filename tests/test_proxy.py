@@ -377,3 +377,40 @@ def test_aria2c_seed_check_reads_the_hash_check_result(tmp_path, monkeypatch, rc
     assert argv[-1] == "magnet:?xt=urn:btih:abc"
     assert sorted(p.name for p in root.iterdir()) == ["a.bin"]   # созданный пустой — убран
     assert not (tmp_path / "Album.aria2").exists()
+
+
+@pytest.mark.parametrize("error", [ValueError("option-like url"), OSError("cannot start")])
+def test_seed_check_failure_is_reported_not_raised(tmp_path, monkeypatch, error):
+    """Сбой самой проверки (старая запись со «ссылкой-опцией», exe не
+    запускается) — исход «не удалось проверить», а не исключение в задаче
+    экрана (ревью фазы 10)."""
+    import managers.providers as providers_module
+
+    async def run_process(argv, *, timeout, env):
+        raise error
+
+    monkeypatch.setattr(providers_module, "run_process", run_process)
+    provider = Aria2cProvider(SimpleNamespace(), SimpleNamespace(
+        resolve=lambda name: SimpleNamespace(path="C:/tools/aria2c.exe"),
+        process_env=lambda: {}))
+    snap = DownloadSnapshot("magnet:?xt=urn:btih:abc", download_path=str(tmp_path), seed=True)
+    assert asyncio.run(provider.check_seed_content(snap, str(tmp_path / "Album"))) == "unchecked"
+
+
+def test_seed_check_never_removes_files_from_the_whole_download_folder(tmp_path, monkeypatch):
+    """Результат из нескольких элементов — сама папка загрузки: новый пустой
+    файл в ней может быть чужим (браузер начал загрузку) — не трогаем."""
+    import managers.providers as providers_module
+    from managers.infra.process import ProcessResult
+
+    async def run_process(argv, *, timeout, env):
+        (tmp_path / "chrome-download.crdownload").write_bytes(b"")
+        return ProcessResult(1, b"x|ERR |", False)
+
+    monkeypatch.setattr(providers_module, "run_process", run_process)
+    provider = Aria2cProvider(SimpleNamespace(), SimpleNamespace(
+        resolve=lambda name: SimpleNamespace(path="C:/tools/aria2c.exe"),
+        process_env=lambda: {}))
+    snap = DownloadSnapshot("https://h/m.metalink", download_path=str(tmp_path), seed=True)
+    asyncio.run(provider.check_seed_content(snap, str(tmp_path)))
+    assert (tmp_path / "chrome-download.crdownload").exists()

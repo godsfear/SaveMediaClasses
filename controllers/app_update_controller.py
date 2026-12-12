@@ -191,11 +191,13 @@ class AppUpdateController:
             # оборвал бы его. Релиз скачан — ставится кнопкой «Установить сейчас».
             self._announce(Msg.of("update_wait_tools", "warning"))
             return
+        # Скачанное — в локальную переменную: пока идут await, повторная
+        # проверка может сбросить self._ready (другая версия).
         ready = self._ready
         if not await asyncio.to_thread(lambda: ready.ready):
             # Пока ждали загрузок, очистка %TEMP% удалила скачанное: установщик
             # упал бы уже после закрытия приложения — скачать заново.
-            self._log.warning("Downloaded update is gone: %s", self._ready.app_dir)
+            self._log.warning("Downloaded update is gone: %s", ready.app_dir)
             self._ready = None
             self._announce(Msg.of("update_redownload", "warning"))
             return
@@ -204,7 +206,7 @@ class AppUpdateController:
         # закроет приложение.
         self._activity.app_installing = True
         try:
-            await start_install(self._ready, self._paths.app_dir, self._paths.update_marker)
+            await start_install(ready, self._paths.app_dir, self._paths.update_marker)
         except InstallerNotStarted:
             self._activity.app_installing = False
             self._log.error("Update installer did not start")

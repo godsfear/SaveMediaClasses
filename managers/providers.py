@@ -27,6 +27,7 @@ import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
+from urllib.parse import urlsplit
 
 from app_logging import get_logger
 from config import (
@@ -909,9 +910,11 @@ class Aria2cProvider(SubprocessProvider):
         except OSError:
             pass  # не пуста (другие докачки) — так и задумано
 
-    # Проверка перед раздачей: ожидание метаданных magnet + хеширование
-    # (с запасом на медленный диск — 50 МБ/с).
-    SEED_CHECK_BASE_TIMEOUT = 120.0
+    # Проверка перед раздачей: ожидание метаданных (magnet, .torrent по ссылке —
+    # пиры находятся не сразу) или старт для локального .torrent, плюс
+    # хеширование с запасом на медленный диск — 50 МБ/с.
+    SEED_CHECK_METADATA_TIMEOUT = 300.0
+    SEED_CHECK_LOCAL_TIMEOUT = 30.0
     SEED_CHECK_BYTES_PER_SECOND = 50e6
 
     async def check_seed_content(self, snapshot: DownloadSnapshot, content_root: str) -> str:
@@ -927,28 +930,45 @@ class Aria2cProvider(SubprocessProvider):
             exe = ""
         if not exe:
             return "ok"           # нечем проверять — запуск раздачи сообщит no_exe
-        attempt = self.build_command(exe, snapshot)
+        log = get_logger(self.SOURCE_NAME)
+        try:
+            attempt = self.build_command(exe, snapshot)
+        except ValueError:
+            # Старая запись со «ссылкой-опцией», SOCKS в опциях — проверить
+            # нечем; запуск раздачи сообщил бы то же самое.
+            log.warning("Seed content check: command refused", exc_info=True)
+            return "unchecked"
         argv = [*attempt.argv[:-1], "--check-integrity=true", "--hash-check-only=true",
                 attempt.argv[-1]]
+        # Корень результата — сама папка загрузки (результат из нескольких
+        # элементов): новый пустой файл в ней может быть чужим (браузер начал
+        # загрузку) — его не трогаем.
+        whole_folder = (os.path.normcase(os.path.abspath(content_root))
+                        == os.path.normcase(os.path.abspath(safe_str(snapshot.download_path))))
         before, size = await asyncio.to_thread(_tree_snapshot, content_root)
         control = content_root.rstrip("\\/") + ".aria2"
         had_control = await asyncio.to_thread(os.path.exists, control)
-        timeout = self.SEED_CHECK_BASE_TIMEOUT + size / self.SEED_CHECK_BYTES_PER_SECOND
+        local = not urlsplit(snapshot.url).scheme or len(urlsplit(snapshot.url).scheme) == 1
+        timeout = ((self.SEED_CHECK_LOCAL_TIMEOUT if local else self.SEED_CHECK_METADATA_TIMEOUT)
+                   + size / self.SEED_CHECK_BYTES_PER_SECOND)
         try:
             result = await run_process(argv, timeout=timeout, env=self._resolver.process_env())
+        except (OSError, ValueError):
+            log.warning("Seed content check could not start", exc_info=True)
+            return "unchecked"
         finally:
-            await asyncio.to_thread(_remove_new_empty, content_root, before)
+            if not whole_folder:
+                await asyncio.to_thread(_remove_new_empty, content_root, before)
             if not had_control:
                 await asyncio.to_thread(_remove_quietly, control)
         if result.timed_out:
-            get_logger(self.SOURCE_NAME).warning("Seed content check timed out after %.0fs",
-                                                 timeout)
+            log.warning("Seed content check timed out after %.0fs", timeout)
             return "unchecked"
         if result.returncode == 0:
             return "ok"
         text = _decode_cli_output(result.output)
-        get_logger(self.SOURCE_NAME).warning("Seed content check failed (code %s): %s",
-                                             result.returncode, redact_url(text[-500:]))
+        log.warning("Seed content check failed (code %s): %s",
+                    result.returncode, redact_url(text[-500:]))
         return "changed" if re.search(r"\|ERR\s*\|", text) else "unchecked"
 
     @classmethod
