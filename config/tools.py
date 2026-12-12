@@ -261,6 +261,12 @@ class ParamCookies:
     browser: str  = "none"
     flag:    str  = "--cookies-from-browser"
 
+    @property
+    def active(self) -> bool:
+        """Куки берутся, только если включены И выбран браузер. Выбор
+        пользователя (state) хранится и без браузера — вернётся с ним."""
+        return self.state and bool(self.browser) and self.browser != "none"
+
     def to_dict(self) -> Dict[str, Any]:
         return {"state": self.state, "browser": self.browser, "flag": self.flag}
 

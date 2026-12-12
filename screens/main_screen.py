@@ -222,13 +222,14 @@ class MainScreen(ThemeTarget, I18nTarget):
     def update_cookies_ui(self) -> None:
         """Привести переключатель cookies в соответствие с выбранным браузером.
 
-        Источник истины — state (p.cookies.browser), а не виджет другого экрана.
+        Источник истины — state (p.cookies), а не виджет другого экрана; правило
+        «активны» — у домена (ParamCookies.active): экран его только показывает.
         Вызывается при инициализации, по CookiesChangedEvent и при смене языка."""
         s       = self._s()
-        browser = self._state.ytdlp.parameters.cookies.browser
+        cookies = self._state.ytdlp.parameters.cookies
+        browser = cookies.browser
+        self.cookies_enabled_switch.value = cookies.active
         if not browser or browser == "none":
-            self.cookies_enabled_switch.value    = False
-            self._state.ytdlp.parameters.cookies.state = False   # браузер не выбран — нечего включать
             self.cookies_enabled_switch.disabled = True
             self.cookies_enabled_switch.label    = s.cookies_switch_off
         else:
@@ -390,7 +391,7 @@ class MainScreen(ThemeTarget, I18nTarget):
     def sync_from_state(self) -> None:
         p = self._state.ytdlp.parameters
         self.audio_only_switch.value      = p.audio_only.state
-        self.cookies_enabled_switch.value = p.cookies.state
+        self.cookies_enabled_switch.value = p.cookies.active
         self.downloader_dropdown.value    = self._selected_tool()
         self.quality_dropdown.value       = p.quality.value
         self.quality_dropdown.disabled    = p.audio_only.state

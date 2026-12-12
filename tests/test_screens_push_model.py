@@ -352,3 +352,19 @@ def test_download_button_follows_free_slots(svc, monkeypatch, event):
     full[0] = False
     svc.bus.emit(event())
     assert screen.download_btn.disabled is False
+
+
+def test_main_screen_does_not_change_cookies_state(svc):
+    """Экран только показывает правило (переключатель выключен и недоступен
+    без браузера) и не пишет state (план 3, шаг 9.2)."""
+    c = svc.state.ytdlp.parameters.cookies
+    c.state, c.browser = True, "none"
+    screen = _main(svc)
+    screen.update_cookies_ui()
+    assert c.state is True
+    assert screen.cookies_enabled_switch.value is False
+    assert screen.cookies_enabled_switch.disabled is True
+    c.browser = "firefox"
+    screen.update_cookies_ui()
+    assert screen.cookies_enabled_switch.value is True
+    assert screen.cookies_enabled_switch.disabled is False

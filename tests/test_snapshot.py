@@ -99,3 +99,17 @@ def test_with_live_takes_current_proxy_and_cookies_only():
     assert live.proxy_url == "http://new:1"
     assert (live.options.cookies_enabled, live.options.cookies_browser) == (True, "edge")
     assert live.options.audio_only is True
+
+
+def test_cookies_are_active_only_with_a_browser():
+    """«Куки активны» = включены и браузер выбран — правило домена, а не
+    экрана (план 3, шаг 9.2): без браузера снимок их не берёт и тег не ставит."""
+    st = AppState()
+    c = st.ytdlp.parameters.cookies
+    c.state, c.browser = True, "none"
+    assert c.active is False
+    options = YtDlpOptions.from_state(st)
+    assert options.cookies_enabled is False and "tag_cookies" not in options.tags()
+    assert YtDlpOptions().with_live(st).cookies_enabled is False
+    c.browser = "firefox"
+    assert c.active is True and YtDlpOptions.from_state(st).cookies_enabled is True

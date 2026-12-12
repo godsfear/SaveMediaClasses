@@ -353,7 +353,7 @@ class YtDlpOptions(ProviderOptions):
     def from_state(cls, state: "AppState") -> "YtDlpOptions":
         p = state.ytdlp.parameters
         return cls(
-            cookies_enabled=p.cookies.state,
+            cookies_enabled=p.cookies.active,
             cookies_browser=p.cookies.browser,
             playlist_enabled=p.playlist.state,
             embed_metadata=p.embed_metadata.state,
@@ -379,7 +379,7 @@ class YtDlpOptions(ProviderOptions):
         # После сбоя «войдите в аккаунт» пользователь включает cookies — повтор
         # должен их взять; на частичные файлы они не влияют.
         c = state.ytdlp.parameters.cookies
-        return replace(self, cookies_enabled=c.state, cookies_browser=c.browser,
+        return replace(self, cookies_enabled=c.active, cookies_browser=c.browser,
                        cookies_flag=c.flag)
 
     def tags(self) -> list[str]:
