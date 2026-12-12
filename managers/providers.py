@@ -15,6 +15,7 @@ DownloadProvider (ABC) — контракт одного загрузчика; �
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import functools
 import locale
@@ -275,6 +276,12 @@ class DownloadProvider(ABC):
                               meta_timeout: float = 20.0) -> tuple[bytes, dict]:
         """(JPEG-байты превью, метаданные) — у провайдеров с SUPPORTS_METADATA."""
         return b"", {}
+
+    async def check_seed_content(self, snapshot: DownloadSnapshot, content_root: str) -> str:
+        """Перед раздачей: цел ли контент на диске — без записи в него.
+        "ok" | "changed" (неполный или изменённый) | "unchecked" (проверить не
+        удалось). Провайдер без проверки — "ok"."""
+        return "ok"
 
 
 # ── Общая база: запуск/останов внешнего процесса ──────────────────────────────
@@ -902,6 +909,48 @@ class Aria2cProvider(SubprocessProvider):
         except OSError:
             pass  # не пуста (другие докачки) — так и задумано
 
+    # Проверка перед раздачей: ожидание метаданных magnet + хеширование
+    # (с запасом на медленный диск — 50 МБ/с).
+    SEED_CHECK_BASE_TIMEOUT = 120.0
+    SEED_CHECK_BYTES_PER_SECOND = 50e6
+
+    async def check_seed_content(self, snapshot: DownloadSnapshot, content_root: str) -> str:
+        """Раздача идёт с --check-integrity: недостающее aria2c докачал бы, а
+        изменённое (теги, правка) — перезаписал бы исходными данными. Поэтому
+        до раздачи — отдельный запуск с --hash-check-only (проверено на aria2c
+        1.37.0: цел — код 0 и «OK», удалён или изменён файл — код 1 и «ERR»,
+        данные не трогаются). Пустые файлы, которые aria2c при этом создаёт
+        на месте удалённых, и его контрольный <контент>.aria2 рядом убираются."""
+        try:
+            exe = self.resolve_exe()
+        except Exception:
+            exe = ""
+        if not exe:
+            return "ok"           # нечем проверять — запуск раздачи сообщит no_exe
+        attempt = self.build_command(exe, snapshot)
+        argv = [*attempt.argv[:-1], "--check-integrity=true", "--hash-check-only=true",
+                attempt.argv[-1]]
+        before, size = await asyncio.to_thread(_tree_snapshot, content_root)
+        control = content_root.rstrip("\\/") + ".aria2"
+        had_control = await asyncio.to_thread(os.path.exists, control)
+        timeout = self.SEED_CHECK_BASE_TIMEOUT + size / self.SEED_CHECK_BYTES_PER_SECOND
+        try:
+            result = await run_process(argv, timeout=timeout, env=self._resolver.process_env())
+        finally:
+            await asyncio.to_thread(_remove_new_empty, content_root, before)
+            if not had_control:
+                await asyncio.to_thread(_remove_quietly, control)
+        if result.timed_out:
+            get_logger(self.SOURCE_NAME).warning("Seed content check timed out after %.0fs",
+                                                 timeout)
+            return "unchecked"
+        if result.returncode == 0:
+            return "ok"
+        text = _decode_cli_output(result.output)
+        get_logger(self.SOURCE_NAME).warning("Seed content check failed (code %s): %s",
+                                             result.returncode, redact_url(text[-500:]))
+        return "changed" if re.search(r"\|ERR\s*\|", text) else "unchecked"
+
     @classmethod
     def seed_dir(cls, download_path: str, file_path: str) -> str:
         """--dir для раздачи: aria2 ищет в ней контент по имени из торрента.
@@ -1200,6 +1249,44 @@ def _free_dir(base: str) -> str:
     while os.path.exists(f"{base} ({n})"):
         n += 1
     return f"{base} ({n})"
+
+
+def _tree_snapshot(root: str) -> tuple[set[str], int]:
+    """Пути (файлы и папки) под root и их общий размер; root — файл или папка."""
+    if os.path.isfile(root):
+        return {root}, os.path.getsize(root)
+    paths, size = set(), 0
+    for folder, dirs, files in os.walk(root):
+        paths.add(folder)
+        for name in files:
+            path = os.path.join(folder, name)
+            paths.add(path)
+            try:
+                size += os.path.getsize(path)
+            except OSError:
+                pass
+    return paths, size
+
+
+def _remove_new_empty(root: str, before: set[str]) -> None:
+    """Убрать то, что появилось под root после снимка и пусто: aria2c при
+    проверке создаёт файлы нулевой длины на месте удалённых."""
+    after, _ = _tree_snapshot(root) if os.path.exists(root) else (set(), 0)
+    for path in sorted(after - before, key=len, reverse=True):   # файлы раньше папок
+        try:
+            if os.path.isfile(path) and os.path.getsize(path) == 0:
+                os.remove(path)
+            elif os.path.isdir(path):
+                os.rmdir(path)
+        except OSError:
+            pass
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass   # не создан — так и есть
 
 
 def _dir_size(path: str) -> int:

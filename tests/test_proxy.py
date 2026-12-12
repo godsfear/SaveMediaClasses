@@ -194,10 +194,10 @@ def test_seed_uses_current_proxy_not_the_one_saved_with_download(content):
     orch, _ = make_orch(dm=dm, state=AppState(proxy_enabled=True,
                                               proxy_address="http://10.0.0.1:3128"))
 
-    outcome = orch.seed(_torrent_record({"proxy_enabled": True,
+    outcome = asyncio.run(orch.seed(_torrent_record({"proxy_enabled": True,
                                          "proxy_address": "socks5://old:1080",
                                          "download_path": str(content.parent.parent)},
-                                        content))
+                                        content)))
 
     assert outcome.status == "started"
     [(snapshot, tool)] = dm.added
@@ -213,14 +213,14 @@ def test_seed_of_unknown_source_goes_to_a_seeding_provider(content):
     orch, _ = make_orch(dm=dm)
     rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
     rec.source = "old-tool"
-    assert orch.seed(rec).status == "started"
+    assert asyncio.run(orch.seed(rec)).status == "started"
     assert [tool for _, tool in dm.added] == ["aria2c"]
 
 
 def test_seed_refused_with_socks_proxy(content):
     dm = FakeDM()
     orch, _ = make_orch(dm=dm, state=_socks_state())
-    assert orch.seed(_torrent_record({}, content)).status == "proxy_unsupported"
+    assert asyncio.run(orch.seed(_torrent_record({}, content))).status == "proxy_unsupported"
     assert dm.added == []
 
 
@@ -231,7 +231,7 @@ def test_seed_without_content_on_disk_is_refused(tmp_path, file_path):
     dm = FakeDM()
     orch, _ = make_orch(dm=dm)
     rec = _torrent_record({}, tmp_path / file_path if file_path else "")
-    assert orch.seed(rec).status == "content_missing"
+    assert asyncio.run(orch.seed(rec)).status == "content_missing"
     assert dm.added == []
 
 
@@ -274,8 +274,8 @@ def test_second_seed_of_the_same_record_is_refused(content):
     dm = FakeDM()
     orch, _ = make_orch(dm=dm)
     rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
-    assert orch.seed(rec).status == "started"
-    assert orch.seed(rec).status == "already_active"
+    assert asyncio.run(orch.seed(rec)).status == "started"
+    assert asyncio.run(orch.seed(rec)).status == "already_active"
     assert len(dm.added) == 1
 
 
@@ -294,3 +294,86 @@ def test_one_proxy_rule_for_settings_and_snapshots(enabled, address, expected):
     snap = DownloadSnapshot("https://x", proxy_enabled=enabled, proxy_address=address)
     assert proxy_url(enabled, address) == state.effective_proxy() == snap.proxy_url == expected
     assert ("tag_proxy" in snap.tags()) == (expected is not None)
+
+
+# ── Раздача не перезаписывает файлы (план 4, шаг 10.6) ────────────────────────
+
+@pytest.mark.parametrize("verdict, status", [
+    ("changed", "content_changed"), ("unchecked", "seed_unchecked"), ("ok", "started")])
+def test_seed_starts_only_after_the_content_check_passes(content, monkeypatch, verdict, status):
+    """С --check-integrity aria2c докачал бы недостающее и перезаписал бы
+    изменённое: раздача — только если проверка без записи подтвердила, что
+    файлы целы (проверено на aria2c 1.37.0: --hash-check-only)."""
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm)
+    checked = []
+
+    async def check(self, snapshot, content_root):
+        checked.append((snapshot.seed, content_root))
+        return verdict
+
+    monkeypatch.setattr(Aria2cProvider, "check_seed_content", check)
+    rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
+    outcome = asyncio.run(orch.seed(rec))
+    assert outcome.status == status and checked == [(True, str(content))]
+    assert len(dm.added) == (1 if verdict == "ok" else 0)
+    if verdict != "ok":
+        assert outcome.msg().key == {"changed": "seed_content_changed",
+                                     "unchecked": "seed_unchecked"}[verdict]
+
+
+def test_second_seed_click_during_the_check_is_refused(content, monkeypatch):
+    """Двойной клик, пока идёт проверка: вторая раздача не стартует."""
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm)
+    rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
+
+    async def check(self, snapshot, content_root):
+        await asyncio.sleep(0.05)
+        return "ok"
+
+    monkeypatch.setattr(Aria2cProvider, "check_seed_content", check)
+
+    async def both():
+        return await asyncio.gather(orch.seed(rec), orch.seed(rec))
+
+    first, second = asyncio.run(both())
+    assert {first.status, second.status} == {"started", "already_active"}
+    assert len(dm.added) == 1
+
+
+@pytest.mark.parametrize("rc, output, timed_out, verdict", [
+    (0, b"709988|OK  |       0B/s|C:/dl/Album/a.bin (1more)", False, "ok"),
+    (1, b"f8a339|ERR |       0B/s|C:/dl/Album/a.bin (1more)", False, "changed"),
+    (6, b"network problem", False, "unchecked"),
+    (None, b"", True, "unchecked"),
+], ids=["intact", "changed", "network", "timeout"])
+def test_aria2c_seed_check_reads_the_hash_check_result(tmp_path, monkeypatch, rc, output,
+                                                       timed_out, verdict):
+    """Проверка — отдельный запуск с --hash-check-only (ничего не скачивает и
+    не перезаписывает); пустые файлы, которые aria2c создаёт на месте
+    удалённых, убираются."""
+    import managers.providers as providers_module
+    from managers.infra.process import ProcessResult
+    root = tmp_path / "Album"
+    root.mkdir()
+    (root / "a.bin").write_bytes(b"data")
+    seen = []
+
+    async def run_process(argv, *, timeout, env):
+        seen.append(argv)
+        (root / "b.bin").write_bytes(b"")              # так aria2c ведёт себя на деле:
+        (tmp_path / "Album.aria2").write_bytes(b"ctl")  # пустой файл и контрольный рядом
+        return ProcessResult(rc, output, timed_out)
+
+    monkeypatch.setattr(providers_module, "run_process", run_process)
+    provider = Aria2cProvider(SimpleNamespace(), SimpleNamespace(
+        resolve=lambda name: SimpleNamespace(path="C:/tools/aria2c.exe"),
+        process_env=lambda: {}))
+    snap = DownloadSnapshot("magnet:?xt=urn:btih:abc", download_path=str(tmp_path), seed=True)
+    assert asyncio.run(provider.check_seed_content(snap, str(root))) == verdict
+    [argv] = seen
+    assert "--hash-check-only=true" in argv and "--check-integrity=true" in argv
+    assert argv[-1] == "magnet:?xt=urn:btih:abc"
+    assert sorted(p.name for p in root.iterdir()) == ["a.bin"]   # созданный пустой — убран
+    assert not (tmp_path / "Album.aria2").exists()

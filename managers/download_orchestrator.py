@@ -82,6 +82,8 @@ class SubmitOutcome:
                                         tool=self.tool or "yt-dlp"),
             "proxy_unsupported": Msg.of("err_proxy_unsupported", "error", tool=self.tool),
             "content_missing":   Msg.of("seed_content_missing", "warning"),
+            "content_changed":   Msg.of("seed_content_changed", "warning"),
+            "seed_unchecked":    Msg.of("seed_unchecked", "warning"),
             "no_seeder":         Msg.of("seed_no_seeder", "warning"),
             "app_installing":    Msg.of("err_app_installing", "warning"),
             "cleaning_temp":     Msg.of("err_cleaning_temp", "warning"),
@@ -104,6 +106,8 @@ class DownloadOrchestrator:
         # Идёт очистка временных папок (в потоке): новая загрузка могла бы
         # лечь в папку, которую очистка уже собралась удалить.
         self._cleaning    = False
+        # Записи, чей контент сейчас проверяется перед раздачей (двойной клик).
+        self._seed_checks: set[str] = set()
         self._bus         = bus
         self._state       = state
         self._dm          = dm
@@ -330,11 +334,13 @@ class DownloadOrchestrator:
 
     # ── Раздача ───────────────────────────────────────────────────────────────
 
-    def seed(self, rec: "DownloadRecord") -> SubmitOutcome:
+    async def seed(self, rec: "DownloadRecord") -> SubmitOutcome:
         """Запустить раздачу скачанного торрента фоном с тем же task_id (запись
         перейдёт в 'seeding'). Снимок — из params, но прокси/cookies текущие
         (как у повтора); контент ищется там, где он реально лежит (при конфликте
-        имён — «name (N)»), а не в исходной папке загрузки."""
+        имён — «name (N)»), а не в исходной папке загрузки. Перед стартом —
+        проверка, что контент цел (провайдер, без записи): иначе раздача
+        докачала бы недостающее и перезаписала бы изменённое."""
         # Раздаёт тот, кто умеет (запись могла прийти от неизвестного/другого
         # провайдера): загрузчик без раздачи просто скачал бы ссылку заново.
         if self._installing():
@@ -345,11 +351,11 @@ class DownloadOrchestrator:
             return SubmitOutcome("no_seeder")
         # Двойной «Раздать»: второй процесс с тем же task_id заменил бы первый в
         # менеджере — тот раздавал бы без кнопки «стоп» до выхода.
-        if self._dm.is_active(rec.task_id):
+        if self._dm.is_active(rec.task_id) or rec.task_id in self._seed_checks:
             return SubmitOutcome("already_active", task_id=rec.task_id, tool=tool)
         # Контента нет на диске (удалён, перемещён): с проверкой целостности
         # aria2c молча скачал бы торрент заново целиком — без карточки и слота.
-        if not rec.file_path or not os.path.exists(rec.file_path):
+        if not rec.file_path or not await asyncio.to_thread(os.path.exists, rec.file_path):
             return SubmitOutcome("content_missing", tool=tool)
         provider = self._providers.get(tool)
         snapshot = DownloadSnapshot.from_params(
@@ -358,6 +364,24 @@ class DownloadOrchestrator:
             snapshot.download_path, rec.file_path))
         if not provider.supports_proxy(snapshot.proxy_url):
             return SubmitOutcome("proxy_unsupported", tool=tool)
+        if rec.task_id in self._seed_checks:      # двойной клик во время проверки
+            return SubmitOutcome("already_active", task_id=rec.task_id, tool=tool)
+        self._seed_checks.add(rec.task_id)
+        self._bus.emit(StatusMessageEvent(Msg.of("seed_checking")))
+        try:
+            verdict = await self._providers.create(tool).check_seed_content(
+                snapshot, rec.file_path)
+        finally:
+            self._seed_checks.discard(rec.task_id)
+        if verdict == "changed":
+            return SubmitOutcome("content_changed", tool=tool)
+        if verdict == "unchecked":
+            return SubmitOutcome("seed_unchecked", tool=tool)
+        # Пока шла проверка, могли начать установку обновления или раздачу.
+        if self._installing():
+            return SubmitOutcome("app_installing")
+        if self._dm.is_active(rec.task_id):
+            return SubmitOutcome("already_active", task_id=rec.task_id, tool=tool)
         if self._dm.add(snapshot, provider_key=tool, task_id=rec.task_id) is None:
             return SubmitOutcome("no_exe", tool=tool)
         return SubmitOutcome("started", task_id=rec.task_id, tool=tool)

@@ -71,7 +71,7 @@ def test_seed_without_a_seeding_provider_names_no_tool():
     orch._providers = ProviderRegistry(None, classes=[YtDlpProvider])
     rec = DownloadRecord(task_id="t1", url="magnet:?xt=urn:btih:a", source="aria2c",
                          file_path="C:/x")
-    assert orch.seed(rec).status == "no_seeder"
+    assert asyncio.run(orch.seed(rec)).status == "no_seeder"
 
 
 def test_start_anyway_skips_duplicate_check():

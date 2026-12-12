@@ -416,7 +416,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
                 icon=ft.Icons.UPLOAD_ROUNDED, icon_color=run_c, icon_size=16,
                 tooltip=s.seed_no_path if acts.seed_needs_path else s.btn_seed,
                 disabled=acts.seed_needs_path,
-                on_click=lambda _, r=rec: self._seed_start(r),
+                on_click=lambda _, r=rec: self._page.run_task(self._seed_start, r),
             )
         else:
             btn_seed = None
@@ -543,10 +543,11 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             params=rec.params, title=title,
         ))
 
-    def _seed_start(self, rec: DownloadRecord) -> None:
-        """Запустить раздачу фоном (оркестратор). Карточки на главном экране
-        нет — статусом управляет эта кнопка, отказ — строкой статуса."""
-        outcome = self._downloads.seed(rec)
+    async def _seed_start(self, rec: DownloadRecord) -> None:
+        """Запустить раздачу фоном (оркестратор: сначала проверка контента).
+        Карточки на главном экране нет — статусом управляет эта кнопка, отказ —
+        строкой статуса."""
+        outcome = await self._downloads.seed(rec)
         # Повторный клик по уже раздающейся записи — просто обновить список.
         if outcome.status != "already_active" and (msg := outcome.msg()) is not None:
             self._bus.emit(StatusMessageEvent(msg))

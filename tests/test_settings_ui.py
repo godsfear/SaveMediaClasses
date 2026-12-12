@@ -190,7 +190,10 @@ def _history(ui, rec, monkeypatch, seed_outcome=None):
                               delete_record=lambda tid: deleted.append(tid))
     deleted = []
     if seed_outcome is not None:
-        monkeypatch.setattr(ui.svc.downloads, "seed", lambda r: seed_outcome)
+        async def seed(rec):
+            return seed_outcome
+
+        monkeypatch.setattr(ui.svc.downloads, "seed", seed)
     screen = HistoryScreen(ui.page, state=ui.svc.state, bus=ui.svc.bus,
                            downloads=ui.svc.downloads, history=history,
                            safe_update=lambda: None)
@@ -244,7 +247,7 @@ def test_cancel_cross_and_color_preview_have_their_own_tooltips(ui):
 def test_history_seed_refusal_is_reported(ui, monkeypatch):
     rec = _record("completed", content_hash="a", file_path="C:/x")
     screen, _ = _history(ui, rec, monkeypatch, SubmitOutcome("content_missing", tool="aria2c"))
-    screen._seed_start(rec)
+    asyncio.run(screen._seed_start(rec))
     [status] = [e for e in ui.events if isinstance(e, StatusMessageEvent)]
     assert status.msg.key == "seed_content_missing"
 
