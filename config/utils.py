@@ -9,16 +9,21 @@ import os
 from typing import Any, Dict
 
 
+def normalize_hex(value: object) -> str | None:
+    """Цвет темы в единой форме: 6 hex-знаков в верхнем регистре без «#»;
+    непригодное — None. Одна форма везде (config.json, палитра, ввод), иначе
+    сравнение с дефолтом и наборами расходится из-за регистра."""
+    h = safe_str(value).strip().lstrip("#").upper()
+    return h if len(h) == 6 and all(c in "0123456789ABCDEF" for c in h) else None
+
+
 def hex_to_flet(hex_str: str) -> str:
-    h = hex_str.strip().lstrip("#").upper()
-    if len(h) == 6 and all(c in "0123456789ABCDEF" for c in h):
-        return f"#{h}"
-    return "#FFFFFF"
+    h = normalize_hex(hex_str)
+    return f"#{h}" if h else "#FFFFFF"
 
 
 def is_valid_hex(value: str) -> bool:
-    h = value.strip().lstrip("#").upper()
-    return len(h) == 6 and all(c in "0123456789ABCDEF" for c in h)
+    return normalize_hex(value) is not None
 
 
 def download_display_name(url: str) -> str:
@@ -161,7 +166,8 @@ def normalize_proxy(raw: str) -> str:
     return f"{scheme}://{parts.netloc}"
 
 
-def dict_diff(current: Dict[str, Any], default: Dict[str, Any]) -> Dict[str, Any]:
+def dict_diff(current: Dict[str, Any], default: Dict[str, Any],
+              atomic: frozenset[str] | set[str] = frozenset()) -> Dict[str, Any]:
     """Что в current отличается от default (рекурсивно по словарям).
 
     Ключ, равный дефолту, опускается — так config.json хранит только выбор
@@ -169,16 +175,22 @@ def dict_diff(current: Dict[str, Any], default: Dict[str, Any]) -> Dict[str, Any
     from_dict дополняют недостающее дефолтами). Списки и прочие значения
     сравниваются целиком. Вложенный словарь, где нет какого-то ключа дефолта
     (удалённый аргумент в optional_args), пишется целиком: diff не умеет
-    выразить удаление, а слияние с дефолтом при чтении вернуло бы ключ."""
+    выразить удаление, а слияние с дефолтом при чтении вернуло бы ключ.
+    Словари под ключами atomic (читаются заменой, а не слиянием — optional_args)
+    пишутся целиком при любом отличии."""
     diff: Dict[str, Any] = {}
     for key, value in current.items():
         if key not in default:
             diff[key] = value
         elif isinstance(value, dict) and isinstance(default[key], dict):
+            if key in atomic:
+                if value != default[key]:
+                    diff[key] = value
+                continue
             if default[key].keys() - value.keys():
                 diff[key] = value
                 continue
-            nested = dict_diff(value, default[key])
+            nested = dict_diff(value, default[key], atomic)
             if nested:
                 diff[key] = nested
         elif value != default[key] or (isinstance(value, bool)

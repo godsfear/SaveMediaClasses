@@ -93,3 +93,19 @@ def test_version_state_roundtrip_and_has_version():
         assert VersionState.from_dict(state.to_dict()) == state
     assert VersionState("1.0").has_version
     assert not VersionState(VersionError.CALL_ERROR).has_version
+
+
+@pytest.mark.parametrize("tool_name", ["yt-dlp", "ffmpeg", "deno", "aria2c"])
+def test_cleared_tool_url_falls_back_to_the_default_right_away(tool_name):
+    """Стёртый в настройках адрес — дефолт сразу, а не только после перезапуска
+    (тогда его подставляет загрузка конфига) (план 3, шаг 8.8)."""
+    from dataclasses import replace
+
+    from managers.tool_registry import DEFAULT_TOOLS
+    from state import AppState
+    tool = next(t for t in DEFAULT_TOOLS if t.name == tool_name)
+    default = tool.default_config()
+    state = AppState()
+    state.tools[tool_name] = replace(default, version_url="", download_url="", release_url="")
+    assert tool.version_url(state) == (default.release_url or default.version_url) != ""
+    assert tool.download_url(state) == (default.release_url or default.download_url) != ""

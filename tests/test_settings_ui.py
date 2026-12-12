@@ -109,9 +109,9 @@ def test_color_row_accepts_hex_with_hash_and_rejects_garbage(ui):
 
 def test_color_row_palette_sample_sets_the_color(ui):
     row = _row(ui, "appbar_color")
-    row._apply("0D47A1")
-    assert ui.svc.state.theme.appbar_color.upper() == "0D47A1"
-    assert row._field.value == "0D47A1"
+    row._apply("1c1c1c")
+    assert ui.svc.state.theme.appbar_color == "1C1C1C"    # в состоянии — как везде, верхний
+    assert row._field.value == "1C1C1C"
 
 
 # ── Очистка временных папок ───────────────────────────────────────────────────

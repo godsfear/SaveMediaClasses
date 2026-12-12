@@ -81,3 +81,26 @@ def test_detect_without_data_prefers_writable_app_dir(tmp_path, monkeypatch):
     assert AppPaths._choose_data_dir(base) == base
     monkeypatch.setattr(AppPaths, "dir_writable", staticmethod(lambda p: p != base))
     assert AppPaths._choose_data_dir(base) == user
+
+
+def test_read_only_portable_data_is_copied_to_the_profile(tmp_path, monkeypatch):
+    """Портативная папка стала только для чтения (перенос в Program Files,
+    права): настройки и история копируются в профиль один раз, исходные
+    остаются, а старт сообщает, откуда и куда (план 3, шаг 8.8)."""
+    base, user = tmp_path / "app", tmp_path / "user"
+    base.mkdir()
+    for name, data in (("config.json", b"{}"), ("cache.json", b"{}"),
+                       ("savemedia.db", b"db"), ("savemedia.db-wal", b"wal")):
+        (base / name).write_bytes(data)
+    monkeypatch.setattr(AppPaths, "_flet_build_dir", staticmethod(lambda: base))
+    monkeypatch.setattr(AppPaths, "user_data_dir", staticmethod(lambda: user))
+    monkeypatch.setattr(AppPaths, "dir_writable", staticmethod(lambda p: p != base))
+
+    paths = AppPaths.detect()
+
+    assert paths.data_dir == user and paths.data_moved_from == base
+    assert sorted(p.name for p in user.iterdir()) == [
+        "cache.json", "config.json", "savemedia.db", "savemedia.db-wal"]
+    assert (user / "savemedia.db-wal").read_bytes() == b"wal"
+    assert (base / "config.json").exists()                      # исходные не трогаем
+    assert AppPaths.detect().data_moved_from is None            # второй раз — уже в профиле

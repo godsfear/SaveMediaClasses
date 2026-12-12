@@ -157,13 +157,15 @@ class BaseTool(abc.ABC):
 
     # ── Общие геттеры (раньше дублировались в каждом инструменте) ──────────────
 
+    # Стёртый в настройках адрес — дефолт спецификации сразу, как и после
+    # перезапуска (там его подставляет ToolConfig.from_dict).
     def version_url(self, state: "AppState") -> str:
-        cfg = self.cfg(state)
-        return cfg.release_url or cfg.version_url
+        cfg, spec = self.cfg(state), self.default_config()
+        return cfg.release_url or cfg.version_url or spec.release_url or spec.version_url
 
     def download_url(self, state: "AppState") -> str:
-        cfg = self.cfg(state)
-        return cfg.release_url or cfg.download_url
+        cfg, spec = self.cfg(state), self.default_config()
+        return cfg.release_url or cfg.download_url or spec.release_url or spec.download_url
 
     # ── Бинарники: единообразно для всех инструментов из cfg.binaries ──────────
 

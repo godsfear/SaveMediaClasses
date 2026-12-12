@@ -233,6 +233,17 @@ def test_dict_diff_keeps_only_changes_and_writes_incomplete_dicts_whole():
     assert dict_diff({"a": True}, {"a": 1}) == {"a": True}
 
 
+def test_atomic_dict_is_written_whole_when_a_group_is_added():
+    """optional_args читается заменой, а не слиянием с дефолтом: добавленная к
+    непустому дефолту группа в одиночку потеряла бы дефолтные (план 3, 8.8)."""
+    from config.utils import dict_diff
+    default = {"check": {"optional_args": {"proxy_url": ["--proxy", "{proxy_url}"]}}}
+    current = {"check": {"optional_args": {"proxy_url": ["--proxy", "{proxy_url}"],
+                                           "token": ["--token", "{token}"]}}}
+    assert dict_diff(current, default, atomic={"optional_args"}) == current
+    assert dict_diff(default, default, atomic={"optional_args"}) == {}
+
+
 def test_window_maximized_accepts_bool_strings():
     assert WindowConfig.from_dict({"maximized": "true"}).maximized is True
     assert WindowConfig.from_dict({"maximized": 1}).maximized is False
@@ -245,6 +256,11 @@ def test_timeouts_reject_infinity_and_strings():
 
 def test_theme_hex_is_uppercased_and_defaults_are_uppercase():
     assert ThemeConfig.from_dict({"bg_color": "abcdef"}).bg_color == "ABCDEF"
+    # Ручная правка: «#» снимается, мусор — дефолт, а не белый (план 3, 8.8).
+    assert ThemeConfig.from_dict({"bg_color": "#abcdef"}).bg_color == "ABCDEF"
+    assert ThemeConfig.from_dict({"bg_color": "red"}).bg_color == ThemeConfig().bg_color
+    from config.theme import PALETTE
+    assert all(c == c.upper() for c in PALETTE)
     for theme in (ThemeConfig.dark_default(), ThemeConfig.light_default()):
         assert all(v == v.upper() for v in theme.to_dict().values())
 
@@ -253,6 +269,12 @@ def test_hex_to_flet():
     assert hex_to_flet("aabbcc") == "#AABBCC"
     assert hex_to_flet("#AABBCC") == "#AABBCC"
     assert hex_to_flet("xyz") == "#FFFFFF"      # мусор → белый
+
+
+def test_normalize_hex():
+    from config.utils import normalize_hex
+    assert normalize_hex(" #00b4d8 ") == "00B4D8"
+    assert normalize_hex("00B4D") is None and normalize_hex(None) is None
 
 
 def test_is_valid_hex():

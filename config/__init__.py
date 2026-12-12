@@ -29,7 +29,7 @@ from config.constants import (
     COOKIE_BROWSERS,
 )
 from config.utils import (
-    hex_to_flet, is_valid_hex, download_display_name, magnet_btih,
+    hex_to_flet, is_valid_hex, normalize_hex, download_display_name, magnet_btih,
     normalize_proxy, PROXY_SCHEMES, dict_diff,
     parse_url_lines, safe_str, safe_int, safe_float, safe_bool, get_fallback_bool,
     redact_url,
@@ -63,7 +63,7 @@ __all__ = [
     "DEFAULT_YT_API_URL", "DEFAULT_YT_DOWNLOAD_URL", "DEFAULT_FFMPEG_VERSION_URL",
     "DEFAULT_FFMPEG_DOWNLOAD_URL", "DEFAULT_ARIA2_RELEASE_URL",
     "DEFAULT_DENO_RELEASE_URL", "DEFAULT_ARIA2_ARGS", "DEFAULT_ARIA2_PART_DIRNAME", "PART_DIRNAME",
-    "DEFAULT_ARIA2_SEED_ARGS", "COOKIE_BROWSERS", "hex_to_flet", "is_valid_hex",
+    "DEFAULT_ARIA2_SEED_ARGS", "COOKIE_BROWSERS", "hex_to_flet", "is_valid_hex", "normalize_hex",
     "download_display_name", "magnet_btih", "normalize_proxy", "PROXY_SCHEMES",
     "dict_diff", "parse_url_lines", "safe_str", "safe_int", "safe_float",
     "safe_bool", "get_fallback_bool", "redact_url", "ThemeConfig", "NamedTheme", "THEME_FIELDS", "THEME_GROUPS",

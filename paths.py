@@ -33,6 +33,9 @@ class AppPaths:
 
     app_dir: Path
     data_dir: Path | None = None
+    # Данные скопированы из этой папки (она стала только для чтения) — старт
+    # сообщает пользователю, где теперь его настройки и история.
+    data_moved_from: Path | None = None
 
     # ── Фабрика ───────────────────────────────────────────────────────────────
 
@@ -45,7 +48,9 @@ class AppPaths:
         установка инструментов работала там, где папка программы только на чтение.
         """
         base = cls._flet_build_dir() or Path(__file__).resolve().parent
-        return cls(app_dir=base, data_dir=cls._choose_data_dir(base))
+        data = cls._choose_data_dir(base)
+        moved = data != base and cls._copy_data(base, data)
+        return cls(app_dir=base, data_dir=data, data_moved_from=base if moved else None)
 
     @classmethod
     def _choose_data_dir(cls, base: Path) -> Path:
@@ -60,6 +65,28 @@ class AppPaths:
             if (candidate / "config.json").is_file() and cls.dir_writable(candidate):
                 return candidate
         return base if cls.dir_writable(base) else user
+
+    # Что переносится в профиль, когда портативная папка стала только для чтения.
+    _DATA_FILES = ("config.json", "cache.json", "savemedia.db", "savemedia.db-wal")
+
+    @classmethod
+    def _copy_data(cls, base: Path, target: Path) -> bool:
+        """Данные лежат в base, писать туда нельзя, а в target их ещё нет —
+        скопировать (один раз: дальше config.json уже в target). Исходные не
+        удаляем. Без копии пользователь видел бы пустые настройки и историю.
+        Копия не удалась — работаем с чистого листа, как раньше."""
+        if not (base / "config.json").is_file() or (target / "config.json").exists():
+            return False
+        import shutil
+        try:
+            target.mkdir(parents=True, exist_ok=True)
+            # config.json — последним: он признак «данные уже здесь».
+            for name in sorted(cls._DATA_FILES, key=lambda n: n == "config.json"):
+                if (base / name).is_file():
+                    shutil.copy2(base / name, target / name)
+        except OSError:
+            return False
+        return True
 
     @staticmethod
     def _flet_build_dir() -> "Path | None":

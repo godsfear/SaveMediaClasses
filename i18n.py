@@ -147,7 +147,8 @@ class Strings:
     config_newer_schema:     str = ""  # "{detail}" — путь к config.json
     config_save_failed:      str = ""  # "{detail}" — путь к config.json
     history_issue_title:     str = ""
-    history_reset:           str = ""  # "{detail}" — куда отложена испорченная база
+    history_reset:           str = ""
+    data_moved:              str = ""  # "{src}", "{dst}" — откуда и куда скопированы данные  # "{detail}" — куда отложена испорченная база
     history_unavailable:     str = ""  # "{detail}" — путь к базе
     tool_update_manual:      str = ""  # "install manually: {hint}" (non-Windows ffmpeg)
 

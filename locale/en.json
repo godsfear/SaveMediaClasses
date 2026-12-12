@@ -152,6 +152,7 @@
     "config_save_failed": "Could not save settings to {detail}: the file is read-only or used by another program. Changes made in this session will not be saved while the file is unavailable.",
     "history_issue_title": "Download history",
     "history_reset": "The download history file was damaged and has been set aside as {detail}. A new history has been started.",
+    "data_moved": "The program folder is not writable:\n{src}\n\nSettings and history have been copied to your user profile:\n{dst}\n\nThey are kept there from now on; the original files are untouched.",
     "history_unavailable": "The download history file {detail} is damaged and in use, so this session's history will not be saved. Close programs that hold it and restart SaveMedia.",
     "proxy_invalid": "Invalid proxy address. Use socks5://host:port or http://host:port",
     "proxy_required": "Enter the proxy address in Settings",

@@ -609,3 +609,28 @@ def test_known_write_failure_is_retried_without_pauses(mgr, monkeypatch):
     finally:
         os.chmod(mgr.config_file, stat.S_IWRITE | stat.S_IREAD)
     assert mgr.save(state) is True                         # снова доступен
+
+
+def test_unknown_keys_of_the_current_schema_survive_a_save(mgr):
+    """Ключ более нового выпуска той же схемы (или ручная правка) не пропадает
+    при сохранении; удалённый набор темы при этом не возвращается (план 3, 8.8)."""
+    _write(mgr, {"schema": 2, "future": {"x": 1},
+                 "settings": {"future_flag": True, "download_tool": "aria2c"},
+                 "theme": {"saved": {"mine": {"mode": "dark", "colors": {}}}}})
+    state = mgr.load()
+    assert state.download_tool == "aria2c" and "mine" in state.saved_themes
+    del state.saved_themes["mine"]
+    mgr.save(state)
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    assert saved["future"] == {"x": 1}
+    assert saved["settings"]["future_flag"] is True
+    assert saved["settings"]["download_tool"] == "aria2c"
+    assert "mine" not in saved.get("theme", {}).get("saved", {})
+    assert "mine" not in mgr.load().saved_themes
+
+
+def test_schema_1_keys_are_not_carried_over(mgr):
+    _write(mgr, {"settings": {"obsolete": 1}, "old_section": {}})
+    mgr.save(mgr.load())
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    assert "old_section" not in saved and "obsolete" not in saved.get("settings", {})

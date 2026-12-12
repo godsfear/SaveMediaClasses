@@ -137,6 +137,10 @@ class ConfigManager:
         self.load_issues: list[ConfigLoadIssue] = []
         self._save_blocked = False
         self._failed_paths: set = set()    # запись не удалась — повтор без пауз
+        # Ключи config.json текущей схемы, которых эта версия не знает (новый
+        # выпуск той же схемы, ручная правка): save() возвращает их на место.
+        self._unknown: dict[str, Any] = {}
+        self._unknown_settings: dict[str, Any] = {}
 
     # ── Загрузка ──────────────────────────────────────────────────────────────
 
@@ -148,6 +152,7 @@ class ConfigManager:
         """Читает config.json и возвращает заполненный AppState.
         При любой ошибке возвращает AppState с дефолтами."""
         defaults = self.defaults()
+        self._unknown, self._unknown_settings = {}, {}
         raw = self._read_raw()
         if raw is None:
             return defaults
@@ -165,6 +170,15 @@ class ConfigManager:
             self.load_issues.append(ConfigLoadIssue("newer_schema", str(self.config_file)))
 
         cfg = raw.get("settings", {}) if isinstance(raw.get("settings"), dict) else {}
+        if schema == CONFIG_SCHEMA:
+            # Только уровни с фиксированными ключами: в словарях с ключами
+            # пользователя (theme.saved, optional_args) «неизвестное» — это
+            # удалённое им, и запомнить его значило бы вернуть удалённое.
+            known = self._serialize(defaults)
+            self._unknown = {k: v for k, v in raw.items()
+                             if k not in known and k != "schema"}
+            self._unknown_settings = {k: v for k, v in cfg.items()
+                                      if k not in known["settings"]}
         settings = settings_from_dict(cfg, defaults)
         raw_proxy = settings["proxy_address"]
         try:
@@ -288,11 +302,14 @@ class ConfigManager:
             self._log.warning("Config not saved: %s is unreadable or from a newer version",
                               self.config_file)
             return True
-        diff = dict_diff(self._serialize(state), self._serialize(self.defaults()))
+        diff = dict_diff(self._serialize(state), self._serialize(self.defaults()),
+                         atomic={"optional_args"})
+        if self._unknown_settings:
+            diff["settings"] = {**self._unknown_settings, **diff.get("settings", {})}
         # Язык — всегда: его дефолт зависит от языка ОС, и выбор, совпавший с
         # ним, иначе не сохранился бы (смена языка Windows меняла бы и наш).
-        return self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **diff,
-                                                   "language": state.language})
+        return self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **self._unknown,
+                                                   **diff, "language": state.language})
 
     def load_cache(self) -> RuntimeCache:
         """cache.json → RuntimeCache. Нет файла — кэш из конфига схемы 1 (если

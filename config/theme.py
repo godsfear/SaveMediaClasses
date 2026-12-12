@@ -7,7 +7,7 @@ config/theme.py — оформление: семантические токен�
 from dataclasses import dataclass, field, fields
 from typing import Any, Dict
 
-from config.utils import hex_to_flet, safe_str
+from config.utils import hex_to_flet, normalize_hex, safe_str
 
 
 @dataclass
@@ -51,13 +51,13 @@ class ThemeConfig:
 
     @staticmethod
     def from_dict(d: Dict[str, str], defaults: "ThemeConfig | None" = None) -> "ThemeConfig":
-        """Мягкая миграция: отсутствующие/пустые ключи берутся из defaults —
-        палитры ТОГО ЖЕ режима (для светлой — light_default: тёмный дефолт в
-        светлой палитре давал бы светлый текст на светлом фоне)."""
+        """Мягкая миграция: отсутствующие, пустые и непригодные ключи берутся из
+        defaults — палитры ТОГО ЖЕ режима (для светлой — light_default: тёмный
+        дефолт в светлой палитре давал бы светлый текст на светлом фоне)."""
         defaults = defaults or ThemeConfig()
         d = d if isinstance(d, dict) else {}
         return ThemeConfig(**{
-            f.name: (safe_str(d.get(f.name)).upper() or getattr(defaults, f.name))
+            f.name: (normalize_hex(d.get(f.name)) or getattr(defaults, f.name))
             for f in fields(ThemeConfig)
         })
 
@@ -140,7 +140,7 @@ PALETTE = [
     "EF9A9A","F48FB1","CE93D8","B39DDB","90CAF9","80DEEA",
     "A5D6A7","FFE082","FFCC80","FF8A65","BCAAA4","EEEEEE",
     "00B4D8","00FF87","FF6B6B","FFD166","06D6A0","118AB2",
-    "1c1c1c","161616","0d0d0d","1A237E","B71C1C","1B5E20",
+    "1C1C1C","161616","0D0D0D","1A237E","B71C1C","1B5E20",
 ]
 
 

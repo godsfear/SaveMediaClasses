@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Callable
 
 import flet as ft
 
-from config import PALETTE, hex_to_flet, is_valid_hex, safe_str
+from config import PALETTE, hex_to_flet, normalize_hex
 from events import EventBus, SettingsChangedEvent, ThemeChangedEvent
 
 if TYPE_CHECKING:
@@ -43,7 +43,7 @@ class ColorRow:
             size=12, expand=True, color=ft.Colors.GREY_300,
         )), value=label_key)
         self._field = target.register_accents(ft.TextField(
-            value=current.upper().lstrip("#"),
+            value=normalize_hex(current) or current,
             width=100, border_radius=6, text_size=13,
             capitalization=ft.TextCapitalization.CHARACTERS,
             max_length=7,                       # вставка «#RRGGBB» не обрезается
@@ -81,8 +81,9 @@ class ColorRow:
 
     def _apply(self, hex_val: str) -> None:
         """Клик по образцу палитры — применить цвет и скрыть палитру."""
+        hex_val = normalize_hex(hex_val) or getattr(self._state.theme, self.field_key)
         setattr(self._state.theme, self.field_key, hex_val)
-        self._field.value        = hex_val.upper()
+        self._field.value        = hex_val
         self._field.border_color = None
         self._preview.bgcolor    = hex_to_flet(hex_val)
         self._palette.visible    = False
@@ -90,8 +91,8 @@ class ColorRow:
         self._bus.emit(SettingsChangedEvent())
 
     def _on_field_change(self, _e) -> None:
-        val = safe_str(self._field.value).strip().lstrip("#").upper()
-        if is_valid_hex(val):
+        val = normalize_hex(self._field.value)
+        if val:
             setattr(self._state.theme, self.field_key, val)
             self._preview.bgcolor    = hex_to_flet(val)
             self._field.border_color = None
@@ -111,6 +112,6 @@ class ColorRow:
     def refresh(self) -> None:
         """Перечитать цвет из состояния — после reset / смены режима / применения набора."""
         val = getattr(self._state.theme, self.field_key)
-        self._field.value        = val.upper().lstrip("#")
+        self._field.value        = normalize_hex(val) or val
         self._field.border_color = None
         self._preview.bgcolor    = hex_to_flet(val)

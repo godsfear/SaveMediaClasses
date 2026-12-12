@@ -231,6 +231,11 @@ class SaveMediaApp:
             s = Locale.load(svc.state.language)
             nav_ctrl.show_notice(s.config_issue_title, "\n\n".join(
                 s.fmt(f"config_{issue.kind}", detail=issue.detail) for issue in issues))
+        # Папка программы стала только для чтения — данные скопированы в профиль.
+        if svc.paths.data_moved_from is not None:
+            s = Locale.load(svc.state.language)
+            nav_ctrl.show_notice(s.config_issue_title, s.fmt(
+                "data_moved", src=svc.paths.data_moved_from, dst=svc.paths.data_dir))
         # История загрузок была повреждена — отложена, начата новая.
         if svc.db.load_issue is not None:
             kind, detail = svc.db.load_issue
