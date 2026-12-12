@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Protocol
 
 from app_logging import get_logger
+from managers.infra.backup import aside_path
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
     ToolingConfig,
@@ -82,7 +83,7 @@ def _registry_tool_defaults() -> Dict[str, ToolConfig]:
 class ConfigLoadIssue:
     """Что пошло не так при загрузке — чтобы сообщить пользователю.
 
-    kind="broken"        — файл не разобран и отложен в detail (*.broken-<время>);
+    kind="broken"        — файл не разобран и отложен в detail (backup/*.broken-<время>);
                            загружены дефолты, сохранение работает.
     kind="unreadable"    — файл есть, но прочитать его не удалось (detail — он сам);
                            загружены дефолты, сохранение ЗАБЛОКИРОВАНО, чтобы не
@@ -474,10 +475,10 @@ class ConfigManager:
         return data
 
     def _quarantine(self) -> None:
-        """Отложить непригодный файл рядом (*.broken-<время>) для разбора/восстановления."""
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        broken = f"{self.config_file}.broken-{stamp}"
+        """Отложить непригодный файл в backup/ (config.json.broken-<время>) для
+        разбора/восстановления."""
         try:
+            broken = aside_path(str(self.config_file), "broken")
             os.replace(self.config_file, broken)
         except OSError:
             self._log.warning("Failed to move aside %s", self.config_file, exc_info=True)

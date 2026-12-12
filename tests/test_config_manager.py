@@ -722,3 +722,16 @@ def test_language_is_read_alone_for_the_already_running_message(tmp_path, conten
     if content is not None:
         path.write_text(content, encoding="utf-8")
     assert ConfigManager.language_of(path) == expected
+
+
+def test_broken_config_is_moved_into_the_backup_folder(mgr):
+    """Отложенные файлы — в подпапке backup/ папки данных: рядом с exe их
+    упаковала бы локальная сборка и не видно, что это не рабочие файлы
+    (план 4, шаг 11.8; R82)."""
+    cfg = Path(mgr.config_file)
+    cfg.write_text("{broken", encoding="utf-8")
+    mgr.load()
+    [issue] = mgr.load_issues
+    broken = Path(issue.detail)
+    assert broken.parent == cfg.parent / "backup"
+    assert broken.name.startswith("config.json.broken-") and broken.exists()

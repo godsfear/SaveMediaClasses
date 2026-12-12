@@ -182,3 +182,12 @@ def test_default_download_folder_follows_a_moved_downloads_folder():
 def test_default_download_folder_falls_back_to_the_profile(monkeypatch):
     monkeypatch.setattr(paths_module.os, "name", "posix")
     assert paths_module.known_downloads_dir() == os.path.join(os.path.expanduser("~"), "Downloads")
+
+
+def test_local_build_does_not_pack_moved_aside_user_files():
+    """backup/ (испорченные config и база) — данные пользователя: локальная
+    сборка из рабочей папки их не упаковывает (R82)."""
+    root = Path(__file__).resolve().parent.parent
+    exclude = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))[
+        "tool"]["flet"]["app"]["exclude"]
+    assert "backup" in exclude

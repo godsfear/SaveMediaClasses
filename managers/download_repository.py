@@ -28,6 +28,7 @@ from contextlib import contextmanager
 from typing import Generator, List, Optional
 
 from app_logging import get_logger
+from managers.infra.backup import aside_path
 from managers.models import DownloadRecord
 from config import HISTORY_KEEP_DAYS_MAX, magnet_btih, redact_proxy, redact_url, safe_str
 from events import (
@@ -176,9 +177,8 @@ class DownloadRepository:
             if type(err) is not sqlite3.DatabaseError:
                 raise
             self._log.exception("History database is corrupt: %s", self._db_path)
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        backup = f"{self._db_path}.corrupt-{stamp}"
         try:
+            backup = aside_path(self._db_path, "corrupt")    # backup/ папки данных
             os.replace(self._db_path, backup)
         except OSError:
             # Отложить нельзя — история этой сессии во временной базе; файл

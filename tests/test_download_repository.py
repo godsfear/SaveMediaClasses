@@ -2,6 +2,7 @@
 
 import json
 import os
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -357,3 +358,15 @@ def test_migration_4_removes_proxy_passwords_from_old_records(tmp_path, bus):
     assert "s3cret" not in row[0] and "et@" not in row[1] and "et@" not in row[2]
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
     conn.close()
+
+
+def test_corrupt_history_is_moved_into_the_backup_folder(tmp_path, bus):
+    """Отложенная база — в backup/ папки данных (R82)."""
+    db = tmp_path / "savemedia.db"
+    db.write_bytes(b"this is not a database" * 100)
+    repo = DownloadRepository(db_path=db, bus=bus)
+    _kind, detail = repo.load_issue
+    moved = Path(detail)
+    assert moved.parent == tmp_path / "backup" and moved.name.startswith("savemedia.db.corrupt-")
+    assert moved.read_bytes() == b"this is not a database" * 100
+    repo.dispose()

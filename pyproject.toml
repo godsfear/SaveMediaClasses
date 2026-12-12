@@ -91,6 +91,7 @@ exclude = [
     "savemedia.log.1",
     "savemedia.log.2",
     "savemedia.log.3",
+    "backup",                   # отложенные испорченные config.json и база истории
 ]
 
 # Шаблон flet 0.86.5 прибивает jni 1.0.0, а новые jni_flutter (>=1.0.4+1) и

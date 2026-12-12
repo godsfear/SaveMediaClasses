@@ -58,12 +58,37 @@ instead: `%LOCALAPPDATA%\savemediaclasses` on Windows,
 
 These files are created on first run and are not part of the repository.
 
+If the program folder already holds your data but has become read-only (for
+example, an antivirus blocked writing), the app copies `config.json`,
+`cache.json` and the history to the per-user folder once and works there; the
+originals are kept. The copy remembers where it came from
+(`copied-from.txt`): when the program folder is writable again, whichever of
+the two is newer wins, so the app never silently rolls your settings and
+history back. If the newer data is in a folder that is still read-only, the
+app says so at startup and uses the older copy until writing is allowed.
+
+A `config.json` or history database that cannot be read is never overwritten:
+it is moved to the `backup` subfolder of the data folder
+(`config.json.broken-<time>`, `savemedia.db.corrupt-<time>`), and the app
+starts with defaults or an empty history and tells you where the file went.
+
+The default download folder is your Windows **Downloads** folder, including one
+you moved to another drive (Properties → Location).
+
 Self-update (About → install) replaces the program files in place and keeps
-your data. It saves a copy of every file it replaces and puts it back if
-copying fails; the app then starts the previous version and shows where the
-logs are (`%TEMP%\SaveMedia-update.log` for robocopy and
+your data. The download is checked against `SaveMedia_win64.zip.sha256` before
+anything is replaced. The code folders (`app`, `Lib`, `DLLs`, `site-packages`,
+`data`) are mirrored, so files removed in the new release do not linger;
+`tools/` and your data are left alone. It saves a copy of every file it
+replaces and puts it back if copying fails — or if the new version does not
+start within two minutes; the app then starts the previous version and shows
+where the logs are (`%TEMP%\SaveMedia-update.log` for robocopy and
 `%TEMP%\SaveMedia-update-transcript.log` for the installer). If the installer
 cannot start at all (for example, blocked by antivirus), the app stays open.
+If settings cannot be saved when the app closes (the file is read-only or
+locked), the app asks before closing without saving. Releases are published
+by hand after the build is checked, so the app only offers a release once it
+is public.
 
 `config.json` stores **only what you changed** (schema 2, since 1.3.0): anything
 you did not override — tool URLs, commands, timeouts, colours — follows the
