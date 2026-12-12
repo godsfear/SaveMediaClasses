@@ -85,14 +85,25 @@ def parse_url_lines(raw: str) -> list:
     return urls
 
 
-# Учётные данные в URL: «схема://логин:пароль@» → «схема://***@».
-_URL_CREDENTIALS = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s'\"]+@")
+# Учётные данные в URL: «схема://логин:пароль@» → «схема://***@». Userinfo —
+# до ПОСЛЕДНЕГО «@» в authority (до «/?#», пробела, кавычки): «@» в пароле
+# не обрывает маску на полпути.
+_URL_CREDENTIALS = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s'\"]*@")
 
 
 def redact_url(text: str) -> str:
     """Скрыть логин и пароль во всех URL текста (прокси в логе и истории:
     лог прикладывают к баг-репортам)."""
     return _URL_CREDENTIALS.sub(r"\1***@", text)
+
+
+def redact_proxy(address: str) -> str:
+    """Адрес прокси без логина и пароля — и со схемой, и без неё
+    («user:pw@host:port» — так его вводят в поле настроек)."""
+    text = safe_str(address)
+    if "://" in text:
+        return redact_url(text)
+    return "***@" + text.rpartition("@")[2] if "@" in text else text
 
 
 def safe_str(value: Any) -> str:
@@ -163,7 +174,11 @@ def normalize_proxy(raw: str) -> str:
     _ = parts.port                    # ValueError, если порт не число/вне диапазона
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValueError("proxy address must be scheme://[user:pass@]host[:port]")
-    return f"{scheme}://{parts.netloc}"
+    # «@» в пароле — %40: разбор по последнему «@» здесь и в redact_url,
+    # а инструменты (httpx, yt-dlp, aria2c) раскодируют его обратно.
+    userinfo, at, hostport = parts.netloc.rpartition("@")
+    netloc = f"{userinfo.replace('@', '%40')}@{hostport}" if at else hostport
+    return f"{scheme}://{netloc}"
 
 
 

@@ -29,7 +29,7 @@ from typing import Generator, List, Optional
 
 from app_logging import get_logger
 from managers.models import DownloadRecord
-from config import magnet_btih
+from config import magnet_btih, redact_proxy, redact_url, safe_str
 from events import (
     EventBus,
     DownloadStartedEvent,
@@ -67,8 +67,9 @@ CREATE TABLE IF NOT EXISTS downloads (
 #   1 — все столбцы _CREATE_TABLE (старым базам добавляются ОДИН раз);
 #   2 — meta обрезана до META_KEYS (раньше хранился весь JSON yt-dlp —
 #       сотни КБ на видео, которые грузились при каждом поиске);
-#   3 — btih из base32-ссылок приведён к hex (как у .torrent и hex-ссылок).
-_SCHEMA_VERSION = 3
+#   3 — btih из base32-ссылок приведён к hex (как у .torrent и hex-ссылок);
+#   4 — пароли прокси убраны из params и текстов ошибок записей.
+_SCHEMA_VERSION = 4
 
 # Столбцы, появившиеся после первой версии таблицы (для баз user_version 0).
 _COLUMNS_ADDED = {
@@ -210,6 +211,8 @@ class DownloadRepository:
                 self._trim_stored_meta(conn)
             if version < 3:
                 self._backfill_content_hash(conn)
+            if version < 4:
+                self._redact_stored_proxies(conn)
             if version < _SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             # Индексы — после столбцов: индекс по content_hash требует колонки.
@@ -229,6 +232,28 @@ class DownloadRepository:
             if isinstance(meta, dict) and meta.keys() - set(META_KEYS):
                 conn.execute("UPDATE downloads SET meta = ? WHERE task_id = ?",
                              (json.dumps(trim_meta(meta), ensure_ascii=False), task_id))
+
+    def _redact_stored_proxies(self, conn) -> None:
+        """Миграция 4: прежние версии хранили адрес прокси с паролем в params
+        каждой записи, а старая маска оставляла хвост пароля с «@» в текстах
+        ошибок. Плохой JSON — пропуск (как в _trim_stored_meta)."""
+        rows = conn.execute("SELECT task_id, params, error_message, error_output "
+                            "FROM downloads").fetchall()
+        for task_id, raw, message, output in rows:
+            try:
+                params = json.loads(raw) if raw else None
+            except (TypeError, ValueError):
+                params = None
+            new_raw = raw
+            if isinstance(params, dict) and params.get("proxy_address"):
+                params["proxy_address"] = redact_proxy(safe_str(params["proxy_address"]))
+                new_raw = json.dumps(params, ensure_ascii=False)
+            new_message = redact_url(message) if message else message
+            new_output = redact_url(output) if output else output
+            if (new_raw, new_message, new_output) != (raw, message, output):
+                conn.execute("UPDATE downloads SET params = ?, error_message = ?, "
+                             "error_output = ? WHERE task_id = ?",
+                             (new_raw, new_message, new_output, task_id))
 
     def _backfill_content_hash(self, conn) -> None:
         """Миграции 1 и 3: content_hash всех magnet-записей — btih из URL, в hex

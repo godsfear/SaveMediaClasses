@@ -113,3 +113,13 @@ def test_cookies_are_active_only_with_a_browser():
     assert YtDlpOptions().with_live(st).cookies_enabled is False
     c.browser = "firefox"
     assert c.active is True and YtDlpOptions.from_state(st).cookies_enabled is True
+
+
+def test_history_params_never_store_the_proxy_password():
+    """Повтор и раздача берут прокси из текущих настроек — пароль в каждой
+    записи истории не нужен (план 4, шаг 10.5)."""
+    snap = DownloadSnapshot("https://x", proxy_enabled=True,
+                            proxy_address="http://user:s3cret@proxy:3128")
+    params = snap.to_params()
+    assert "s3cret" not in params["proxy_address"] and params["proxy_address"]
+    assert "tag_proxy" in DownloadSnapshot.from_params("https://x", params).tags()

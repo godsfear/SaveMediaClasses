@@ -32,7 +32,7 @@ from config.utils import (
     hex_to_flet, is_valid_hex, normalize_hex, download_display_name, magnet_btih,
     normalize_proxy, proxy_url, PROXY_SCHEMES, dict_diff,
     parse_url_lines, safe_str, safe_int, safe_float, safe_bool, get_fallback_bool,
-    redact_url,
+    redact_url, redact_proxy,
 )
 from config.theme import (
     ThemeConfig, NamedTheme, THEME_FIELDS, THEME_GROUPS, PALETTE,
@@ -66,7 +66,7 @@ __all__ = [
     "DEFAULT_ARIA2_SEED_ARGS", "COOKIE_BROWSERS", "hex_to_flet", "is_valid_hex", "normalize_hex",
     "download_display_name", "magnet_btih", "normalize_proxy", "proxy_url", "PROXY_SCHEMES",
     "dict_diff", "parse_url_lines", "safe_str", "safe_int", "safe_float",
-    "safe_bool", "get_fallback_bool", "redact_url", "ThemeConfig", "NamedTheme", "THEME_FIELDS", "THEME_GROUPS",
+    "safe_bool", "get_fallback_bool", "redact_url", "redact_proxy", "ThemeConfig", "NamedTheme", "THEME_FIELDS", "THEME_GROUPS",
     "PALETTE", "SEVERITY_TOKENS", "DOWNLOAD_STATUS_TOKENS", "TOOL_STATUS_TOKENS",
     "token_color", "severity_color", "WindowConfig", "TimeoutsConfig", "CommandSpec",
     "PackageManagerDef", "InstallationDetector", "ToolingConfig",

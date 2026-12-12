@@ -215,7 +215,7 @@ def test_old_database_is_versioned_and_meta_trimmed_once(tmp_path, bus, caplog):
     rec = repo.get_history()[0]
     assert rec.meta == {"title": "Клип", "extractor_key": "Youtube", "_type": "video"}
     conn = sqlite3.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
     conn.close()
     assert "migration failed" not in caplog.text.lower()   # без попыток ALTER
 
@@ -332,3 +332,28 @@ def test_base32_hashes_of_a_1_1_database_become_hex(tmp_path, bus):
     conn.close()
     repo = DownloadRepository(db_path=path, bus=bus)
     assert repo.find_completed("C:/f.torrent", "c12fe1c06bba254a9dc9f519b335aa7c1367a88a").task_id == "m"
+
+
+def test_migration_4_removes_proxy_passwords_from_old_records(tmp_path, bus):
+    """Записи прошлых версий хранили адрес прокси с паролем в params, а старая
+    маска оставляла хвост пароля с «@» в тексте ошибки."""
+    path = str(tmp_path / "v3.db")
+    DownloadRepository(db_path=path, bus=EventBus()).dispose()
+    conn = sqlite3.connect(path)
+    params = json.dumps({"v": 2, "proxy_enabled": True,
+                         "proxy_address": "http://user:s3cret@proxy:3128"})
+    conn.execute("INSERT INTO downloads (task_id, url, status, started_at, params, "
+                 "error_message, error_output) VALUES ('t', 'https://x', 'failed', 1, ?, ?, ?)",
+                 (params, "refused: http://***@cr@et@proxy:3128", "via http://***@cr@et@h:1"))
+    conn.execute("INSERT INTO downloads (task_id, url, status, started_at, params) "
+                 "VALUES ('broken', 'https://y', 'failed', 1, 'not json')")
+    conn.execute("PRAGMA user_version = 3")
+    conn.commit()
+    conn.close()
+    DownloadRepository(db_path=path, bus=bus).dispose()
+    conn = sqlite3.connect(path)
+    row = conn.execute("SELECT params, error_message, error_output FROM downloads "
+                       "WHERE task_id = 't'").fetchone()
+    assert "s3cret" not in row[0] and "et@" not in row[1] and "et@" not in row[2]
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+    conn.close()

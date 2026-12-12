@@ -651,3 +651,11 @@ def test_legacy_theme_keys_are_not_kept_as_unknown(mgr):
     mgr.save(mgr.load())
     saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
     assert "theme_mode" not in saved and "theme_dark" not in saved
+
+
+def test_invalid_proxy_notice_does_not_show_the_password(mgr):
+    _write(mgr, {"schema": 2, "settings": {"proxy_enabled": True,
+                                           "proxy_address": "admin:S3cret@proxy.corp:99999"}})
+    mgr.load()
+    [issue] = [i for i in mgr.load_issues if i.kind == "proxy_invalid"]
+    assert "S3cret" not in issue.detail and "proxy.corp" in issue.detail

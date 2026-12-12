@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, replace
 from typing import TYPE_CHECKING, Any
 
-from config import proxy_url as _proxy_url, safe_str
+from config import proxy_url as _proxy_url, redact_proxy, safe_str
 
 if TYPE_CHECKING:
     from state import AppState
@@ -99,9 +99,12 @@ class DownloadSnapshot:
     # ── Сохранение в историю ──────────────────────────────────────────────────
 
     def to_params(self) -> dict[str, Any]:
-        """params для БД (url хранится отдельной колонкой)."""
+        """params для БД (url хранится отдельной колонкой). Адрес прокси — без
+        логина и пароля: повтор и раздача берут прокси из текущих настроек
+        (with_live), тегу «прокси» хватает непустого адреса."""
         return {"v": PARAMS_VERSION, "download_path": self.download_path,
-                "proxy_enabled": self.proxy_enabled, "proxy_address": self.proxy_address,
+                "proxy_enabled": self.proxy_enabled,
+                "proxy_address": redact_proxy(self.proxy_address),
                 "seed": self.seed, "options": asdict(self.options)}
 
     @classmethod

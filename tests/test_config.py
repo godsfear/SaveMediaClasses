@@ -334,3 +334,34 @@ def test_light_palette_missing_keys_come_from_light_defaults():
 def test_redact_url_hides_only_credentials(text, expected):
     from config import redact_url
     assert redact_url(text) == expected
+
+
+# ── Пароль прокси (план 4, шаг 10.5) ──────────────────────────────────────────
+
+@pytest.mark.parametrize("text, leaked", [
+    ("http://u:p@ss@host:8080", "ss"),                    # @ в пароле
+    ("proxy failed: socks5://user:s3@cret@h:1080 refused", "cret"),
+])
+def test_redact_url_hides_a_password_with_at_signs(text, leaked):
+    from config import redact_url
+    shown = redact_url(text)
+    assert leaked not in shown and "***@" in shown
+
+
+def test_redact_proxy_hides_credentials_without_a_scheme():
+    from config.utils import redact_proxy
+    assert redact_proxy("admin:S3cret@proxy.corp:99999") == "***@proxy.corp:99999"
+    assert redact_proxy("http://u:p@h:1") == "http://***@h:1"
+    assert redact_proxy("proxy.corp:3128") == "proxy.corp:3128"
+
+
+def test_at_sign_in_a_proxy_password_is_encoded_not_rejected():
+    """Существующий конфиг с «@» в пароле не теряет прокси: «@» кодируется как
+    %40 (httpx, yt-dlp и aria2c раскодируют его обратно)."""
+    import httpx
+
+    from config import normalize_proxy
+    address = normalize_proxy("http://u:p@ss@host:8080")
+    assert address == "http://u:p%40ss@host:8080"
+    assert httpx.URL(address).password == "p@ss"
+    assert normalize_proxy(address) == address                     # повторно — то же
