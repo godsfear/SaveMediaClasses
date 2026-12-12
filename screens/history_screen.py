@@ -51,6 +51,8 @@ _SEARCH_DEBOUNCE_SECONDS = 0.3
 
 
 class HistoryScreen(ThemeTarget, I18nTarget):
+    title_key = "appbar_history"
+    root      = False
 
     def __init__(self, page: ft.Page, *, state: "AppState", bus: "EventBus",
                  downloads: "DownloadOrchestrator", history: "HistoryService",
@@ -67,6 +69,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
         self._build_widgets()
         self._build_layout()
+        self.bottom_bar = ft.Container(height=0)    # нижняя панель пуста
 
         # Pull-модель остаётся, но открытый экран обновляется вживую при
         # финализации загрузки — без опроса и без знания о других экранах.
@@ -215,6 +218,10 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
     async def _search_after_pause(self) -> None:
         await asyncio.sleep(_SEARCH_DEBOUNCE_SECONDS)
+        self.refresh()
+
+    def on_show(self) -> None:
+        """Экран показан (навигация): история читается заново."""
         self.refresh()
 
     def refresh(self) -> None:

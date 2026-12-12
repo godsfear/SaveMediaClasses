@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
 
 class SettingsScreen(ThemeTarget, I18nTarget):
+    title_key = "appbar_settings"
+    root      = False
 
     def __init__(self, page: ft.Page, *, state: "AppState", bus: "EventBus",
                  downloads: "DownloadOrchestrator", history: "HistoryService",
@@ -40,8 +42,11 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self.tools = ToolsPanel(self, state, bus, safe_update, self._s, tool_binaries)
         self.theme_editor = ThemeEditor(self, page, state, bus, safe_update, self._s)
         # Строку прогресса и бар инструментов показывает нижняя панель окна.
-        self.progress_text = self.tools.progress_text
-        self.progress_bar  = self.tools.progress_bar
+        self.bottom_bar = ft.Container(
+            content=ft.Column([self.tools.progress_text, self.tools.progress_bar],
+                              spacing=4, tight=True),
+            padding=ft.Padding(left=10, right=10),
+        )
 
         g = self.general
         self.layout = ft.Column([
@@ -64,6 +69,9 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         """Отписаться от шины при уничтожении экрана."""
         for unsub in self._unsubs:
             unsub()
+
+    def on_show(self) -> None:
+        """Экран показан (навигация)."""
 
     def sync_from_state(self) -> None:
         self.general.sync_from_state()

@@ -17,10 +17,25 @@ from typing import TYPE_CHECKING, Protocol
 import flet as ft
 
 from config import hex_to_flet
+from events import SettingsChangedEvent, ThemeChangedEvent
 
 if TYPE_CHECKING:
     from config import ThemeConfig
+    from events import EventBus
     from services import Services
+    from state import AppState
+
+
+def set_theme_mode(state: "AppState", bus: "EventBus", mode: str) -> bool:
+    """Сменить режим темы — единый путь для редактора тем и переключателя в
+    шапке: перекраску делает подписчик ThemeChangedEvent, запись на диск —
+    SettingsChangedEvent. False — режим уже такой."""
+    if state.theme_mode == mode:
+        return False
+    state.theme_mode = mode
+    bus.emit(ThemeChangedEvent())
+    bus.emit(SettingsChangedEvent())
+    return True
 
 
 class Themeable(Protocol):

@@ -12,6 +12,7 @@ from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
 from screens.widgets.common import section_card
 from screens.widgets.download_card import DownloadCard
+from screens.widgets.status_bar import StatusBar
 
 if TYPE_CHECKING:
     from events import EventBus
@@ -44,6 +45,9 @@ _COOKIE_LABEL_KEYS = dict(COOKIE_BROWSERS)
 
 
 class MainScreen(ThemeTarget, I18nTarget):
+    # Экран для навигации (NavigationController): заголовок, корневой ли.
+    title_key = "appbar_main"
+    root      = True
 
     def __init__(self, page: ft.Page, *, state: "AppState", bus: "EventBus",
                  downloads: "DownloadOrchestrator", safe_update: Callable[[], None],
@@ -64,6 +68,13 @@ class MainScreen(ThemeTarget, I18nTarget):
         self._subscribe()
         self._build_widgets()
         self._build_layout()
+        # Нижняя панель окна на этом экране — строка статуса.
+        self.status_bar = StatusBar(state, bus, safe_update)
+        self._unsubs.append(self.status_bar.unsubscribe)
+        self.bottom_bar = self.status_bar.container
+
+    def on_show(self) -> None:
+        """Экран показан (навигация)."""
 
     def _s(self) -> Strings:
         return Locale.load(self._state.language)
@@ -462,6 +473,7 @@ class MainScreen(ThemeTarget, I18nTarget):
         for card in self._cards.values():
             card.apply_theme(t)
         self._refresh_url_border()
+        self.status_bar.apply_theme(t)
 
     # ── Смена языка ───────────────────────────────────────────────────────────
 

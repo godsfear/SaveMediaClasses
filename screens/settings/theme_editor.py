@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Callable
 import flet as ft
 
 from config import THEME_FIELDS, THEME_GROUPS, NamedTheme, ThemeConfig, hex_to_flet, safe_str
+from controllers.theme_controller import set_theme_mode
 from events import SettingsChangedEvent, ThemeChangedEvent
 from i18n import Strings
 from screens.color_row import ColorRow
@@ -150,13 +151,9 @@ class ThemeEditor:
             self.set_dropdown.value = None
 
     def _set_mode(self, mode: str) -> None:
-        if self._state.theme_mode == mode:
-            return
-        self._state.theme_mode = mode
-        self._rebuild_mode_buttons()
-        self._bus.emit(ThemeChangedEvent())
-        self._bus.emit(SettingsChangedEvent())
-        self._safe_update()
+        if set_theme_mode(self._state, self._bus, mode):
+            self._rebuild_mode_buttons()
+            self._safe_update()
 
     def _apply_saved_theme(self, _) -> None:
         nt = self._state.saved_themes.get(safe_str(self.set_dropdown.value))

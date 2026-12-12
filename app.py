@@ -148,7 +148,6 @@ class SaveMediaApp:
             main_screen=main_screen,
             settings_screen=settings_screen,
             history_screen=history_screen,
-            theme_ctrl=theme_ctrl,
             window_ctrl=window_ctrl,
             app_update=app_update,
         )
@@ -187,18 +186,13 @@ class SaveMediaApp:
         window_ctrl.apply_geometry()
         page.update()
 
-        page.appbar = nav_ctrl.build_initial_appbar()
-        page.bottom_appbar = ft.BottomAppBar(
-            content=nav_ctrl.main_status_container,
-            bgcolor=hex_to_flet(svc.state.theme.bottom_bar_color),
-        )
+        page.bottom_appbar = ft.BottomAppBar(bgcolor=hex_to_flet(svc.state.theme.bottom_bar_color))
+        nav_ctrl.start()          # шапка и нижняя панель главного экрана
 
         window_ctrl.register_close_handler()
 
         # ── Финальная инициализация ───────────────────────────────────────────
-        nav_ctrl.update_proxy_ui()
         main_screen.update_cookies_ui()
-        nav_ctrl.apply_appbar_theme()
         theme_ctrl.apply()
         page.add(main_screen.layout, settings_screen.layout, history_screen.layout)
         page.update()
