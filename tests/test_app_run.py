@@ -173,3 +173,17 @@ def test_data_folder_notices_are_shown_at_startup(tmp_path, monkeypatch, field, 
     asyncio.run(SaveMediaApp(AppPaths(app_dir=tmp_path))._run(page, app_module.get_logger("app")))
     texts = [getattr(d.content, "value", "") for d in page.dialogs]
     assert any(str(tmp_path / "other") in t for t in texts), texts
+
+
+@pytest.mark.parametrize("unchecked, advanced", [((), True), (("yt-dlp",), False)])
+def test_incomplete_tool_check_does_not_postpone_the_next_one(tmp_path, monkeypatch,
+                                                              unchecked, advanced):
+    """Не все версии проверены (нет сети, лимит API) — время проверки не
+    сдвигается: при следующем старте проверка повторится (R90)."""
+    from events import ToolsCheckedEvent
+    _page, svc, _paths = _run_app(tmp_path, monkeypatch)
+    svc.cache.last_check_time = 123.0
+    svc.cache.last_needs_update = True
+    svc.bus.emit(ToolsCheckedEvent(needs_update=False, unchecked=unchecked))
+    assert (svc.cache.last_check_time != 123.0) is advanced
+    assert svc.cache.last_needs_update is (not advanced)

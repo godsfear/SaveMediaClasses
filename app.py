@@ -153,8 +153,11 @@ class SaveMediaApp:
         # ── Обработчики событий приложения ───────────────────────────────────
 
         def _on_tools_checked(e: ToolsCheckedEvent) -> None:
-            svc.cache.last_check_time   = time.time()
-            svc.cache.last_needs_update = e.needs_update
+            # Не все версии проверены (нет сети, лимит GitHub API) — время
+            # проверки не сдвигается: при следующем старте она повторится.
+            if not e.unchecked:
+                svc.cache.last_check_time   = time.time()
+                svc.cache.last_needs_update = e.needs_update
             svc.bus.emit(SettingsChangedEvent())
 
         # ToolsRestoredEvent обрабатывают сами SettingsScreen и MainScreen (подписаны в конструкторах).

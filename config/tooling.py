@@ -226,7 +226,9 @@ def _default_detectors() -> Dict[str, InstallationDetector]:
             kind="resolved_link_parent",
             # Links — ссылка winget; Packages — папка пакета в PATH, если
             # ссылку создать не удалось (PortableInstaller.cpp winget-cli).
-            path_fragment="/microsoft/winget/links/|/microsoft/winget/packages/",
+            # (пользователь — %LOCALAPPDATA%\Microsoft\WinGet, все пользователи —
+            # Program Files\WinGet; документация winget).
+            path_fragment="/winget/links/|/winget/packages/",
             target_marker="_Microsoft.Winget.Source_",
         ),
         "uv": InstallationDetector(

@@ -27,7 +27,7 @@ import os
 import re
 import tempfile
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Awaitable, Callable, Optional
+from typing import Awaitable, Callable, ClassVar, Optional, TYPE_CHECKING
 
 from app_logging import get_logger
 from config import (
@@ -191,9 +191,20 @@ class BaseTool(abc.ABC):
         yt-dlp требует системный Python 3). Большинство инструментов self-contained."""
         return False
 
+    # Флаги, которые инструмент получает в проверке версии и самообновлении
+    # всегда (не из конфига): yt-dlp — --ignore-config, иначе его настраивал бы
+    # yt-dlp.conf рабочей папки (вплоть до --update-to чужого форка).
+    GUARD_ARGS: ClassVar[tuple[str, ...]] = ()
+
+    def _guarded(self, command: list[str]) -> list[str]:
+        return [*command[:1], *self.GUARD_ARGS, *command[1:]] if command else []
+
+    def version_command(self, binary: BinaryDef, executable: str) -> list[str]:
+        return self._guarded(binary.version_probe.render(executable))
+
     def self_update_command(self, state: "AppState", executable: str) -> list[str]:
         command = self.cfg(state).self_update
-        return command.render(executable) if command.args else []
+        return self._guarded(command.render(executable)) if command.args else []
 
     # ── Инструмент-специфика — реализуют подклассы ─────────────────────────────
 

@@ -511,3 +511,12 @@ def test_one_failing_theme_or_language_target_does_not_stop_the_others(svc):
     ThemeController(page, svc, targets=[Broken(), Fine()]).apply()
     LanguageController(svc, targets=[Broken(), Fine()]).apply()
     assert done == ["theme", "language"] and updates == [1]
+
+
+def test_main_status_says_when_tools_could_not_be_checked(svc):
+    from events import StatusMessageEvent, ToolsCheckedEvent
+    _main(svc)
+    shown = []
+    svc.bus.on(StatusMessageEvent, shown.append)
+    svc.bus.emit(ToolsCheckedEvent(needs_update=False, unchecked=("ffmpeg",)))
+    assert shown[-1].msg.key == "status_tools_unchecked"

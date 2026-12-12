@@ -285,7 +285,7 @@ class ToolsManager:
             return VersionError.NEEDS_RUNTIME
         # Любой сбой одного бинарника — его CALL_ERROR, а не обрыв всей проверки.
         try:
-            result = await run_process(binary.version_probe.render(path),
+            result = await run_process(spec.version_command(binary, path),
                                        timeout=timeout, env=self._resolver.process_env())
             if result.timed_out:
                 # Медленный старт (антивирус проверяет свежий exe, launcher pip/uv) —
@@ -329,10 +329,11 @@ class ToolsManager:
             adapter = package_manager_for(manager, package_managers)
             if adapter is None:
                 continue
-            command = adapter.check_command(proxy_url)
+            command = self._manager_command(adapter.check_command(proxy_url))
             # Некоторые менеджеры умеют обновлять пакет, но не имеют безопасной
             # команды проверки обновлений (uv tool). Для них BaseTool сам
-            # получает remote version через свой HTTP endpoint.
+            # получает remote version через свой HTTP endpoint. Менеджер не
+            # найден в системных папках — тоже нечем проверять.
             if not command:
                 continue
             try:
@@ -450,13 +451,19 @@ class ToolsManager:
 
     # ── Утилиты ───────────────────────────────────────────────────────────────
 
+    def _manager_command(self, command: list[str]) -> list[str]:
+        """Команда менеджера пакетов с абсолютным путём к нему ([] — не найден):
+        по голому имени Windows сначала искала бы в папке программы."""
+        executable = self._resolver.executable(command[0]) if command else ""
+        return [executable, *command[1:]] if executable else []
+
     async def _try_system_upgrade(self, spec: BaseTool, state: "AppState",
                                   executable: str,
                                   timeout: float, proxy_url: str | None,
                                   manager: str = "", package_id: str = "") -> bool:
         """Попытаться обновить системную копию её штатной командой."""
         adapter = package_manager_for(manager, state.tooling.package_managers)
-        command = adapter.upgrade_command(package_id) \
+        command = self._manager_command(adapter.upgrade_command(package_id)) \
             if adapter is not None and package_id else []
         if not command and not manager:
             command = spec.self_update_command(state, executable)

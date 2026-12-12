@@ -200,3 +200,29 @@ def test_check_with_known_remote_versions_reports_and_records_the_result(needs, 
     assert panels[-1].message.key == key
     assert [e.needs_update for e in checked] == [needs]
     assert svc.cache.tool_versions["yt-dlp"].latest == "2026.1.2"
+
+
+@pytest.mark.parametrize("remote", ["all", "part"])
+def test_check_without_network_says_so_and_keeps_the_known_versions(remote):
+    """Без сети или при лимите GitHub API удалённые версии — ошибка: панель
+    предупреждает «не удалось проверить», время проверки не сдвигается, а
+    известные раньше версии в кэше остаются (план 5, шаг 12.4; R90)."""
+    from config import VersionError
+    from events import ToolsCheckedEvent
+    tools = FakeTools()
+    tools.status.versions = {
+        "yt-dlp": VersionState(current="2026.1.1", latest=VersionError.REMOTE_ERROR),
+        "ffmpeg": VersionState(current="8.0", latest=VersionError.REMOTE_ERROR if remote == "all"
+                               else "8.0")}
+    tools.status.remote = {"yt-dlp": VersionError.REMOTE_ERROR,
+                           "ffmpeg": VersionError.REMOTE_ERROR if remote == "all" else "8.0"}
+    ctrl, panels, svc = _controller(tools)
+    svc.cache.tool_versions = {"yt-dlp": VersionState(current="2026.1.1", latest="2026.1.5")}
+    checked = []
+    svc.bus.on(ToolsCheckedEvent, checked.append)
+    asyncio.run(ctrl.check_tools())
+    expected = ("ffmpeg", "yt-dlp") if remote == "all" else ("yt-dlp",)
+    assert panels[-1].message.key == "status_tools_unchecked"
+    assert dict(panels[-1].message.params)["names"] == ", ".join(expected)
+    assert [e.unchecked for e in checked] == [expected]
+    assert svc.cache.tool_versions["yt-dlp"].latest == "2026.1.5"

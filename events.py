@@ -130,8 +130,11 @@ class ClipboardUrlEvent:
 
 @dataclass(frozen=True)
 class ToolsCheckedEvent:
-    """Эмитируется после завершения проверки версий."""
+    """Эмитируется после завершения проверки версий. unchecked — инструменты,
+    чью удалённую версию узнать не удалось (нет сети, лимит GitHub API):
+    тогда время проверки не сдвигается."""
     needs_update: bool
+    unchecked: tuple[str, ...] = ()
 
 @dataclass(frozen=True)
 class StatusMessageEvent:

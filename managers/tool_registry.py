@@ -52,6 +52,7 @@ class YtDlpTool(GitHubReleaseTool):
     """Один self-contained бинарник, скачиваемый напрямую с GitHub Releases."""
 
     name = "yt-dlp"
+    GUARD_ARGS = ("--ignore-config",)
     _DATE_RE = re.compile(r"^\d{4}\.\d{2}\.\d{2}")
 
     def default_config(self) -> ToolConfig:

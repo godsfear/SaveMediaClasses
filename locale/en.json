@@ -165,6 +165,7 @@
     "history_reset": "The download history file was damaged and has been set aside as {detail}. A new history has been started.",
     "data_moved": "The program folder is not writable:\n{src}\n\nSettings and history have been copied to your user profile:\n{dst}\n\nThey are kept there from now on; the original files are untouched.",
     "data_stale": "The settings and history in the program folder are newer, but that folder is not writable:\n{src}\n\nAn older copy from your user profile is used:\n{dst}\n\nTo get the newer data back, allow writing to the program folder and restart SaveMedia.",
+    "status_tools_unchecked": "Could not check for updates: {names} — no network or GitHub is limiting requests. The check will run again at the next start.",
     "data_conflict": "Settings and history changed both in the program folder and in its copy in your user profile. The program folder data is used:\n{src}\n\nThe profile data was not deleted — it was set aside here:\n{dst}",
     "data_foreign_profile": "The program folder is not writable:\n{src}\n\nSettings and history from your user profile are used; they were copied from another SaveMedia installation:\n{dst}\n\nTo use this folder's data, allow writing to it and restart SaveMedia.",
     "history_unavailable": "The download history file {detail} is damaged and in use, so this session's history will not be saved. Close programs that hold it and restart SaveMedia.",

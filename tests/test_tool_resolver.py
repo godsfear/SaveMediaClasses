@@ -56,7 +56,9 @@ def test_child_path_keeps_system_before_managed(tmp_path, monkeypatch):
 
     assert entries[0] == system_dir
     assert entries.index(str(paths.tools_dir)) > 0
-    assert entries.index(str(paths.app_dir)) > entries.index(str(paths.tools_dir))
+    # Папка программы — не в PATH детей: осталась от первой версии (инструменты
+    # в корне), а exe, оказавшийся там, перехватывал бы запуски (план 5, 12.4).
+    assert str(paths.app_dir) not in entries
 
 
 def test_child_env_does_not_leak_embedded_python_runtime(tmp_path, monkeypatch):
@@ -184,4 +186,35 @@ def test_winget_package_folder_on_path_is_identified_as_winget(tmp_path, monkeyp
 
     location = ToolResolver(paths).system("ffmpeg")
 
+    assert (location.manager, location.package_id) == ("winget", "Gyan.FFmpeg")
+
+
+def test_package_manager_executable_is_found_only_in_system_folders(tmp_path, monkeypatch):
+    """winget.exe в папке программы не берётся; в папке PATH — абсолютный путь;
+    абсолютный путь из конфига — как есть (R104)."""
+    paths = _paths(tmp_path)
+    system = tmp_path / "system"
+    system.mkdir()
+    (paths.app_dir / "winget.exe").write_bytes(b"planted")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(paths.app_dir), str(system)]))
+    resolver = ToolResolver(paths)
+    assert resolver.executable("winget") == ""
+    (system / "winget.exe").write_bytes(b"real")
+    assert resolver.executable("winget") == str(system / "winget.exe")
+    assert resolver.executable("winget.exe") == str(system / "winget.exe")
+    own = tmp_path / "own" / "uv.exe"
+    own.parent.mkdir()
+    own.write_bytes(b"uv")
+    assert resolver.executable(str(own)) == str(own)
+
+
+def test_machine_wide_winget_install_is_identified(tmp_path, monkeypatch):
+    """winget для всех пользователей — Program Files\\WinGet\\Links|Packages
+    (документация winget; R116)."""
+    paths = _paths(tmp_path)
+    exe = (r"C:\Program Files\WinGet\Packages"
+           r"\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\bin\ffmpeg.exe")
+    monkeypatch.setattr(resolver_module, "find_executable", lambda *a: exe)
+    monkeypatch.setattr(resolver_module.os.path, "realpath", lambda path: exe)
+    location = ToolResolver(paths).system("ffmpeg")
     assert (location.manager, location.package_id) == ("winget", "Gyan.FFmpeg")

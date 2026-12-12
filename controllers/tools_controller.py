@@ -28,6 +28,7 @@ from events import (
     ToolsPanelStateEvent, ToolsRestoredEvent,
 )
 from managers.tool_registry import DEFAULT_TOOLS
+from managers.tool_specs import remote_is_known
 from services import Services
 from ui_utils import ProgressThrottle
 
@@ -158,13 +159,27 @@ class ToolsController:
             return
 
         needs = self._tools.needs_update
-        self._idle(needs, Msg.of("status_updates", "warning") if needs
-                   else Msg.of("status_ok", "ok"))
+        # Удалённая версия не получена (нет сети, лимит GitHub API) — «всё
+        # актуально» было бы неправдой: сказать, что проверить не удалось.
+        unchecked = tuple(sorted(tool for tool, remote in self._tools.status.remote.items()
+                                 if not remote_is_known(remote)))
+        if unchecked:
+            message = Msg.of("status_tools_unchecked", "warning", names=", ".join(unchecked))
+        else:
+            message = (Msg.of("status_updates", "warning") if needs
+                       else Msg.of("status_ok", "ok"))
+        self._idle(needs, message)
         # Кэш = итог проверки целиком (бинарники, которых больше нет, уходят);
-        # на диск его запишет SettingsChangedEvent из обработчика в app.py.
-        self._cache.tool_versions = dict(self._tools.status.versions)
+        # непроверенные сохраняют известную раньше удалённую версию. На диск
+        # его запишет SettingsChangedEvent из обработчика в app.py.
+        known = self._cache.tool_versions
+        self._cache.tool_versions = {
+            name: (replace(vs, latest=known[name].latest)
+                   if not remote_is_known(vs.latest) and name in known
+                   and remote_is_known(known[name].latest) else vs)
+            for name, vs in self._tools.status.versions.items()}
         self._cache.managed_overrides = self._tools.managed_overrides
-        self._bus.emit(ToolsCheckedEvent(needs_update=needs))
+        self._bus.emit(ToolsCheckedEvent(needs_update=needs, unchecked=unchecked))
 
     # ── Обновление ────────────────────────────────────────────────────────────
 

@@ -174,6 +174,10 @@ class MainScreen(ThemeTarget, I18nTarget):
         self._safe_update()
 
     def _on_tools_checked(self, e: ToolsCheckedEvent | ToolsRestoredEvent) -> None:
+        unchecked = getattr(e, "unchecked", ())
+        if unchecked:
+            self._show(Msg.of("status_tools_unchecked", "warning", names=", ".join(unchecked)))
+            return
         self._show(Msg.of("status_tools_update", "warning") if e.needs_update
                    else Msg.of("status_tools_ok", "ok"))
 

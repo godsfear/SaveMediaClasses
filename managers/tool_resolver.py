@@ -80,6 +80,16 @@ class ToolResolver:
             dirs.append(beside)
         return dirs
 
+    def executable(self, name: str) -> str:
+        """Системная программа (менеджер пакетов) — абсолютный путь или ''.
+        Только папки PATH: по голому имени Windows сначала искала бы в папке
+        программы (там мог оказаться одноимённый exe). Абсолютный путь из
+        конфига — как есть, если файл на месте."""
+        if os.path.isabs(name):
+            return name if os.path.isfile(name) else ""
+        stem = name[:-4] if name.lower().endswith(".exe") else name
+        return find_executable(stem, self._system_path_entries())
+
     def managed(self, filename: str) -> ToolLocation:
         for folder in self._managed_dirs():
             path = os.path.join(folder, f"{filename}{self._ext}")
@@ -121,7 +131,9 @@ class ToolResolver:
         env = without_embedded_python(os.environ)
         entries = list(self._system_path_entries())
         known = {self._path_key(path) for path in entries}
-        for extra in (*self._managed_dirs(), str(self._paths.app_dir)):
+        # Папки программы в PATH нет: она осталась от первой версии
+        # (инструменты в корне), а exe, оказавшийся там, перехватывал бы запуски.
+        for extra in self._managed_dirs():
             if extra and self._path_key(extra) not in known:
                 entries.append(extra)
                 known.add(self._path_key(extra))

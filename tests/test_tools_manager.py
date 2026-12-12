@@ -61,6 +61,10 @@ class StubResolver:
     def configure(self, detectors) -> None:
         pass
 
+    def executable(self, name: str) -> str:
+        """Менеджер пакетов — по абсолютному пути (как ToolResolver.executable)."""
+        return f"C:/Windows/managers/{name}.exe"
+
     def system(self, filename: str) -> ToolLocation:
         return ToolLocation(path=self.path, origin=ToolOrigin.SYSTEM) if self.path else ToolLocation()
 
@@ -383,7 +387,8 @@ def _with_winget(monkeypatch, check, upgrade=None):
     real, calls = tools_module.run_process, []
 
     async def fake(cmd, **kwargs):
-        if cmd and cmd[0] == "winget":
+        # И голое имя: подставка не должна пропустить настоящий winget.
+        if cmd and os.path.splitext(os.path.basename(cmd[0]))[0].lower() == "winget":
             calls.append(list(cmd))
             result = check if cmd[1] == "list" else upgrade
             if isinstance(result, Exception):
@@ -441,7 +446,7 @@ def test_system_upgrade_command_choice(tmp_path, monkeypatch):
     state = AppState(tools={"fake": tool.default_config()})
     assert asyncio.run(manager._try_system_upgrade(
         tool, state, "C:/x/fake.exe", 5, None, "winget", "Vendor.Fake"))
-    assert calls[-1][:4] == ["winget", "upgrade", "--id", "Vendor.Fake"]
+    assert calls[-1][:4] == ["C:/Windows/managers/winget.exe", "upgrade", "--id", "Vendor.Fake"]
     # Без менеджера и без self-update — обновлять системную копию нечем.
     assert not asyncio.run(manager._try_system_upgrade(tool, state, "C:/x/fake.exe", 5, None))
 
@@ -547,3 +552,30 @@ def test_ytdlp_checksum_list_is_found_for_a_link_with_a_query(tmp_path):
     asyncio.run(run())
     assert seen[0] == "https://x/dl/SHA2-256SUMS"
     assert (tools / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")).read_bytes() == b"build"
+
+
+def test_package_manager_that_is_not_found_is_not_run(tmp_path, monkeypatch):
+    """winget нет в системных папках PATH — не запускается по голому имени
+    (иначе Windows взяла бы одноимённый exe из папки программы; R104)."""
+    calls = _with_winget(monkeypatch, None, upgrade=_ok(""))
+    resolver = StubResolver(sys.executable)
+    resolver.executable = lambda name: ""
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), resolver)
+    tool = FakeTool()
+    state = AppState(tools={"fake": tool.default_config()})
+    assert not asyncio.run(manager._try_system_upgrade(
+        tool, state, "C:/x/fake.exe", 5, None, "winget", "Vendor.Fake"))
+    assert calls == []
+
+
+def test_yt_dlp_checks_and_updates_ignore_config_files():
+    """yt-dlp.conf рабочей папки не действует на проверку версии и
+    самообновление (--update-to чужого форка; класс R49 — R105)."""
+    from managers.tool_registry import YtDlpTool
+    tool = YtDlpTool()
+    state = AppState()
+    assert tool.self_update_command(state, "C:/x/yt-dlp.exe")[:3] == [
+        "C:/x/yt-dlp.exe", "--ignore-config", "-U"]
+    binary = tool.cfg(state).binaries["yt-dlp"]
+    assert tool.version_command(binary, "C:/x/yt-dlp.exe") == [
+        "C:/x/yt-dlp.exe", "--ignore-config", "--version"]
