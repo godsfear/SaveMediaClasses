@@ -56,3 +56,17 @@ def test_reconfigure_keeps_single_handler(log_file):
     configure_logging(str(log_file))
     ours = [h for h in logging.getLogger().handlers if getattr(h, "_savemedia", False)]
     assert len(ours) == 1
+
+
+def test_proxy_credentials_are_masked_in_the_log(log_file):
+    """Лог прикладывают к баг-репортам: логин и пароль прокси в нём не
+    видны — ни в сообщении, ни в трассе исключения (план 3, шаг 7.6)."""
+    log = get_logger("app")
+    log.warning("Invalid proxy address in config: %r", "socks5://user:secret@10.0.0.1:1080")
+    try:
+        raise ValueError("cannot use http://bob:hunter2@proxy:3128")
+    except ValueError:
+        log.exception("Resume refused")
+    text = _read(log_file)
+    assert "secret" not in text and "hunter2" not in text
+    assert "socks5://***@10.0.0.1:1080" in text and "http://***@proxy:3128" in text

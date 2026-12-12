@@ -253,3 +253,14 @@ def test_enabled_proxy_without_address_is_switched_off_with_notice(tmp_path):
     state = mgr.load()
     assert state.proxy_enabled is False and state.proxy_address == ""
     assert [i.kind for i in mgr.load_issues] == ["proxy_required"]
+
+
+def test_socks_refusal_text_has_no_password():
+    """Текст отказа уходит в запись истории — пароль прокси в нём замаскирован."""
+    from managers.providers import Aria2cProvider
+    from managers.snapshot import DownloadSnapshot
+    snap = DownloadSnapshot.from_params("https://x/f.zip", {
+        "proxy_enabled": True, "proxy_address": "socks5://user:secret@h:1080"})
+    with pytest.raises(ValueError) as err:
+        Aria2cProvider(SimpleNamespace()).build_command("aria2c.exe", snap)
+    assert "secret" not in str(err.value)

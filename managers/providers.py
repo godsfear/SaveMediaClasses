@@ -30,7 +30,7 @@ from app_logging import get_logger
 from config import (
     safe_str, magnet_btih, THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
     DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, _LEGACY_ARIA2_ARGS,
-    download_display_name, parse_url_lines,
+    download_display_name, parse_url_lines, redact_url,
 )
 from managers.infra.process import request_kill_tree, run_process, spawn
 from managers.snapshot import DownloadSnapshot, ProviderOptions
@@ -701,7 +701,8 @@ class Aria2cProvider(SubprocessProvider):
         # Страховка для путей мимо оркестратора (возобновление, раздача из
         # истории): с SOCKS-прокси aria2c молча пошёл бы напрямую.
         if not self.supports_proxy(s.proxy_url):
-            raise ValueError(f"aria2c does not support SOCKS proxies: {s.proxy_url}")
+            # Текст уходит в лог и запись истории — без пароля прокси.
+            raise ValueError(f"aria2c does not support SOCKS proxies: {redact_url(s.proxy_url)}")
         low  = safe_str(s.url).strip().lower()
         self._is_magnet = low.startswith("magnet:")
         self._gids = []   # сброс на каждый запуск: важно для resume (иначе фаза

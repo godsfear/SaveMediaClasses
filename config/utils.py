@@ -4,6 +4,7 @@ config/utils.py — примитивные хелперы без зависим�
 """
 
 import math
+import re
 import os
 from typing import Any, Dict
 
@@ -65,6 +66,16 @@ def parse_url_lines(raw: str) -> list:
             seen.add(u)
             urls.append(u)
     return urls
+
+
+# Учётные данные в URL: «схема://логин:пароль@» → «схема://***@».
+_URL_CREDENTIALS = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@\s'\"]+@")
+
+
+def redact_url(text: str) -> str:
+    """Скрыть логин и пароль во всех URL текста (прокси в логе и истории:
+    лог прикладывают к баг-репортам)."""
+    return _URL_CREDENTIALS.sub(r"\1***@", text)
 
 
 def safe_str(value: Any) -> str:

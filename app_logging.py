@@ -2,6 +2,8 @@ import logging
 import logging.handlers
 import os
 
+from config.utils import redact_url
+
 
 LOG_FORMAT = "%(asctime)s [%(levelname)s] [%(source)s] %(message)s"
 LOG_DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
@@ -21,7 +23,8 @@ class SourceFilter(logging.Filter):
 
 class LinePrefixFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        text = super().format(record)
+        # Всё, что попадает в файл (сообщения и трассы), — без паролей в URL.
+        text = redact_url(super().format(record))
         lines = text.splitlines()
         if len(lines) <= 1:
             return text

@@ -293,3 +293,15 @@ def test_light_palette_missing_keys_come_from_light_defaults():
     assert saved.config.text_color == light.text_color
     dark_saved = NamedTheme.from_dict({"mode": "dark", "colors": {}})
     assert dark_saved.config == ThemeConfig.dark_default()
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("socks5://u:p@h:1080", "socks5://***@h:1080"),
+    ("proxy 'http://bob@h:3128' refused", "proxy 'http://***@h:3128' refused"),
+    ("https://youtube.com/watch?v=a@b", "https://youtube.com/watch?v=a@b"),   # @ после пути
+    ("mail me: user@example.com", "mail me: user@example.com"),               # не URL
+    ("no creds http://h:1080", "no creds http://h:1080"),
+])
+def test_redact_url_hides_only_credentials(text, expected):
+    from config import redact_url
+    assert redact_url(text) == expected

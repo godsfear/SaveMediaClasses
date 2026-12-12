@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 from app_logging import get_logger
 from config import (
     SEED_LOG_INTERVAL_SECONDS, DEFAULT_MAX_PARALLEL, MAX_PARALLEL_CEILING,
-    ERROR_TAIL_LINES,
+    ERROR_TAIL_LINES, redact_url,
 )
 from managers.snapshot import DownloadSnapshot
 from events import (
@@ -307,7 +307,8 @@ class DownloadManager:
                     if now - task._last_readout_log < SEED_LOG_INTERVAL_SECONDS:
                         return
                     task._last_readout_log = now
-                task._tail.append(line)   # хвост для диагностики при сбое
+                # Хвост для диагностики при сбое (уходит в историю) — без паролей в URL.
+                task._tail.append(redact_url(line))
                 tool_log.info(line)
             if task.cancelled or task.paused:
                 return   # события UI — только у идущей загрузки

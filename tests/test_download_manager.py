@@ -493,3 +493,21 @@ def test_status_readouts_are_throttled_for_downloads_too():
         assert done[0].output_tail.splitlines() == ["[#a1 0B/0B CN:0]", "ERROR: no peers"]
 
     asyncio.run(scenario())
+
+
+def test_output_tail_saved_to_history_has_no_proxy_password():
+    async def scenario():
+        bus = EventBus()
+        done = _collect(bus, DownloadCompletedEvent)
+        provider = FakeProvider()
+        provider.rc = 1
+        provider.lines = ["ERROR: proxy socks5://user:secret@h:1080 refused"]
+        dm = make_live_dm({"fake": provider}, bus)
+        dm.add(_snap("https://x/v"))
+        await _tick()
+        provider.release.set()
+        await _tick()
+        assert "secret" not in done[0].output_tail
+        assert "socks5://***@h:1080" in done[0].output_tail
+
+    asyncio.run(scenario())
