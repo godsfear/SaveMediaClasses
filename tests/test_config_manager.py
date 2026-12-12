@@ -562,3 +562,30 @@ def test_save_reports_failure_but_blocked_save_is_not_a_failure(mgr):
         os.chmod(mgr.config_file, stat.S_IWRITE | stat.S_IREAD)
     _write(mgr, {"schema": 3})                            # новая схема: о ней уже сказали
     assert mgr.save(mgr.load()) is True
+
+
+@pytest.mark.parametrize("data, check", [
+    ({"settings": {"max_parallel": 1e999}}, lambda st, d: st.max_parallel == d.max_parallel),
+    ({"settings": {"history_keep_days": -1e999}},
+     lambda st, d: st.history_keep_days == d.history_keep_days),
+    ({"window": {"width": 1e999, "left": -1e999}},
+     lambda st, d: (st.window.width, st.window.left) == (d.window.width, d.window.left)),
+    ({"window": {"placement": [0, 0, 1e999, 5]}}, lambda st, d: st.window.placement is None),
+], ids=["max_parallel", "keep_days", "window", "placement"])
+def test_infinity_in_an_integer_field_falls_back_only_for_it(mgr, data, check):
+    """json читает 1e999 как inf, а int(inf) — OverflowError: запуск падал
+    (план 3, шаг 7.5). Теперь — дефолт поля, остальное читается."""
+    _write(mgr, {"schema": 2, "settings": {"download_tool": "aria2c"}, **{
+        k: ({**v, "download_tool": "aria2c"} if k == "settings" else v) for k, v in data.items()}})
+    state = mgr.load()
+    assert state.download_tool == "aria2c"
+    assert check(state, mgr.defaults())
+
+
+def test_infinite_schema_is_read_as_missing(mgr):
+    """schema: 1e999 — как отсутствующая (1): миграция с резервной копией,
+    файл не теряется."""
+    import os
+    _write(mgr, {"schema": 1e999, "settings": {"download_tool": "aria2c"}})
+    assert mgr.load().download_tool == "aria2c"
+    assert os.path.exists(f"{mgr.config_file}.v1.bak")

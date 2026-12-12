@@ -72,10 +72,12 @@ def safe_str(value: Any) -> str:
 
 
 def safe_int(value: Any, default: int = 0) -> int:
+    """Целое или default. OverflowError — бесконечность (json читает 1e999
+    как inf): ручная правка не должна ронять запуск."""
     if value is None or value == "": return default
     try:
         return int(float(str(value)))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, OverflowError):
         return default
 
 

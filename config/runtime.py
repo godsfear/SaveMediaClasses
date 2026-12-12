@@ -41,7 +41,7 @@ class WindowConfig:
             return None
         try:
             left, top, right, bottom = (int(v) for v in raw)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return None
         return (left, top, right, bottom) if right > left and bottom > top else None
 
