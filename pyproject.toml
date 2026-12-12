@@ -7,7 +7,23 @@ dependencies = [
     # разрешает runtime-зависимости отдельно и при диапазоне может упаковать
     # более новый, протокольно несовместимый Python-пакет.
     "flet==0.86.5",
-    "httpx[socks]>=0.28.1",   # socks5/socks5h-прокси (socksio)
+    "httpx[socks]==0.28.1",   # socks5/socks5h-прокси (socksio)
+    # flet build ставит пакеты сам (pip по этому списку), а не из uv.lock:
+    # транзитивные зависимости закреплены здесь теми же версиями, что в lock,
+    # иначе в релиз попадали бы не те версии, что прошли тесты. Без маркеров
+    # окружения — flet_cli передаёт строки через .BAT. Сверку делает CI
+    # (.github/scripts/check_build_deps.py). Обновлять вместе с uv.lock.
+    "anyio==4.13.0",
+    "certifi==2026.4.22",
+    "h11==0.16.0",
+    "httpcore==1.0.9",
+    "idna==3.15",
+    "msgpack==1.1.2",
+    "oauthlib==3.3.1",
+    "repath==0.9.0",
+    "six==1.17.0",
+    "socksio==1.0.0",
+    "typing-extensions==4.16.0",
 ]
 
 [project.optional-dependencies]
@@ -15,7 +31,15 @@ dev = [
     "flet-cli==0.86.5",
     "flet-desktop==0.86.5",
     "pytest>=8.0",
+    "ruff==0.17.7",
 ]
+
+[tool.ruff]
+extend-exclude = ["build", "graphify-out"]
+
+[tool.ruff.lint]
+# Только ошибки (неопределённые и неиспользуемые имена и т. п.), не стиль.
+select = ["F"]
 
 [tool.flet]
 company = "godsfear"
@@ -42,9 +66,17 @@ exclude = [
     "tests",
     "images",
     "tools",
-    "config.json",
+    # Данные пользователя (локальная сборка из рабочей папки не должна их упаковать).
+    "config.json*",
+    "cache.json",
+    "update_failed.json",
     "savemedia.db",
+    "savemedia.db-wal",
+    "savemedia.db-shm",
     "savemedia.log",
+    "savemedia.log.*",
+    "SaveMedia-update*.log",
+    "docs",
     "uv.lock",
     "readme.md",
     "__pycache__",

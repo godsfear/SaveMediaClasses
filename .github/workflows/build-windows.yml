@@ -33,6 +33,10 @@ jobs:
         shell: bash
         run: uv version --no-sync "${GITHUB_REF_NAME#v}"
 
+      # Неопределённые и неиспользуемые имена ловятся до тестов (правила F).
+      - name: Lint
+        run: uv run --extra dev ruff check .
+
       - name: Tests
         run: uv run --extra dev pytest -q
 
@@ -45,14 +49,15 @@ jobs:
           Rename-Item build/windows SaveMedia
           Compress-Archive -Path build/SaveMedia -DestinationPath SaveMedia_win64.zip
 
-      # httpx[socks] — без socksio любой запрос через socks5-прокси падает
-      # (проверка версий, обновление, превью). Проверяем, что flet build его упаковал.
+      # flet build ставит пакеты сам, а не из uv.lock: сверяем, что в сборку
+      # попали ровно те версии, на которых прошли тесты (и что ничего не
+      # потерялось — например, socksio, без которого падает socks5-прокси).
       - name: Check packaged dependencies
-        shell: pwsh
+        shell: bash
         run: |
-          if (-not (Test-Path build/SaveMedia/site-packages/socksio)) {
-            throw "socksio is missing from the build (httpx[socks])"
-          }
+          uv export --frozen --no-dev --no-emit-project --no-hashes > locked-requirements.txt
+          uv run --extra dev python .github/scripts/check_build_deps.py \
+            build/SaveMedia/site-packages locked-requirements.txt
 
       - uses: actions/upload-artifact@v5
         with:
