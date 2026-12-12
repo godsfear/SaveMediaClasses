@@ -274,10 +274,22 @@ def test_tool_replacement_waits_while_downloads_run(tmp_path):
 
 # ── Один путь установки бинарника (план 2, шаг 5.3) ───────────────────────────
 
-def _install_ctx(tmp_path, body, verify):
+def _install_ctx(tmp_path, body, verify, sums=None):
+    """Релиз yt-dlp: сам exe и SHA2-256SUMS того же релиза (по умолчанию —
+    с верным хешем body)."""
+    import hashlib
+
     from managers.tool_specs import InstallContext
 
-    transport = httpx.MockTransport(lambda _req: httpx.Response(200, content=body))
+    if sums is None:
+        sums = f"{hashlib.sha256(body).hexdigest()}  yt-dlp.exe\n"
+
+    def respond(request):
+        if request.url.path.endswith("/SHA2-256SUMS"):
+            return httpx.Response(200, text=sums)
+        return httpx.Response(200, content=body)
+
+    transport = httpx.MockTransport(respond)
     client = httpx.AsyncClient(transport=transport)
     state = AppState(tools={"yt-dlp": YtDlpTool().default_config()})
     ctx = InstallContext(client=client, tools_dir=str(tmp_path / "tools"),
@@ -479,3 +491,32 @@ def test_update_removes_staging_left_by_an_interrupted_install(tmp_path):
                                    on_progress=lambda pct: None,
                                    on_done=lambda *a, **kw: None))
     assert not stale.exists()
+
+
+@pytest.mark.parametrize("sums", [
+    "0" * 64 + "  yt-dlp.exe\n",                 # хеш не тот (подмена, битая загрузка)
+    "",                                           # файла нет в списке
+], ids=["mismatch", "not-listed"])
+def test_ytdlp_with_a_wrong_checksum_is_not_run_or_installed(tmp_path, sums):
+    """Скачанный yt-dlp сверяется с SHA2-256SUMS того же релиза ДО пробного
+    запуска: несовпадение — отказ, ничего не запускалось и не заменено
+    (план 3, шаг 9.6)."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    exe = tools / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
+    exe.write_bytes(b"working build")
+    ran = []
+
+    async def verify(binary, path):
+        ran.append(path)
+        return True
+
+    async def run():
+        ctx, client = _install_ctx(tmp_path, b"tampered build", verify, sums=sums)
+        async with client:
+            await YtDlpTool().install(ctx)
+
+    with pytest.raises(RuntimeError, match="checksum"):
+        asyncio.run(run())
+    assert ran == [] and exe.read_bytes() == b"working build"
+    assert not list(tools.glob(".staging-*")), _staging_report(tools)

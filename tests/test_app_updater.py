@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from managers.app_updater import (
@@ -340,8 +341,13 @@ def test_failed_update_download_leaves_no_work_folder(tmp_path, monkeypatch):
     async def fail(*args, **kwargs):
         raise OSError("network down")
 
+    async def expected(*args):
+        return "0" * 64
+
     monkeypatch.setattr(app_updater, "stream_to_file", fail)
-    release = app_updater.AppRelease(version="9.9.9", page_url="p", asset_url="https://a/z.zip")
+    monkeypatch.setattr(app_updater, "expected_sha256", expected)
+    release = app_updater.AppRelease(version="9.9.9", page_url="p", asset_url="https://a/z.zip",
+                                     hash_url="https://a/z.zip.sha256")
     with pytest.raises(OSError):
         asyncio.run(app_updater.download_release(release, None, 5, lambda pct: None))
     assert not list(tmp_path.glob("SaveMedia-update-*"))
@@ -387,3 +393,67 @@ def test_install_script_is_packaged_next_to_the_updater():
     from managers.app_updater import build_install_script
     script = build_install_script()
     assert script.startswith("# ") and "SAVEMEDIA_UPD_ACK" in script
+
+
+def _serve_release(monkeypatch, tmp_path, archive: bytes, sums: str | None):
+    """Подставной GitHub: архив релиза и (если sums не None) его .sha256."""
+    import hashlib
+
+    import managers.app_updater as app_updater
+    monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    real_client = httpx.AsyncClient
+
+    def respond(request):
+        if request.url.path.endswith(".sha256"):
+            return httpx.Response(200, text=sums)
+        return httpx.Response(200, content=archive)
+
+    monkeypatch.setattr(app_updater.httpx, "AsyncClient",
+                        lambda **kw: real_client(transport=httpx.MockTransport(respond)))
+    return app_updater.AppRelease(
+        version="9.9.9", page_url="p", asset_url="https://h/SaveMedia_win64.zip",
+        hash_url="" if sums is None else "https://h/SaveMedia_win64.zip.sha256"), \
+        hashlib.sha256(archive).hexdigest()
+
+
+def _release_zip() -> bytes:
+    import io
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(f"SaveMedia/{EXE_NAME}", b"exe")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize("case", ["ok", "mismatch", "no-hash-file"])
+def test_release_archive_is_checked_against_its_sha256_before_unpacking(tmp_path, monkeypatch,
+                                                                        case):
+    """Архив релиза сверяется с SaveMedia_win64.zip.sha256 до распаковки;
+    файл хеша обязателен (план 3, шаг 9.6)."""
+    import asyncio
+
+    import managers.app_updater as app_updater
+    archive = _release_zip()
+    release, digest = _serve_release(
+        monkeypatch, tmp_path, archive,
+        None if case == "no-hash-file" else
+        f"{digest_of(archive) if case == 'ok' else '0' * 64}  SaveMedia_win64.zip\n")
+    coro = app_updater.download_release(release, None, 5, lambda pct: None)
+    if case == "ok":
+        downloaded = asyncio.run(coro)
+        assert downloaded.ready
+    else:
+        with pytest.raises(RuntimeError, match="checksum"):
+            asyncio.run(coro)
+        assert not list(tmp_path.glob("SaveMedia-update-*"))    # ничего не распаковано
+
+
+def digest_of(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_release_lists_its_checksum_asset():
+    from managers.infra.github import Release
+    rel = app_release(Release(tag="v1.7.0", page_url="p", assets={
+        "SaveMedia_win64.zip": "https://h/z", "SaveMedia_win64.zip.sha256": "https://h/z.sha256"}))
+    assert rel.hash_url == "https://h/z.sha256"

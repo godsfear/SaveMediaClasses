@@ -33,6 +33,7 @@ from typing import Callable, Optional
 import httpx
 
 from config import safe_str
+from managers.infra.checksum import ChecksumError, expected_sha256, verify_sha256
 from managers.infra.github import Release, latest_release
 from managers.infra.http import stream_to_file
 from managers.infra.process import without_embedded_python
@@ -40,6 +41,7 @@ from managers.tool_specs import STATUS_OUTDATED, classify_version
 
 RELEASES_API = "https://api.github.com/repos/godsfear/SaveMediaClasses/releases/latest"
 ASSET_NAME   = "SaveMedia_win64.zip"   # имя архива в .github/workflows/build-windows.yml
+HASH_NAME    = ASSET_NAME + ".sha256"  # его SHA-256 (публикует тот же CI)
 EXE_NAME     = "SaveMedia.exe"
 # Данные портативной папки (paths.py): не перезаписываются, даже окажись они в архиве.
 _KEEP_FILES = ("config.json", "savemedia.db", "savemedia.db-wal", "savemedia.db-shm",
@@ -60,6 +62,7 @@ class AppRelease:
     version:   str          # "1.0.1" — без префикса v
     page_url:  str          # страница релиза на GitHub
     asset_url: str = ""     # прямая ссылка на SaveMedia_win64.zip ('' — архива нет)
+    hash_url:  str = ""     # ссылка на SaveMedia_win64.zip.sha256 ('' — нет: не ставим)
 
 
 # Версия при запуске из исходников: номер в pyproject.toml репозитория —
@@ -87,7 +90,8 @@ def app_release(release: Release | None) -> AppRelease | None:
     if release is None:
         return None
     return AppRelease(version=release.tag.lstrip("vV"), page_url=release.page_url,
-                      asset_url=release.asset_url(ASSET_NAME))
+                      asset_url=release.asset_url(ASSET_NAME),
+                      hash_url=release.asset_url(HASH_NAME))
 
 
 def is_newer(current: str, latest: str) -> bool:
@@ -152,8 +156,11 @@ def remove_stale_work(temp: Path, now: float | None = None) -> None:
 
 async def download_release(release: AppRelease, proxy_url: str | None, timeout: float,
                            on_progress: Callable[[Optional[float]], None]) -> DownloadedRelease:
-    """Скачать архив релиза и распаковать в НОВУЮ рабочую папку (у каждой
-    попытки своя: остатки прошлой и вторая портативная копия не мешают)."""
+    """Скачать архив релиза, сверить его SHA-256 с файлом хеша того же релиза
+    (обязателен: без него не ставим) и распаковать в НОВУЮ рабочую папку (у
+    каждой попытки своя: остатки прошлой и вторая портативная копия не мешают)."""
+    if not release.hash_url:
+        raise ChecksumError(f"release {release.version} has no checksum ({HASH_NAME})")
     temp = Path(tempfile.gettempdir())
     await asyncio.to_thread(remove_stale_work, temp)
     work = Path(tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=temp))
@@ -161,9 +168,11 @@ async def download_release(release: AppRelease, proxy_url: str | None, timeout: 
         zip_path = work / ASSET_NAME
         async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout,
                                      follow_redirects=True) as client:
+            expected = await expected_sha256(client, release.hash_url, ASSET_NAME)
             await stream_to_file(client, release.asset_url, str(zip_path), on_progress,
                                  chunk_size=65_536)
-        on_progress(None)   # распаковка — индетерминированный прогресс
+        on_progress(None)   # сверка и распаковка — индетерминированный прогресс
+        await asyncio.to_thread(verify_sha256, str(zip_path), expected)
         app_dir = await asyncio.to_thread(extract_app, zip_path, work / "new")
     except BaseException:
         # Неудачная попытка не оставляет папку на сутки (до remove_stale_work).

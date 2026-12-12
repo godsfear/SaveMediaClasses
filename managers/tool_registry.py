@@ -31,6 +31,7 @@ from config import (
     ToolConfig, YtDlpConfig, Aria2cConfig, BinaryDef, CommandSpec,
     YtDlpParameters, VersionError,
 )
+from managers.infra.checksum import expected_sha256
 from managers.infra.http import get_ok
 from managers.tool_specs import (
     BaseTool, InstallContext, ManualInstallRequired,
@@ -86,7 +87,15 @@ class YtDlpTool(GitHubReleaseTool):
         return safe_str(lines[0])
 
     async def install(self, ctx: InstallContext) -> None:
-        await install_binary(ctx, ctx.download_url, self.primary_binary(ctx.state))
+        # Хеш — из SHA2-256SUMS рядом с exe (тот же каталог релиза), до пробного
+        # запуска скачанного. ponytail: при ссылке на latest список и exe
+        # берутся двумя запросами — в минуту выхода релиза они могут
+        # разойтись (отказ, повтор помогает); ссылка на конкретный релиз
+        # решила бы это, если станет заметно.
+        name = ctx.download_url.rstrip("/").rsplit("/", 1)[-1]
+        sums_url = ctx.download_url.rstrip("/").rsplit("/", 1)[0] + "/SHA2-256SUMS"
+        sha256 = await expected_sha256(ctx.client, sums_url, name)
+        await install_binary(ctx, ctx.download_url, self.primary_binary(ctx.state), sha256)
 
 # ── Deno (JS runtime для полноценной поддержки YouTube в yt-dlp) ────────────
 

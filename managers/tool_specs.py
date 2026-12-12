@@ -34,6 +34,7 @@ from config import (
     BinaryDef, ToolConfig, Version, VersionError,
 )
 from managers.infra.archive import install_members_from_zip, install_staged, remove_tree
+from managers.infra.checksum import verify_sha256
 from managers.infra.github import Release, latest_release
 from managers.infra.http import stream_to_file
 
@@ -250,17 +251,21 @@ class GitHubReleaseTool(BaseTool):
 
 # ── Общие примитивы для реализаций инструментов ──────────────────────────────────
 
-async def install_binary(ctx: "InstallContext", url: str, binary: BinaryDef) -> str:
+async def install_binary(ctx: "InstallContext", url: str, binary: BinaryDef,
+                         sha256: str = "") -> str:
     """Одиночный бинарник тем же путём, что архивы: загрузка в staging →
-    проверка (ctx.verify: не запускается или версия не распознана — отказ,
-    например HTML-страница провайдера вместо exe) → замена через *.bak
-    (работающий exe не мешает). Возвращает путь установленного файла."""
+    сверка SHA-256 (если известен — до любого запуска скачанного) → проверка
+    (ctx.verify: не запускается или версия не распознана — отказ, например
+    HTML-страница провайдера вместо exe) → замена через *.bak (работающий exe
+    не мешает). Возвращает путь установленного файла."""
     name = f"{binary.filename}{ctx.ext}"
     os.makedirs(ctx.tools_dir, exist_ok=True)
     staging = tempfile.mkdtemp(prefix=".staging-", dir=ctx.tools_dir)
     try:
         staged = os.path.join(staging, name)
         await stream_to_file(ctx.client, url, staged, ctx.on_progress)
+        if sha256:
+            await asyncio.to_thread(verify_sha256, staged, sha256)
         if os.name != "nt":
             os.chmod(staged, 0o755)
         if ctx.verify is not None and not await ctx.verify(binary, staged):
