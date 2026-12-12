@@ -548,3 +548,17 @@ def test_old_aria2c_flags_written_by_1_4_or_1_5_are_dropped_from_schema_2(mgr):
 
     _write(mgr, {"schema": 2, "tools": {"aria2c": {"parameters": {"download": "--my-flags"}}}})
     assert mgr.load().aria2c.parameters.download == "--my-flags"
+
+
+def test_save_reports_failure_but_blocked_save_is_not_a_failure(mgr):
+    import os
+    import stat
+    _write(mgr, {"schema": 2})
+    os.chmod(mgr.config_file, stat.S_IREAD)
+    try:
+        assert mgr.save(mgr.load()) is False
+        assert not os.path.exists(f"{mgr.config_file}.tmp")
+    finally:
+        os.chmod(mgr.config_file, stat.S_IWRITE | stat.S_IREAD)
+    _write(mgr, {"schema": 3})                            # новая схема: о ней уже сказали
+    assert mgr.save(mgr.load()) is True

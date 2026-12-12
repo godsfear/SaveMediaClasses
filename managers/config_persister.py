@@ -43,3 +43,26 @@ class ConfigPersister:
         if task is not None and not task.done():
             task.cancel()
         self._pending = None
+
+
+def wire_persistence(bus, config_mgr, state, cache, *, task_runner: Callable[..., Any],
+                     delay: float, on_failure: Callable[[str], None]) -> ConfigPersister:
+    """Связка сохранения настроек приложения: SettingsChangedEvent — отложенная
+    запись, AppClosingEvent — немедленная (подписываться ПОСЛЕДНИМ: до неё
+    закрытие успевает сохранить окно и остановить загрузки). Первый сбой
+    записи config.json за сессию — on_failure(путь): правки не теряются молча."""
+    from events import AppClosingEvent, SettingsChangedEvent
+    reported = False
+
+    def write() -> None:
+        nonlocal reported
+        ok = config_mgr.save(state)
+        config_mgr.save_cache(cache)      # кэш — не настройки: сбой только в лог
+        if not ok and not reported:
+            reported = True
+            on_failure(str(config_mgr.config_file))
+
+    persister = ConfigPersister(write, task_runner, delay)
+    bus.on(SettingsChangedEvent, persister.schedule)
+    bus.on(AppClosingEvent, persister.flush)
+    return persister

@@ -10,14 +10,14 @@ from controllers import (
 )
 from events import (
     ToolsCheckedEvent, ToolsRestoredEvent,
-    SettingsChangedEvent, ResumeDownloadEvent, AppClosingEvent,
+    SettingsChangedEvent, ResumeDownloadEvent,
 )
 from i18n import Locale
 from controllers.app_update_controller import AppUpdateController
 from controllers.language_controller import LanguageController
 from managers.app_updater import take_update_failure
 from managers.tool_registry import DEFAULT_TOOLS
-from managers.config_persister import ConfigPersister
+from managers.config_persister import wire_persistence
 from paths import AppPaths
 from screens.history_screen import HistoryScreen
 from screens.main_screen import MainScreen
@@ -117,18 +117,6 @@ class SaveMediaApp:
         main_screen.sync_from_state()
         settings_screen.sync_from_state()
 
-        # ── Сохранение: единый обработчик SettingsChangedEvent ───────────────
-        # Push-модель: поля экранов пишут в state сразу при правке (bind_field),
-        # источники лишь публикуют событие. Запись НА ДИСК дебаунсится
-        # (ConfigPersister): правка hex-цвета шлёт событие на каждый символ —
-        # пишем после паузы тишины. На закрытии — немедленный flush
-        # (AppClosingEvent приходит до destroy).
-        def write_config() -> None:
-            svc.config_mgr.save(svc.state)
-            svc.config_mgr.save_cache(svc.cache)
-
-        persister = ConfigPersister(write_config, page.run_task, PERSIST_DEBOUNCE_SECONDS)
-
         # ── Контроллеры ───────────────────────────────────────────────────────
         window_ctrl = WindowController(page, svc)
 
@@ -165,9 +153,19 @@ class SaveMediaApp:
         # карточку нарисует MainScreen (по DownloadAcceptedEvent), а здесь —
         # только переключение на главный экран.
         svc.bus.on(ResumeDownloadEvent, lambda e: nav_ctrl.show_main())
-        svc.bus.on(SettingsChangedEvent, persister.schedule)
-        svc.bus.on(AppClosingEvent,      persister.flush)
         svc.bus.on(ToolsCheckedEvent,    _on_tools_checked)
+
+        # ── Сохранение настроек ───────────────────────────────────────────────
+        # Push-модель: поля экранов пишут в state сразу при правке, источники
+        # публикуют SettingsChangedEvent. Запись на диск дебаунсится (правка
+        # hex-цвета шлёт событие на каждый символ), на закрытии — сразу.
+        def _config_save_failed(path: str) -> None:
+            s = Locale.load(svc.state.language)
+            nav_ctrl.show_notice(s.config_issue_title, s.fmt("config_save_failed", detail=path))
+
+        wire_persistence(svc.bus, svc.config_mgr, svc.state, svc.cache,
+                         task_runner=page.run_task, delay=PERSIST_DEBOUNCE_SECONDS,
+                         on_failure=_config_save_failed)
 
         # ── Инициализация окна и AppBar ───────────────────────────────────────
         window_ctrl.apply_geometry()

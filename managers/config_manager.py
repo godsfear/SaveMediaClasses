@@ -28,6 +28,8 @@ from i18n import Locale
 from state import AppState, RuntimeCache
 
 CONFIG_SCHEMA = 2
+# Подмена файла конфига: повторы против коротких блокировок (антивирус).
+_REPLACE_ATTEMPTS, _REPLACE_PAUSE = 3, 0.05
 
 # Значения, бывшие дефолтами в прошлых релизах: в конфиге схемы 1 они — не
 # выбор пользователя, а снимок старого дефолта. При миграции отбрасываются,
@@ -276,17 +278,20 @@ class ConfigManager:
 
     # ── Сохранение ────────────────────────────────────────────────────────────
 
-    def save(self, state: AppState) -> None:
-        """AppState → config.json: только отличия от дефолтов (схема 2)."""
+    def save(self, state: AppState) -> bool:
+        """AppState → config.json: только отличия от дефолтов (схема 2).
+        False — записать не удалось (файл только для чтения, занят). Запрет
+        записи (нечитаемый файл, новая схема) — не сбой: о нём уже сказано при
+        старте."""
         if self._save_blocked:
             self._log.warning("Config not saved: %s is unreadable or from a newer version",
                               self.config_file)
-            return
+            return True
         diff = dict_diff(self._serialize(state), self._serialize(self.defaults()))
         # Язык — всегда: его дефолт зависит от языка ОС, и выбор, совпавший с
         # ним, иначе не сохранился бы (смена языка Windows меняла бы и наш).
-        self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **diff,
-                                            "language": state.language})
+        return self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **diff,
+                                                   "language": state.language})
 
     def load_cache(self) -> RuntimeCache:
         """cache.json → RuntimeCache. Нет файла — кэш из конфига схемы 1 (если
@@ -302,8 +307,8 @@ class ConfigManager:
                               self.cache_file, exc_info=True)
             return RuntimeCache()
 
-    def save_cache(self, cache: RuntimeCache) -> None:
-        self._write_json(self.cache_file, cache.to_dict())
+    def save_cache(self, cache: RuntimeCache) -> bool:
+        return self._write_json(self.cache_file, cache.to_dict())
 
     @staticmethod
     def _serialize(state: AppState) -> Dict[str, Any]:
@@ -322,9 +327,11 @@ class ConfigManager:
             "language": state.language,
         }
 
-    def _write_json(self, path, data: Dict[str, Any]) -> None:
-        # Через временный файл + os.replace: оборванная запись (сбой диска, убитый
-        # процесс) не должна оставить пользователя без файла.
+    def _write_json(self, path, data: Dict[str, Any]) -> bool:
+        """Записать через временный файл + os.replace: оборванная запись (сбой
+        диска, убитый процесс) не оставит пользователя без файла. Подмену
+        повторяем: антивирус или индексатор ненадолго держат файл. False — не
+        записано, .tmp убран."""
         tmp_path = f"{path}.tmp"
         try:
             with open(tmp_path, "w", encoding="utf-8") as f:
@@ -333,9 +340,21 @@ class ConfigManager:
                 # может оставить пустой/рваный файл.
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_path, path)
+            for attempt in range(_REPLACE_ATTEMPTS):
+                try:
+                    os.replace(tmp_path, path)
+                    return True
+                except PermissionError:
+                    if attempt + 1 == _REPLACE_ATTEMPTS:
+                        raise
+                    time.sleep(_REPLACE_PAUSE)
         except OSError:
             self._log.exception("Failed to save %s", path)
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        return False
 
     # ── Миграция схемы 1 → 2 ──────────────────────────────────────────────────
 

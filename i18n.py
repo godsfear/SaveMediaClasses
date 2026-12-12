@@ -145,6 +145,7 @@ class Strings:
     seed_no_seeder:          str = ""
     config_proxy_required:   str = ""
     config_newer_schema:     str = ""  # "{detail}" — путь к config.json
+    config_save_failed:      str = ""  # "{detail}" — путь к config.json
     tool_update_manual:      str = ""  # "install manually: {hint}" (non-Windows ffmpeg)
 
     # Загрузки — финальные сообщения в карточке
