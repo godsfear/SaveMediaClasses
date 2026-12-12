@@ -247,11 +247,11 @@ class SaveMediaApp:
 
         # Проблема с config.json — после показа окна: шина синхронная, а до этого
         # момента сообщить было некому; строку статуса перетёрли бы проверки.
-        issue = svc.config_mgr.load_issue
-        if issue is not None:
+        issues = svc.config_mgr.load_issues
+        if issues:
             s = Locale.load(svc.state.language)
-            nav_ctrl.show_notice(s.config_issue_title,
-                                 s.fmt(f"config_{issue.kind}", detail=issue.detail))
+            nav_ctrl.show_notice(s.config_issue_title, "\n\n".join(
+                s.fmt(f"config_{issue.kind}", detail=issue.detail) for issue in issues))
         # Прошлое самообновление не встало (установщик оставил метку) — сказать.
         failure = take_update_failure(svc.paths)
         if failure is not None:

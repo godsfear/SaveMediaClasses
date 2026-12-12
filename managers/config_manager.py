@@ -73,7 +73,7 @@ class ConfigManager:
         self._legacy_cache: RuntimeCache | None = None
         # Итог последней load(): None — всё в порядке. Публикует его app.py,
         # когда интерфейс готов (шина синхронная, подписчиков ещё нет).
-        self.load_issue: ConfigLoadIssue | None = None
+        self.load_issues: list[ConfigLoadIssue] = []
         self._save_blocked = False
 
     # ── Загрузка ──────────────────────────────────────────────────────────────
@@ -106,7 +106,11 @@ class ConfigManager:
             dp = defaults.download_path
 
         proxy_enabled = fb_bool(cfg, "proxy_enabled", defaults.proxy_enabled)
-        raw_proxy = fb_str(cfg, "proxy_address", defaults.proxy_address)
+        # Пустой адрес — выбор пользователя (очистил поле), а не «нет значения»:
+        # дефолт — только при отсутствии ключа, иначе после перезапуска кнопка
+        # на панели включила бы прокси на адрес, который он удалил.
+        raw_proxy = (safe_str(cfg["proxy_address"]) if "proxy_address" in cfg
+                     else defaults.proxy_address)
         try:
             proxy_address = normalize_proxy(raw_proxy)
         except ValueError:
@@ -114,7 +118,12 @@ class ConfigManager:
             # игнорировать при включённом прокси (трафик пошёл бы мимо него).
             self._log.warning("Invalid proxy address in config: %r", raw_proxy)
             proxy_enabled, proxy_address = False, ""
-            self.load_issue = ConfigLoadIssue("proxy_invalid", raw_proxy)
+            self.load_issues.append(ConfigLoadIssue("proxy_invalid", raw_proxy))
+        if proxy_enabled and not proxy_address:
+            # Включён, но без адреса (ручная правка) — трафик шёл бы напрямую
+            # при индикаторе «ВКЛ».
+            proxy_enabled = False
+            self.load_issues.append(ConfigLoadIssue("proxy_required", ""))
 
         tools_raw = raw.get("tools", {})
         tools = {}
@@ -332,7 +341,7 @@ class ConfigManager:
 
         Файл пользователя никогда не перезаписывается молча: непригодный
         откладывается в сторону, нечитаемый — блокирует сохранение."""
-        self.load_issue = None
+        self.load_issues = []
         self._save_blocked = False
         if not os.path.exists(self.config_file):
             return None
@@ -362,9 +371,9 @@ class ConfigManager:
             self._log.warning("Failed to move aside %s", self.config_file, exc_info=True)
             self._block_saving()
             return None
-        self.load_issue = ConfigLoadIssue("broken", broken)
+        self.load_issues.append(ConfigLoadIssue("broken", broken))
         return None
 
     def _block_saving(self) -> None:
         self._save_blocked = True
-        self.load_issue = ConfigLoadIssue("unreadable", str(self.config_file))
+        self.load_issues.append(ConfigLoadIssue("unreadable", str(self.config_file)))

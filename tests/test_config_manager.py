@@ -134,7 +134,7 @@ def test_broken_file_is_moved_aside_not_overwritten(mgr, content):
     state = mgr.load()
 
     assert state.theme_mode == "dark"                   # дефолты
-    issue = mgr.load_issue
+    [issue] = mgr.load_issues
     assert issue is not None and issue.kind == "broken"
     assert Path(issue.detail).read_bytes() == raw         # оригинал цел
     assert not cfg.exists()
@@ -147,7 +147,7 @@ def test_bom_is_accepted(mgr):
     Path(mgr.config_file).write_text('\ufeff{"settings": {"download_tool": "aria2c"}}',
                                      encoding="utf-8")
     assert mgr.load().download_tool == "aria2c"
-    assert mgr.load_issue is None
+    assert mgr.load_issues == []
 
 
 def test_unreadable_file_blocks_saving(mgr, monkeypatch):
@@ -166,14 +166,14 @@ def test_unreadable_file_blocks_saving(mgr, monkeypatch):
     monkeypatch.setattr("managers.config_manager.open", locked_open, raising=False)
     state = mgr.load()
 
-    assert mgr.load_issue is not None and mgr.load_issue.kind == "unreadable"
+    assert [i.kind for i in mgr.load_issues] == ["unreadable"]
     mgr.save(state)
     assert cfg.read_text(encoding="utf-8") == original
 
 
 def test_missing_file_is_not_an_issue(mgr):
     mgr.load()
-    assert mgr.load_issue is None
+    assert mgr.load_issues == []
 
 
 def _write(mgr, data: dict) -> None:

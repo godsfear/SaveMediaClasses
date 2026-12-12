@@ -65,21 +65,21 @@ def _load(tmp_path, proxy_address, enabled=True):
 def test_saved_proxy_without_scheme_is_normalized(tmp_path):
     mgr, state = _load(tmp_path, "10.0.0.1:3128")
     assert state.effective_proxy() == "http://10.0.0.1:3128"
-    assert mgr.load_issue is None
+    assert mgr.load_issues == []
 
 
 def test_invalid_saved_proxy_turns_proxy_off_and_reports(tmp_path):
     mgr, state = _load(tmp_path, "ftp://1.2.3.4:21")
     assert state.proxy_enabled is False and state.proxy_address == ""
-    assert mgr.load_issue.kind == "proxy_invalid"
-    assert mgr.load_issue.detail == "ftp://1.2.3.4:21"
+    assert mgr.load_issues[0].kind == "proxy_invalid"
+    assert mgr.load_issues[0].detail == "ftp://1.2.3.4:21"
 
 
 def test_saved_socks4_proxy_keeps_working_for_ytdlp(tmp_path):
     """Обновление не отнимает прокси у тех, кто качал через socks4."""
     mgr, state = _load(tmp_path, "socks4://10.0.0.5:1080")
     assert state.effective_proxy() == "socks4://10.0.0.5:1080"
-    assert mgr.load_issue is None
+    assert mgr.load_issues == []
     assert not Aria2cProvider.supports_proxy(state.effective_proxy())
 
 
@@ -231,3 +231,25 @@ def test_seed_without_content_on_disk_is_refused(tmp_path, file_path):
     rec = _torrent_record({}, tmp_path / file_path if file_path else "")
     assert orch.seed(rec).status == "content_missing"
     assert dm.added == []
+
+
+def test_cleared_proxy_address_survives_restart(tmp_path):
+    """Пустой адрес — выбор пользователя (прокси выключен), а не «нет значения»:
+    раньше после перезапуска он превращался в socks5://127.0.0.1:1080, и кнопка
+    на панели включала прокси на адрес, который пользователь удалил."""
+    mgr = ConfigManager(tmp_path / "config.json")
+    state = mgr.defaults()
+    state.proxy_address = ""
+    mgr.save(state)
+    assert mgr.load().proxy_address == ""
+    assert mgr.load_issues == []
+
+
+def test_enabled_proxy_without_address_is_switched_off_with_notice(tmp_path):
+    mgr = ConfigManager(tmp_path / "config.json")
+    (tmp_path / "config.json").write_text(json.dumps(
+        {"schema": 2, "settings": {"proxy_enabled": True, "proxy_address": ""}}),
+        encoding="utf-8")
+    state = mgr.load()
+    assert state.proxy_enabled is False and state.proxy_address == ""
+    assert [i.kind for i in mgr.load_issues] == ["proxy_required"]
