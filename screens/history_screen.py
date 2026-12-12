@@ -231,23 +231,25 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
     def on_show(self) -> None:
         """Экран показан (навигация): история и наличие файлов — заново
-        (файлы могли удалить, пока экран был закрыт)."""
-        self._file_exists.clear()
-        self.refresh()
+        (файлы могли удалить, пока экран был закрыт). Прежний результат
+        проверки остаётся до новой — карточки не пересоздаются и кнопки не
+        мигают, если на диске ничего не изменилось."""
+        self.refresh(recheck_files=True)
 
-    def refresh(self) -> None:
+    def refresh(self, recheck_files: bool = False) -> None:
         records = self._history.search(self._search_input.value or "",
                                        status=self._current_filter)
         self._records = records
         self._render_list(records)
         self._render_stats()
         self._safe_update()
-        unknown = {r.file_path for r in records
-                   if r.status == "completed" and r.file_path
-                   and r.file_path not in self._file_exists} - self._checking
-        if unknown:
-            self._checking |= unknown
-            self._page.run_task(self._check_files, unknown)
+        paths = {r.file_path for r in records if r.status == "completed" and r.file_path}
+        if not recheck_files:
+            paths -= self._file_exists.keys()
+        paths -= self._checking
+        if paths:
+            self._checking |= paths
+            self._page.run_task(self._check_files, paths)
 
     async def _check_files(self, paths: set[str]) -> None:
         """Наличие файлов — в потоке (сетевой диск, спящий HDD не морозят
@@ -256,9 +258,12 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             found = await asyncio.to_thread(HistoryService.probe_paths, paths)
         finally:
             self._checking -= paths
-        self._file_exists.update({path: found.get(path, "") for path in paths})
-        if found and self.layout.visible:
-            # Тот же список — меняются только карточки найденных файлов.
+        result = {path: found.get(path, "") for path in paths}
+        changed = any(self._file_exists.get(p, "") != kind for p, kind in result.items())
+        self._file_exists.update(result)
+        if changed and self.layout.visible:
+            # Тот же список — пересоздаются только карточки, чей файл
+            # появился, пропал или сменил вид (файл/папка).
             self._render_list(self._records)
             self._safe_update()
 

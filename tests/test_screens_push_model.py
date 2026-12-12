@@ -390,3 +390,46 @@ def test_history_reuses_cards_when_the_search_narrows_the_list(svc, monkeypatch)
     shown[:] = recs[:1]
     screen.refresh()
     assert made == ["a", "b"]
+
+
+def test_reopening_history_rebuilds_no_cards_when_nothing_changed(svc, tmp_path, monkeypatch):
+    """Каждое открытие истории перепроверяет файлы, но карточки с теми же
+    файлами не пересоздаются и «Открыть файл» не мигает (план 4, шаг 11.4;
+    R66). Пропавший файл — пересоздаётся только его карточка."""
+    import asyncio
+
+    from managers.models import DownloadRecord
+    from screens.history_screen import HistoryScreen
+
+    files = {t: tmp_path / f"{t}.mp4" for t in ("a", "b")}
+    for f in files.values():
+        f.write_bytes(b"x")
+    recs = [DownloadRecord(task_id=t, url=f"https://x/{t}", source="yt-dlp", status="completed",
+                           started_at=1.0, finished_at=2.0, error_message=None,
+                           file_path=str(files[t]))
+            for t in ("a", "b")]
+    history = SimpleNamespace(search=lambda text, status=None: recs, stats=lambda: {})
+    tasks = []
+    page = _page()
+    page.run_task = lambda fn, *args: tasks.append((fn, args))
+    screen = HistoryScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                           history=history, safe_update=svc.safe_update)
+    screen.layout.visible = True
+    made = []
+    real = screen._make_card
+    monkeypatch.setattr(screen, "_make_card", lambda rec: made.append(rec.task_id) or real(rec))
+
+    def open_screen():
+        screen.on_show()
+        while tasks:
+            fn, args = tasks.pop()
+            asyncio.run(fn(*args))
+
+    open_screen()
+    first = list(made)
+    open_screen()
+    open_screen()
+    assert made == first                                  # ни одной пересозданной
+    files["b"].unlink()
+    open_screen()
+    assert made[len(first):] == ["b"]
