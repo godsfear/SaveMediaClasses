@@ -224,7 +224,7 @@ def test_corrupt_history_is_set_aside_and_a_new_one_works(tmp_path, bus):
     db.write_bytes(b"this is not a database" * 100)
     (tmp_path / "savemedia.db-wal").write_bytes(b"old wal")
 
-    repo = DownloadRepository(db_path=str(db), bus=bus)
+    repo = DownloadRepository(db_path=db, bus=bus)        # Path — как AppPaths.db_file
     _start(bus, "t1", "https://x")
 
     assert repo.get("t1") is not None                        # новая база работает

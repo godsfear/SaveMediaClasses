@@ -138,8 +138,9 @@ def _casefold(value):
 
 class DownloadRepository:
 
-    def __init__(self, db_path: str, bus: EventBus) -> None:
-        self._db_path = db_path
+    def __init__(self, db_path, bus: EventBus) -> None:
+        # Строка: из AppPaths приходит Path, а к пути дописываются «-wal»/«-shm».
+        self._db_path = str(db_path)
         self._bus     = bus
         self._log     = get_logger("db")
         # Проблема при открытии (kind, detail) — её показывает приложение после
