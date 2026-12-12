@@ -29,8 +29,8 @@ def _rec(status, **kw):
     (_rec("cancelled"), False, RecordActions(resume="retry")),
     (_rec("completed", file_path="C:/v.mp4"), True, RecordActions(open_file=True)),
     (_rec("completed", file_path="C:/v.mp4"), False, RecordActions()),      # файл удалён
-    (_rec("completed", file_path="C:/m", content_hash="abc"), True,
-     RecordActions(seed="start", open_file=True)),
+    (_rec("completed", file_path="C:/m", content_hash="abc"), True,       # файл без расширения
+     RecordActions(seed="start")),
     (_rec("completed", content_hash="abc"), False,                         # путь потерян
      RecordActions(seed="start", seed_needs_path=True)),
     (_rec("seeding", file_path="C:/m", content_hash="abc"), True,
@@ -43,7 +43,7 @@ def test_record_actions_for_every_status(rec, exists, expected):
 
 @pytest.mark.parametrize("name, openable", [
     ("Movie.mp4", True), ("song.MP3", True), ("cover.jpg", True), ("book.pdf", True),
-    ("Show S01", True),                                   # папка многофайлового торрента
+    ("Show S01", False),          # файл без расширения: Windows запустила бы Show S01.exe рядом
     ("Movie.mp4.exe", False), ("setup.msi", False), ("x.scr", False), ("a.lnk", False),
     ("page.url", False), ("help.chm", False), ("run.bat", False), ("tool.unknownext", False),
 ])
@@ -69,3 +69,11 @@ def test_probe_paths_reports_files_and_folders(tmp_path):
     folder.mkdir()
     assert HistoryService.probe_paths([str(here), str(folder), str(tmp_path / "gone"), ""]) == {
         str(here): "file", str(folder): "dir"}
+
+
+def test_torrent_folder_without_dots_is_opened_as_a_folder():
+    """Папка многофайлового торрента без точки в имени — папка (is_dir), её
+    открыть можно; файл с тем же именем — нет (план 4, шаг 10.2)."""
+    rec = _rec("completed", file_path="C:/dl/Show S01")
+    assert HistoryService.actions(rec, True, is_dir=True).open_file is True
+    assert HistoryService.actions(rec, True, is_dir=False).open_file is False

@@ -280,3 +280,29 @@ def test_clearing_the_cookie_browser_turns_cookies_off(ui):
     ui.general.cookies_browser_dropdown.value = "chrome"
     ui.general._on_browser_dropdown_change(None)
     assert c.browser == "chrome" and c.active is False
+
+
+# ── Открытие путей (план 4, шаг 10.2) ─────────────────────────────────────────
+
+def test_open_path_never_lets_windows_pick_a_program_next_to_the_path(tmp_path, monkeypatch):
+    """Для «X» без расширения ShellExecute ищет X.exe/X.cmd рядом и запускает
+    его даже при существующей папке X. Папка — с завершающим разделителем;
+    несуществующее и файл без расширения — не открываются."""
+    import os
+    import sys
+
+    import ui_utils
+    opened = []
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ui_utils.os, "startfile", opened.append, raising=False)
+    folder = tmp_path / "Youtube"
+    folder.mkdir()
+    (tmp_path / "Youtube.cmd").write_text("echo pwned")
+    noext = tmp_path / "README"
+    noext.write_text("x")
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+
+    for path in (folder, str(folder).replace("\\", "/"), noext, tmp_path / "missing.mp4", video):
+        ui_utils.open_path(str(path))
+    assert opened == [str(folder) + os.sep, str(folder) + os.sep, str(video)]

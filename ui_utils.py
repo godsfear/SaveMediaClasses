@@ -19,8 +19,18 @@ from app_logging import get_logger
 
 def open_path(path: str) -> None:
     """Открыть путь системным способом: для папки — проводник, для файла —
-    ассоциированное приложение (плеер, редактор и т.п.)."""
+    ассоциированное приложение (плеер, редактор и т.п.).
+
+    Папка — с завершающим разделителем: для пути без расширения ShellExecute
+    ищет рядом <имя>.exe/.cmd/.lnk и запускает их, даже если папка есть.
+    Файл — только существующий и с расширением (по той же причине)."""
     try:
+        path = os.path.normpath(path)
+        if os.path.isdir(path):
+            path = os.path.join(path, "")
+        elif not os.path.isfile(path) or not os.path.splitext(path)[1]:
+            get_logger("app").warning("Not opening %s: missing or without extension", path)
+            return
         if sys.platform == "win32":
             os.startfile(path)
         elif sys.platform == "darwin":

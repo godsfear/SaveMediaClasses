@@ -39,10 +39,10 @@ _RESUME = {"incomplete": "resume", "failed": "retry", "cancelled": "retry"}
 
 
 def _openable(path: str) -> bool:
-    """Открыть ассоциацией можно только медиа и документы (OPENABLE_EXTENSIONS);
-    папку — всегда (её проверяет is_dir: в имени торрента бывают точки)."""
-    ext = os.path.splitext(path)[1].lower()
-    return not ext or ext in OPENABLE_EXTENSIONS
+    """Открыть ассоциацией можно только медиа и документы (OPENABLE_EXTENSIONS).
+    Файл без расширения — нет: Windows запустила бы одноимённую программу
+    рядом. Папку решает is_dir (в имени торрента бывают точки)."""
+    return os.path.splitext(path)[1].lower() in OPENABLE_EXTENSIONS
 
 
 class HistoryService:
