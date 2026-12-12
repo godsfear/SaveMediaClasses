@@ -167,6 +167,7 @@
     "config_save_failed": "Could not save settings to {detail}: the file is read-only or used by another program. Changes made in this session will not be saved while the file is unavailable.",
     "history_issue_title": "Download history",
     "history_reset": "The download history file was damaged and has been set aside as {detail}. A new history has been started.",
+    "data_moved_aside": "The program folder is not writable:\n{src}\n\nSettings and history have been copied to your user profile:\n{dst}\n\nThe profile had its own history without settings — it was not deleted but moved here:\n{aside}\n\nThe original files in the program folder are untouched.",
     "data_moved": "The program folder is not writable:\n{src}\n\nSettings and history have been copied to your user profile:\n{dst}\n\nThey are kept there from now on; the original files are untouched.",
     "data_stale": "The settings and history in the program folder are newer, but that folder is not writable:\n{src}\n\nAn older copy from your user profile is used:\n{dst}\n\nTo get the newer data back, allow writing to the program folder and restart SaveMedia.",
     "status_tools_unchecked": "Could not check for updates: {names} — no network or GitHub is limiting requests. The check will run again at the next start.",

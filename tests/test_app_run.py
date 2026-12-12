@@ -175,6 +175,25 @@ def test_data_folder_notices_are_shown_at_startup(tmp_path, monkeypatch, field, 
     assert any(str(tmp_path / "other") in t for t in texts), texts
 
 
+def test_profile_history_set_aside_during_the_copy_is_reported(tmp_path, monkeypatch):
+    """Своя история профиля отложена перед копией (R126) — сообщение о копии
+    называет и папку отложенного (план 6, шаг 14.4)."""
+    import dataclasses
+    real = app_module.Services.create
+    aside = tmp_path / "user" / "backup" / "replaced-1"
+
+    def create(paths, *args, **kwargs):
+        paths = dataclasses.replace(paths, data_moved_from=tmp_path / "app",
+                                    data_replaced_to=aside)
+        return real(paths, *args, **kwargs)
+
+    monkeypatch.setattr(app_module.Services, "create", staticmethod(create))
+    page = FakePage()
+    asyncio.run(SaveMediaApp(AppPaths(app_dir=tmp_path))._run(page, app_module.get_logger("app")))
+    texts = [getattr(d.content, "value", "") for d in page.dialogs]
+    assert any(str(aside) in t and str(tmp_path / "app") in t for t in texts), texts
+
+
 @pytest.mark.parametrize("unchecked, advanced", [((), True), (("yt-dlp",), False)])
 def test_incomplete_tool_check_does_not_postpone_the_next_one(tmp_path, monkeypatch,
                                                               unchecked, advanced):

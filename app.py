@@ -249,10 +249,13 @@ class SaveMediaApp:
             nav_ctrl.show_notice(s.config_issue_title, "\n\n".join(
                 s.fmt(f"config_{issue.kind}", detail=issue.detail) for issue in issues))
         # Папка программы стала только для чтения — данные скопированы в профиль.
+        # Своя история профиля при этом отложена (R126) — сказать куда.
         if svc.paths.data_moved_from is not None:
             s = Locale.load(svc.state.language)
+            key = "data_moved_aside" if svc.paths.data_replaced_to is not None else "data_moved"
             nav_ctrl.show_notice(s.config_issue_title, s.fmt(
-                "data_moved", src=svc.paths.data_moved_from, dst=svc.paths.data_dir))
+                key, src=svc.paths.data_moved_from, dst=svc.paths.data_dir,
+                aside=svc.paths.data_replaced_to))
         # Свежие данные — в портативной папке, куда нельзя писать: работаем со
         # старой копией в профиле — сказать, где новые.
         if svc.paths.data_stale_from is not None:

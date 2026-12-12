@@ -163,6 +163,7 @@ class Strings:
     history_issue_title:     str = ""
     history_reset:           str = ""  # "{detail}" — куда отложена испорченная база
     data_moved:              str = ""  # "{src}", "{dst}" — откуда и куда скопированы данные
+    data_moved_aside:        str = ""  # то же и "{aside}" — куда отложена своя история профиля
     data_stale:              str = ""  # "{src}" — новее, но только чтение; "{dst}" — используется
     status_tools_unchecked:  str = ""  # "{names}" — чьи версии проверить не удалось
     data_conflict:           str = ""  # "{src}" — используется; "{dst}" — куда отложен профиль

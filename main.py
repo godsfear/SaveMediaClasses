@@ -26,18 +26,18 @@ if _update_ack:
 # ни приложению, ни его дочерним процессам она не нужна.
 os.environ.pop("PSExecutionPolicyPreference", None)
 
-# Настройка процесса — до Flet: пути определяются один раз, лог пишется с самого
-# начала (иначе падение при старте не оставило бы следов).
+# Настройка процесса — до Flet: пути выбираются один раз (без побочных
+# эффектов), переводы нужны и ветке второго экземпляра ниже.
 paths = AppPaths.detect()
-configure_logging(paths.log_file)
+Locale.configure(paths)
 # Поиск exe без текущей папки — и для нас (shutil.which), и для дочерних
 # процессов: ffmpeg.exe, оказавшийся в рабочей папке, не подменит системный.
 os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
-Locale.configure(paths)
 
 # Второй экземпляр (той же папки данных) — поднять окно первого и выйти. os._exit, а не return:
 # в сборке Python живёт внутри SaveMedia.exe с изначально скрытым окном —
-# без явного выхода остался бы невидимый процесс.
+# без явного выхода остался бы невидимый процесс. Проверка — ДО подготовки
+# папки данных: двойной запуск иначе копировал бы данные в профиль дважды (R129).
 if not single_instance.acquire(single_instance.mutex_name(paths.data_dir)):
     # Второй экземпляр после обновления — не сбой новой версии: «готова»,
     # иначе установщик откатил бы её.
@@ -48,6 +48,11 @@ if not single_instance.acquire(single_instance.mutex_name(paths.data_dir)):
         single_instance.show_message(
             Locale.load(ConfigManager.language_of(paths.config_file)).already_running)
     os._exit(0)
+
+# Папка данных — копия в профиль, откладывание конфликта; лог — с этого
+# момента (падение при старте оставит следы).
+paths = paths.prepare()
+configure_logging(paths.log_file)
 
 # `flet run` исполняет файл как __main__, а production bundle импортирует модуль
 # `main`. Поэтому запуск нельзя прятать за `if __name__ == "__main__"`: в сборке

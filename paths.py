@@ -1,8 +1,9 @@
 """
 paths.py — единый источник путей приложения.
 
-AppPaths — неизменяемый инстанс, создаётся ОДИН раз при старте процесса (main.py)
-через AppPaths.detect() и раздаётся объектам через DI (Services.create → svc.paths).
+AppPaths — неизменяемый инстанс, создаётся ОДИН раз при старте процесса (main.py):
+AppPaths.detect() выбирает папки, prepare() (после мьютекса экземпляра) готовит
+папку данных; дальше он раздаётся объектам через DI (Services.create → svc.paths).
 
 Правило: никто не вычисляет пути сам и не дёргает статические методы — все
 берут готовый инстанс из Services. Это даёт единственный источник истины
@@ -12,8 +13,11 @@ AppPaths — неизменяемый инстанс, создаётся ОДИ�
 from __future__ import annotations
 
 import os
+import secrets
+import stat
 import sys
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 APP_NAME = "savemediaclasses"
@@ -41,6 +45,54 @@ def known_downloads_dir() -> str:
             ctypes.windll.ole32.CoTaskMemFree(path)
     except (OSError, AttributeError, ValueError):
         return fallback
+
+
+def _discard(path: Path) -> None:
+    """Удалить файл, если есть (и с атрибутом «только чтение»)."""
+    try:
+        if path.is_file():
+            _make_file_writable(path)
+            path.unlink()
+    except OSError:
+        pass
+
+
+def _make_file_writable(path: Path) -> None:
+    try:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    except OSError:
+        pass
+
+
+def _same_dir(a, b) -> bool:
+    """Одна ли это папка: сначала по пути, затем — для локальных дисков —
+    с раскрытием junction, subst и коротких имён 8.3 (как имя мьютекса
+    экземпляра). Сетевые пути не раскрываются: realpath ждал бы тайм-аут SMB
+    недоступного сервера на каждом старте (R137)."""
+    a, b = os.fspath(a), os.fspath(b)
+    if os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b)):
+        return True
+    if not (_on_local_disk(a) and _on_local_disk(b)):
+        return False
+    try:
+        return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+    except OSError:
+        return False
+
+
+def _on_local_disk(path: str) -> bool:
+    """Путь на локальном диске: не UNC и не сетевой диск (без обращения к сети)."""
+    if os.name != "nt":
+        return True
+    drive = os.path.splitdrive(os.path.abspath(path))[0]
+    if len(drive) != 2:
+        return False                                   # UNC (\\сервер\ресурс)
+    try:
+        import ctypes
+        # DRIVE_REMOVABLE (2), DRIVE_FIXED (3); subst — тип исходного диска.
+        return ctypes.windll.kernel32.GetDriveTypeW(drive + "\\") in (2, 3)
+    except (OSError, AttributeError):
+        return False
 
 
 # Папка загрузки по умолчанию (не сохраняется, пока равна этому значению:
@@ -73,36 +125,47 @@ class AppPaths:
     # Портативная папка (эта) только для чтения, а профиль — копия ДРУГОЙ
     # папки: используются чужие данные — старт сообщает пути обеих.
     data_foreign_from: Path | None = None
+    # В профиле была своя история без config.json: перед копией портативной
+    # она отложена в эту папку (backup/replaced-<время>) — старт сообщает.
+    data_replaced_to: Path | None = None
 
     # ── Фабрика ───────────────────────────────────────────────────────────────
 
     @classmethod
     def detect(cls) -> "AppPaths":
-        """Определить корневую папку: рядом с .exe (flet build) или рядом с исходниками.
-
-        data_dir выбирается так: если app_dir доступен для записи — используем его
-        (портативный режим). Иначе уходим в пользовательский data-dir, чтобы
-        установка инструментов работала там, где папка программы только на чтение.
-        """
+        """Выбрать папки: корень — рядом с .exe (flet build) или с исходниками;
+        данные — см. _choose_data_dir. Без побочных эффектов, кроме пробы
+        записи: копирование в профиль и откладывание конфликта — prepare(),
+        после мьютекса экземпляра (main.py), иначе двойной запуск копировал бы
+        дважды (R129)."""
         base = cls._flet_build_dir() or Path(__file__).resolve().parent
-        data = cls._choose_data_dir(base)
-        user = cls.user_data_dir()
+        return cls(app_dir=base, data_dir=cls._choose_data_dir(base))
+
+    def prepare(self) -> "AppPaths":
+        """Подготовить выбранную папку данных и вернуть пути с итогом для
+        сообщений старта: копия данных в профиль (портативная стала только для
+        чтения), откладывание профиля при конфликте копий, снятие «только
+        чтение» с копии (её делали и прежние версии)."""
+        base, data, user = self.app_dir, self.data_dir or self.app_dir, self.user_data_dir()
         conflict = None
-        if data == base and cls._copy_of(user, base) and cls._changed_since_copy(user, user):
+        if data == base and self._copy_of(user, base) and self._changed_since_copy(user, user):
             # Изменились обе копии: работаем в портативной, данные профиля —
             # в его backup/conflict-<время> (сообщение один раз: профиль больше
             # не копия; станет только для чтения — скопируется заново).
-            conflict = cls._set_aside(user)
-        moved = data != base and cls._copy_data(base, data)
-        copy = data != base and cls._copy_of(data, base)
-        stale = (data != base and not cls.dir_writable(base) and copy
-                 and cls._changed_since_copy(base, data))
-        foreign = (data != base and not cls.dir_writable(base) and not moved
-                   and (base / "config.json").is_file() and cls._mark_of(data) is not None
+            conflict = self._set_aside(user)
+        moved, replaced = self._copy_data(base, data) if data != base else (False, None)
+        copy = data != base and self._copy_of(data, base)
+        if copy:
+            self._make_writable(data)
+        stale = (data != base and not self.dir_writable(base) and copy
+                 and self._changed_since_copy(base, data))
+        foreign = (data != base and not self.dir_writable(base) and not moved
+                   and (base / "config.json").is_file() and self._mark_of(data) is not None
                    and not copy)
-        return cls(app_dir=base, data_dir=data, data_moved_from=base if moved else None,
-                   data_stale_from=base if stale else None, data_conflict_with=conflict,
-                   data_foreign_from=base if foreign else None)
+        return replace(self, data_moved_from=base if moved else None,
+                       data_stale_from=base if stale else None, data_conflict_with=conflict,
+                       data_foreign_from=base if foreign else None,
+                       data_replaced_to=replaced)
 
     @classmethod
     def _choose_data_dir(cls, base: Path) -> Path:
@@ -145,8 +208,7 @@ class AppPaths:
     @classmethod
     def _copy_of(cls, target: Path, base: Path) -> bool:
         source = cls._mark_of(target)
-        return bool(source) and (os.path.normcase(os.path.abspath(source))
-                                 == os.path.normcase(os.path.abspath(base)))
+        return bool(source) and _same_dir(source, base)
 
     @classmethod
     def _changed_since_copy(cls, folder: Path, copy: Path) -> bool:
@@ -162,18 +224,51 @@ class AppPaths:
     @classmethod
     def _set_aside(cls, copy: Path) -> "Path | None":
         """Данные профиля-копии — в его backup/conflict-<время>, метку — прочь.
-        None — не вышло (сообщение повторится при следующем старте)."""
-        import time
-        folder = copy / "backup" / f"conflict-{time.strftime('%Y%m%d-%H%M%S')}"
+        None — не вышло (базу держит другой процесс): не перенесено ничего,
+        метка на месте — сообщение и попытка повторятся при следующем старте."""
+        folder = cls._move_aside(copy, cls._ASIDE_ORDER, "conflict")
+        if folder is not None:
+            try:
+                (copy / cls._COPY_MARK).unlink(missing_ok=True)
+            except OSError:
+                pass
+        return folder
+
+    # Порядок откладывания: база первой — её держит другой процесс чаще всего,
+    # и тогда не переносится ничего (R136).
+    _ASIDE_ORDER = ("savemedia.db", "savemedia.db-wal", "savemedia.db-shm", "cache.json",
+                    "config.json")
+
+    @staticmethod
+    def _move_aside(root: Path, names, kind: str) -> "Path | None":
+        """Перенести файлы names из root в root/backup/<kind>-<время> — все или
+        ни одного: сбой возвращает уже перенесённые. None — не вышло."""
+        folder = root / "backup" / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}"
+        moved: list[str] = []
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            for name in (*cls._DATA_FILES, "savemedia.db-shm"):
-                if (copy / name).is_file():
-                    os.replace(copy / name, folder / name)
-            (copy / cls._COPY_MARK).unlink(missing_ok=True)
+            for name in names:
+                if (root / name).is_file():
+                    os.replace(root / name, folder / name)
+                    moved.append(name)
         except OSError:
+            AppPaths._restore(folder, root, moved)
             return None
         return folder
+
+    @staticmethod
+    def _restore(folder: Path, root: Path, names) -> None:
+        """Вернуть отложенные файлы names из folder в root; пустые папки — прочь."""
+        for name in reversed(list(names)):
+            try:
+                os.replace(folder / name, root / name)
+            except OSError:
+                pass
+        for empty in (folder, folder.parent):
+            try:
+                empty.rmdir()
+            except OSError:
+                break
 
     @staticmethod
     def _freshness(folder: Path) -> float:
@@ -187,37 +282,69 @@ class AppPaths:
     # Что переносится в профиль, когда портативная папка стала только для чтения.
     _DATA_FILES = ("config.json", "cache.json", "savemedia.db", "savemedia.db-wal")
     _DATA_DIRS = ("torrents",)
+    # Своя история профиля (без config.json) — не затирается копией (R126).
+    _OWN_HISTORY = ("savemedia.db", "savemedia.db-wal", "savemedia.db-shm")
 
     @classmethod
-    def _copy_data(cls, base: Path, target: Path) -> bool:
+    def _copy_data(cls, base: Path, target: Path) -> "tuple[bool, Path | None]":
         """Данные лежат в base, писать туда нельзя, а в target их ещё нет —
         скопировать (один раз: дальше config.json уже в target). Исходные не
         удаляем. Без копии пользователь видел бы пустые настройки и историю.
-        Копия не удалась — работаем с чистого листа, как раньше."""
+        Своя история target (без config.json: настройки сбросили удалением,
+        сессию убили до первого сохранения) не затирается, а откладывается в
+        backup/replaced-<время>: не вышло отложить — не копируем; не вышла
+        копия — отложенное возвращается. → (скопировано, куда отложено)."""
         if not (base / "config.json").is_file() or (target / "config.json").exists():
-            return False
+            return False, None
         import shutil
         try:
             target.mkdir(parents=True, exist_ok=True)
-            (target / cls._COPY_MARK).write_text(str(base), encoding="utf-8")
-            # Своя -wal/-shm профиля (сессию убили до первого сохранения)
-            # накатилась бы на скопированную базу — прочь (R93).
-            for name in ("savemedia.db-wal", "savemedia.db-shm"):
-                (target / name).unlink(missing_ok=True)
+        except OSError:
+            return False, None
+        own = [name for name in cls._OWN_HISTORY if (target / name).is_file()]
+        if own and (target / "cache.json").is_file():
+            own.append("cache.json")
+        aside = cls._move_aside(target, own, "replaced") if own else None
+        if own and aside is None:
+            return False, None          # базу профиля держит другой процесс
+        mark = target / cls._COPY_MARK
+        copied: list[Path] = []
+        try:
+            mark.write_text(str(base), encoding="utf-8")
             for name in cls._DATA_DIRS:
                 if (base / name).is_dir():
                     shutil.copytree(base / name, target / name, dirs_exist_ok=True)
             # Через временное имя (второй одновременный старт не увидит
             # недописанный файл); config.json — последним: он признак «данные
-            # уже здесь».
+            # уже здесь». Атрибут «только чтение» (CD, ISO, attrib +R) не
+            # переносится: иначе не сохранялись бы настройки и история (R135).
             for name in sorted(cls._DATA_FILES, key=lambda n: n == "config.json"):
                 if (base / name).is_file():
                     temp = target / f"{name}.copying"
+                    _discard(temp)
                     shutil.copy2(base / name, temp)
+                    _make_file_writable(temp)
                     os.replace(temp, target / name)
+                    copied.append(target / name)
+            cls._make_writable(target)
         except OSError:
-            return False
-        return True
+            for path in (*copied, *(target / f"{n}.copying" for n in cls._DATA_FILES), mark):
+                _discard(path)
+            if aside is not None:
+                cls._restore(aside, target, own)
+            return False, None
+        return True, aside
+
+    @classmethod
+    def _make_writable(cls, folder: Path) -> None:
+        """Снять «только чтение» с данных копии (и сделанной 1.7.1–1.9.0)."""
+        for name in (*cls._DATA_FILES, "savemedia.db-shm"):
+            if (folder / name).is_file():
+                _make_file_writable(folder / name)
+        for name in cls._DATA_DIRS:
+            for root, _dirs, files in os.walk(folder / name):
+                for file in files:
+                    _make_file_writable(Path(root) / file)
 
     @staticmethod
     def _flet_build_dir() -> "Path | None":
@@ -256,7 +383,9 @@ class AppPaths:
         """Можно ли создавать/писать файлы внутри path (создаёт его при необходимости)."""
         try:
             path.mkdir(parents=True, exist_ok=True)
-            probe = path / ".write_test"
+            # Своё имя у каждой пробы: общее давало одновременному старту
+            # ложное «только для чтения» (R129).
+            probe = path / f".write_test-{os.getpid()}-{secrets.token_hex(4)}"
             probe.touch()
             probe.unlink()
             return True

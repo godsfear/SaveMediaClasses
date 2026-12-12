@@ -2,6 +2,7 @@
 
 import os
 import sys
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -12,9 +13,12 @@ from paths import AppPaths       # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _configure_locale():
-    """Locale нужна ConfigManager.load (resolve_language) — конфигурируем один раз."""
-    Locale.configure(AppPaths.detect())
+def _configure_locale(tmp_path_factory):
+    """Locale нужна ConfigManager.load (resolve_language) — конфигурируем один раз.
+    Пути — свои, без AppPaths.detect(): он выбрал бы настоящую папку данных
+    пользователя (R145); переводам нужен только корень с locale/."""
+    root = Path(__file__).resolve().parent.parent
+    Locale.configure(AppPaths(app_dir=root, data_dir=tmp_path_factory.mktemp("data")))
 
 
 @pytest.fixture(autouse=True)
