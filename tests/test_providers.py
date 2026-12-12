@@ -234,7 +234,7 @@ def test_ytdlp_metadata_request_uses_download_proxy_and_cookies(paths, monkeypat
     assert result == (b"", {})
     assert argv[argv.index("--proxy") + 1] == "http://proxy:3128"
     assert argv[argv.index("--cookies-from-browser") + 1] == "firefox"
-    assert argv[-1] == "https://youtu.be/x"
+    assert argv[-2:] == ("--", "https://youtu.be/x")     # URL не примут за опцию
 
 
 def test_cancel_during_process_start_still_kills_process(paths, monkeypatch):
@@ -529,3 +529,42 @@ def test_provider_contract(cls, paths, tmp_path):
     assert cls.display_name(url)
     assert cls.seed_dir("C:/dl", "") == "C:/dl"
     assert cls.clean_temp(str(tmp_path), set(), cls.Options()) == (0, 0)
+
+
+# ── Ссылка не может быть опцией (план 2, шаг 4.2) ─────────────────────────────
+
+OPTION_LIKE = ["--conf-path=\\\\host@SSL\\x\\a.torrent", "-x.torrent",
+               "--exec calc", "  --config-locations=evil.conf"]
+
+
+@pytest.mark.parametrize("cls", DEFAULT_PROVIDER_CLASSES, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("value", OPTION_LIKE)
+def test_option_like_value_is_not_a_valid_url(cls, value):
+    assert not cls.is_valid_url(value)
+    assert not cls.is_link(value)
+
+
+def test_clipboard_extraction_drops_option_like_lines():
+    text = "\n".join([*OPTION_LIKE, "magnet:?xt=urn:btih:abc", "https://youtu.be/x"])
+    assert ProviderRegistry(None).extract_urls(text) == [
+        "magnet:?xt=urn:btih:abc", "https://youtu.be/x"]
+
+
+@pytest.mark.parametrize("cls", DEFAULT_PROVIDER_CLASSES, ids=lambda c: c.__name__)
+@pytest.mark.parametrize("value", OPTION_LIKE)
+def test_option_like_url_never_reaches_argv(cls, value, paths):
+    """Граница argv: запись истории со «ссылкой-опцией» (создана до проверки в
+    валидаторах) при повторе и раздаче даёт сбой сборки команды — менеджер
+    превращает его в видимую ошибку загрузки."""
+    provider = cls(paths, FakeResolver())
+    snapshot = DownloadSnapshot.from_state(AppState(), value, cls.Options)
+    with pytest.raises(ValueError):
+        provider.build_command("tool.exe", snapshot)
+    with pytest.raises(ValueError):
+        provider.build_command("tool.exe", dataclasses.replace(snapshot, seed=True))
+
+
+def test_ytdlp_download_url_follows_end_of_options(paths):
+    cmd = YtDlpProvider(paths, FakeResolver()).build_command(
+        "yt-dlp.exe", snap("https://youtu.be/x"))
+    assert cmd[-2:] == ["--", "https://youtu.be/x"]

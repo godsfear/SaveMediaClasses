@@ -121,6 +121,19 @@ class DownloadProvider(ABC):
     def is_valid_url(cls, url: str) -> bool:
         """Подходит ли ссылка этому провайдеру."""
 
+    # ── Граница argv ──────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _url_arg(url: str) -> str:
+        """URL для командной строки. Значение на «-» инструмент принял бы за
+        опцию (`--conf-path=…`, `--exec …` — вплоть до запуска чужих команд):
+        отказ, который менеджер покажет как сбой загрузки. Это последняя
+        граница — её проходят и ссылки из старых записей истории."""
+        value = safe_str(url).strip()
+        if not value or value.startswith("-"):
+            raise ValueError(f"Refusing a URL that looks like an option: {url!r}")
+        return value
+
     # ── С безопасными значениями по умолчанию ─────────────────────────────────
 
     @classmethod
@@ -442,7 +455,8 @@ class YtDlpProvider(SubprocessProvider):
         if o.save_to_source:  t_path = os.path.join(o.source_dir_template, t_path)
         if s.download_path:   t_path = os.path.join(s.download_path, t_path)
 
-        args.extend(["-o", t_path, "--newline", s.url])
+        # «--»: дальше только позиционные аргументы — URL не станет опцией.
+        args.extend(["-o", t_path, "--newline", "--", self._url_arg(s.url)])
         return args
 
     @classmethod
@@ -468,7 +482,8 @@ class YtDlpProvider(SubprocessProvider):
 
     @classmethod
     def is_valid_url(cls, url: str) -> bool:
-        return bool(url.strip())
+        u = url.strip()
+        return bool(u) and not u.startswith("-")
 
     @classmethod
     def is_link(cls, text: str) -> bool:
@@ -501,7 +516,7 @@ class YtDlpProvider(SubprocessProvider):
         try:
             result = await run_process(
                 [exe, *self._common_args(snapshot),
-                 "--dump-single-json", "--no-playlist", url],
+                 "--dump-single-json", "--no-playlist", "--", self._url_arg(url)],
                 timeout=meta_timeout, env=self._resolver.process_env(),
                 stderr=subprocess.DEVNULL,
             )
@@ -653,7 +668,7 @@ class Aria2cProvider(SubprocessProvider):
                 args.append(f"--dir={safe_str(s.download_path)}")
             if s.proxy_url:
                 args.append(f"--all-proxy={s.proxy_url}")
-            args.append(s.url)
+            args.append(self._url_arg(s.url))
             return args
 
         # Фиксированные флаги aria2c — из конфига (Aria2Options), а не из кода.
@@ -680,7 +695,7 @@ class Aria2cProvider(SubprocessProvider):
         if s.proxy_url:
             args.append(f"--all-proxy={s.proxy_url}")
 
-        args.append(s.url)
+        args.append(self._url_arg(s.url))
         return args
 
     async def run(self, cmd_args: list[str],
@@ -833,8 +848,11 @@ class Aria2cProvider(SubprocessProvider):
 
     @classmethod
     def is_valid_url(cls, url: str) -> bool:
-        # Схема (http/ftp/magnet/…) ИЛИ локальный файл-задание (.torrent/.metalink).
+        # Схема (http/ftp/magnet/…) ИЛИ локальный файл-задание (.torrent/.metalink);
+        # строка на «-» — опция aria2c (--conf-path=…x.torrent), а не путь.
         u = url.strip().lower()
+        if u.startswith("-"):
+            return False
         return u.startswith(cls._SCHEMES) or u.endswith(cls._FILE_EXTS)
 
     @classmethod
