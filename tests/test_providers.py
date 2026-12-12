@@ -81,8 +81,17 @@ def test_ytdlp_parse_progress(line, expected):
     assert YtDlpProvider.parse_progress(None, line) == expected
 
 
-def test_ytdlp_format_status_strips_tag():
-    assert YtDlpProvider.format_status("[download]  37.5% of 10MiB") == "37.5% of 10MiB"
+def test_ytdlp_format_status_gives_parts_or_the_raw_line():
+    """Части сводки yt-dlp — для перевода карточкой (R141); нераспознанная
+    строка — как есть, без тега [download]."""
+    from events import ProgressDetail
+    assert YtDlpProvider.format_status("[download]  37.5% of 10MiB") == ProgressDetail(
+        total="10MiB")
+    assert YtDlpProvider.format_status(
+        "[download]  37.5% of ~  1.23GiB at  2.00MiB/s ETA 01:02:03") == ProgressDetail(
+        total="~1.23GiB", speed="2.00MiB", eta=3723)
+    assert YtDlpProvider.format_status("[download] Unknown % at x") == ProgressDetail(
+        raw="Unknown % at x")
 
 
 def test_ytdlp_recognizes_youtube_authentication_failure(paths):
@@ -388,8 +397,11 @@ def test_aria2_seed_mode_no_part_dir(paths):
 
 
 def test_aria2_format_status():
-    line = "[#7d2e8c 166MiB/378MiB(44%) CN:5 DL:2.3MiB ETA:2s]"
-    assert Aria2cProvider.format_status(line) == "166MiB/378MiB  •  2.3MiB/s  •  ETA 2s"
+    from events import ProgressDetail
+    line = "[#7d2e8c 166MiB/378MiB(44%) CN:5 DL:2.3MiB ETA:2h3m4s]"
+    assert Aria2cProvider.format_status(line) == ProgressDetail(
+        done="166MiB", total="378MiB", speed="2.3MiB", eta=7384)
+    assert Aria2cProvider.format_status("[#7d2e8c 0B/0B CN:1 DL:0B]").eta is None
 
 
 @pytest.mark.parametrize("url,valid", [
@@ -591,7 +603,8 @@ def test_provider_contract(cls, paths, tmp_path):
     assert isinstance(provider.build_command("tool.exe", DownloadSnapshot(url)).argv, list)
     assert provider.parse_progress(job, "not a progress line") is None
     provider.observe_line(job, "not a path line")
-    assert isinstance(provider.format_status("line"), str)
+    from events import ProgressDetail
+    assert isinstance(provider.format_status("line"), ProgressDetail)
     assert isinstance(provider.temp_dir_for(snapshot), str)
     assert job.final_path == ""
     assert isinstance(provider.failure_reason("output"), str)

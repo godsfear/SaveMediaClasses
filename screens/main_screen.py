@@ -132,7 +132,7 @@ class MainScreen(ThemeTarget, I18nTarget):
     def _on_progress(self, e: DownloadProgressEvent) -> None:
         card = self._cards.get(e.task_id)
         if card:
-            card.set_progress(e.pct, e.status)
+            card.set_progress(e.pct, e.detail)
             self._safe_update()
 
     def _on_postprocessing(self, e: DownloadPostprocessingEvent) -> None:

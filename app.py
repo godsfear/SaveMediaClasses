@@ -8,6 +8,7 @@ from controllers import (
     ClipboardController, NavigationController, NotificationController,
     ThemeController, ToolsController, WindowController,
 )
+from controllers.navigation_controller import flutter_locales
 from events import (
     ToolsCheckedEvent, ToolsRestoredEvent,
     SettingsChangedEvent, ResumeDownloadEvent,
@@ -136,6 +137,7 @@ class SaveMediaApp:
         clipboard_ctrl = ClipboardController(page, svc)
         NotificationController(svc.bus, svc.state, svc.db, svc.notifier)  # живёт подпиской на шину
 
+        page.locale_configuration = flutter_locales(svc.state.language)
         nav_ctrl = NavigationController(
             page, svc,
             main_screen=main_screen,

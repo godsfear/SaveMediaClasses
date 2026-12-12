@@ -371,7 +371,8 @@ def test_resumed_card_drops_the_paused_status_at_once(ui):
     s = Locale.load("en")
     card = DownloadCard(task_id="t", title="x", on_cancel=lambda e: None, on_pause=lambda: None,
                         s=s, t=ui.svc.state.theme)
-    card.set_progress(0.45, "4.5MiB/10MiB")
+    from events import ProgressDetail
+    card.set_progress(0.45, ProgressDetail(done="4.5MiB", total="10MiB"))
     card.set_paused(True)
     assert card._status.value == s.status_paused
     card.set_paused(False)
@@ -440,3 +441,63 @@ def test_open_folder_of_a_video_torrent_folder_and_multi_file_result(ui, monkeyp
     assert _open_folder_target(ui, monkeypatch, torrent) == str(dl)
     multi = _record("completed", file_path=str(dl), params=json.dumps({"download_path": str(dl)}))
     assert _open_folder_target(ui, monkeypatch, multi) == str(dl)
+
+
+# ── Интерфейс (план 6, шаг 15.5) ──────────────────────────────────────────────
+
+def test_open_folder_of_a_playlist_falls_back_to_the_download_folder(ui, monkeypatch, tmp_path):
+    """R138: плейлист или канал с подпапками сервисов — файлы лежат в папке
+    роликов (Youtube), а не в …\\YoutubeTab: «Открыть папку» открывает папку
+    загрузки, без ложного «папки нет»; нет и её — сообщение."""
+    import json
+    import os
+    import screens.history_screen as module
+    dl = tmp_path / "dl"
+    (dl / "Youtube").mkdir(parents=True)
+    rec = DownloadRecord(task_id="p", url="https://youtube.com/playlist?list=x", source="yt-dlp",
+                         status="completed", started_at=1.0, finished_at=2.0, error_message=None,
+                         params=json.dumps({"download_path": str(dl), "save_to_source": True}),
+                         meta=json.dumps({"extractor_key": "YoutubeTab", "_type": "playlist"}))
+    opened = []
+    monkeypatch.setattr(module, "open_path",
+                        lambda path, kind: os.path.isdir(path) and not opened.append(path))
+    screen, _ = _history(ui, rec, monkeypatch)
+    screen.layout.visible = True
+    screen.refresh()
+    from i18n import Locale
+    s = Locale.load(ui.svc.state.language)
+    [button] = [c for c in _controls(screen._list)
+                if isinstance(c, ft.IconButton) and c.tooltip == s.btn_open_folder]
+    button.on_click(None)
+    fn, args = ui.page.tasks[-1]
+    asyncio.run(fn(*args))
+    assert opened == [str(dl)]
+    assert not [e for e in ui.events if isinstance(e, StatusMessageEvent)]
+    (dl / "Youtube").rmdir()
+    dl.rmdir()
+    asyncio.run(fn(*args))
+    [status] = [e for e in ui.events if isinstance(e, StatusMessageEvent)]
+    assert status.msg.key == "folder_missing"
+
+
+def test_progress_line_is_shown_in_the_interface_language(ui):
+    """R141: строка под полосой — на языке интерфейса, а не «ETA», «of», «at»
+    yt-dlp и aria2c; нераспознанная строка — как есть."""
+    from events import ProgressDetail
+    from i18n import Locale
+    from managers.providers import Aria2cProvider, YtDlpProvider
+    from screens.widgets.download_card import DownloadCard
+    ru = Locale.load("ru")
+    card = DownloadCard(task_id="t", title="x", on_cancel=lambda e: None, s=ru,
+                        t=ui.svc.state.theme)
+    card.set_progress(0.44, Aria2cProvider.format_status(
+        "[#7d2e8c 166MiB/378MiB(44%) CN:5 DL:2.3MiB ETA:1m2s]"))
+    assert card._status.value == "166 МиБ/378 МиБ  •  2,3 МиБ/с  •  осталось 1 мин 2 с"
+    card.set_progress(0.37, YtDlpProvider.format_status(
+        "[download]  37.5% of ~ 10.00MiB at  1.50MiB/s ETA 00:30 (frag 3/10)"))
+    assert card._status.value == "~10,00 МиБ  •  1,50 МиБ/с  •  осталось 30 с"
+    card.set_progress(0.5, ProgressDetail(raw="something else"))
+    assert card._status.value == "something else"
+    card.set_progress(0.44, Aria2cProvider.format_status("[#7d2e8c 1KiB/2KiB(50%) DL:0B]"))
+    card.set_strings(Locale.load("en"))
+    assert card._status.value == "1 KiB/2 KiB  •  0 B/s"

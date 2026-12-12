@@ -207,3 +207,18 @@ def test_incomplete_tool_check_does_not_postpone_the_next_one(tmp_path, monkeypa
     svc.bus.emit(ToolsCheckedEvent(needs_update=False, unchecked=unchecked))
     assert (svc.cache.last_check_time != 123.0) is advanced
     assert svc.cache.last_needs_update is (not advanced)
+
+
+def test_flutter_locale_follows_the_interface_language(tmp_path, monkeypatch):
+    """R140: стандартные надписи Flutter (меню «Вырезать / Копировать /
+    Вставить» полей ввода) — на языке интерфейса, и после его смены;
+    запасной язык — английский (план 6, шаг 15.5)."""
+    from events import LanguageChangedEvent
+    page, svc, _paths = _run_app(tmp_path, monkeypatch)
+    config = page.locale_configuration
+    assert config.supported_locales[0].language_code == "en"
+    assert {loc.language_code for loc in config.supported_locales} >= {"en", "ru"}
+    assert config.current_locale.language_code == svc.state.language
+    svc.state.language = "en" if svc.state.language == "ru" else "ru"
+    svc.bus.emit(LanguageChangedEvent())
+    assert page.locale_configuration.current_locale.language_code == svc.state.language

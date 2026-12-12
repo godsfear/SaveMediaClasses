@@ -30,7 +30,20 @@ E = TypeVar("E")
 class DownloadProgressEvent:
     task_id: str
     pct:     float
-    status:  str
+    detail:  "ProgressDetail"
+
+
+@dataclass(frozen=True)
+class ProgressDetail:
+    """Части строки прогресса — карточка собирает их на языке интерфейса
+    (R141): размеры как у инструмента («166MiB», «~10.00MiB»), скорость в
+    секунду, оставшееся время в секундах. raw — строка инструмента, если
+    разобрать не удалось."""
+    done:  str = ""
+    total: str = ""
+    speed: str = ""
+    eta:   int | None = None
+    raw:   str = ""
 
 @dataclass(frozen=True)
 class DownloadPostprocessingEvent:
@@ -273,7 +286,7 @@ class EventBus:
         unsub()
 
         # Публикация
-        bus.emit(DownloadProgressEvent(task_id=..., pct=0.5, status="..."))
+        bus.emit(DownloadProgressEvent(task_id=..., pct=0.5, detail=ProgressDetail(...)))
     """
 
     def __init__(self) -> None:

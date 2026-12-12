@@ -3,8 +3,10 @@
 import flet as ft
 
 from config import ThemeConfig, hex_to_flet
+from events import ProgressDetail
 from i18n import Strings
 from screens.widgets.common import thumbnail_image
+from ui_utils import fmt_progress
 
 
 class DownloadCard:
@@ -21,6 +23,7 @@ class DownloadCard:
         self._t        = t
         self._bar_key    = "progress_color"     # поле ThemeConfig цвета полосы
         self._status_key: str | None = None     # поле Strings статуса; None — текст извне
+        self._detail: ProgressDetail | None = None   # последний прогресс (переводится)
         self._paused     = False
         self._pct_text = ft.Text("0%", size=11, color=hex_to_flet(t.text_secondary_color),
                                  width=36, text_align=ft.TextAlign.RIGHT)
@@ -89,6 +92,8 @@ class DownloadCard:
             self._pause_btn.tooltip = s.btn_resume if self._paused else s.btn_pause
         if self._status_key:
             self._status.value = getattr(s, self._status_key)
+        elif self._detail is not None:
+            self._status.value = fmt_progress(self._detail, s)
 
     def _set_bar(self, key: str) -> None:
         self._bar_key   = key
@@ -98,11 +103,12 @@ class DownloadCard:
         self._status_key   = key
         self._status.value = getattr(self._s, key)
 
-    def set_progress(self, pct: float, status: str) -> None:
+    def set_progress(self, pct: float, detail: ProgressDetail) -> None:
         self._bar.value      = pct
         self._set_bar("progress_color")
         self._pct_text.value = f"{int(pct * 100)}%"
-        self._status.value   = status
+        self._detail         = detail
+        self._status.value   = fmt_progress(detail, self._s)
         self._status_key     = None
 
     def set_paused(self, paused: bool) -> None:
@@ -120,6 +126,7 @@ class DownloadCard:
             # скоро (торрент без пиров).
             self._set_bar("progress_color")
             self._status_key   = None
+            self._detail       = None
             self._status.value = ""
 
     def set_postprocessing(self) -> None:
@@ -134,6 +141,7 @@ class DownloadCard:
         self._pct_text.value     = "100%" if success else "✗"
         self._status.value       = message
         self._status_key         = None
+        self._detail             = None
         self._cancel_btn.visible = False
         if self._pause_btn: self._pause_btn.visible = False
 

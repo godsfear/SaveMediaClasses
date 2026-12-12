@@ -66,7 +66,12 @@ def activate_existing(title: str = "SaveMedia") -> bool:
     hwnd = user32.FindWindowW(_FLUTTER_WINDOW_CLASS, title)
     if not hwnd:
         return False
-    user32.ShowWindow(ctypes.c_void_p(hwnd), 9)          # SW_RESTORE (если свёрнуто)
+    if not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+        return True          # первый экземпляр ещё стартует — окно покажет он сам
+    # SW_RESTORE — только свёрнутому: развёрнутое он вернул бы к обычному
+    # размеру (R139).
+    if user32.IsIconic(ctypes.c_void_p(hwnd)):
+        user32.ShowWindow(ctypes.c_void_p(hwnd), 9)
     user32.SetForegroundWindow(ctypes.c_void_p(hwnd))
     return True
 

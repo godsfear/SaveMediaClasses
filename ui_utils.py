@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime
 import os
+import re
 import subprocess
 import sys
 from typing import Any, Callable, Optional
@@ -110,3 +111,37 @@ def bind_field(control: Any, commit: Callable[[Any], None],
         commit(control.value)
         on_commit()
     setattr(control, event, handler)
+
+
+_SIZE_RE = re.compile(r"(~?)([\d.]+)\s*([KMGTP]?i?B)")
+_BINARY_UNITS = ("B", "KiB", "MiB", "GiB", "TiB")
+
+
+def _fmt_size(value: str, s) -> str:
+    """«166MiB» → «166 МиБ»: единицы и десятичный знак — из перевода."""
+    m = _SIZE_RE.fullmatch(value.strip())
+    if not m:
+        return value
+    units = dict(zip(_BINARY_UNITS, s.size_units_binary.split()))
+    number = m.group(2).replace(".", s.decimal_point or ".")
+    return f"{m.group(1)}{number} {units.get(m.group(3), m.group(3))}"
+
+
+def fmt_progress(detail, s) -> str:
+    """Строка под полосой прогресса на языке интерфейса (R141): размер,
+    скорость, оставшееся время; нераспознанная строка инструмента — как есть."""
+    if detail is None:
+        return ""
+    if detail.raw:
+        return detail.raw
+    parts = []
+    if detail.total:
+        parts.append(f"{_fmt_size(detail.done, s)}/{_fmt_size(detail.total, s)}"
+                     if detail.done else _fmt_size(detail.total, s))
+    if detail.speed:
+        parts.append(s.fmt("progress_speed", speed=_fmt_size(detail.speed, s)))
+    if detail.eta is not None:
+        left = (s.fmt("duration_sec", s=detail.eta) if detail.eta < 60 else
+                s.fmt("duration_min_sec", m=detail.eta // 60, s=detail.eta % 60))
+        parts.append(s.fmt("progress_eta", time=left))
+    return "  •  ".join(parts)

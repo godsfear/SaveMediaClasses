@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
 from urllib.parse import urlsplit
 
 from app_logging import get_logger
+from events import ProgressDetail
 from config import (
     safe_str, magnet_btih, THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
     DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, PART_DIRNAME, LEGACY_ARIA2_ARGS_ALL,
@@ -248,9 +249,9 @@ class DownloadProvider(ABC):
         return ""
 
     @classmethod
-    def format_status(cls, line: str) -> str:
-        """Строка прогресса → человекочитаемый статус для карточки."""
-        return line.strip()
+    def format_status(cls, line: str) -> ProgressDetail:
+        """Строка прогресса → части статуса для карточки (переводит она)."""
+        return ProgressDetail(raw=line.strip())
 
     @classmethod
     def post_processing_tags(cls) -> list[str]:
@@ -651,9 +652,26 @@ class YtDlpProvider(SubprocessProvider):
                 pass  # процент не число — строка не прогресс
         return None
 
+    # Части сводки «[download]  37.5% of ~ 10.00MiB at 1.50MiB/s ETA 00:30».
+    _TOTAL_RE = re.compile(r"\bof\s+(~?)\s*([\d.]+\s*[KMGTP]?i?B)\b")
+    _SPEED_RE = re.compile(r"\bat\s+([\d.]+\s*[KMGTP]?i?B)/s\b")
+    _ETA_RE   = re.compile(r"\bETA\s+((?:\d+:)?\d+:\d+)\b")
+
     @classmethod
-    def format_status(cls, line: str) -> str:
-        return line.replace("[download]", "").strip()
+    def format_status(cls, line: str) -> ProgressDetail:
+        total = cls._TOTAL_RE.search(line)
+        if not total:
+            return ProgressDetail(raw=line.replace("[download]", "").strip())
+        speed = cls._SPEED_RE.search(line)
+        eta = cls._ETA_RE.search(line)
+        seconds = None
+        if eta:
+            seconds = 0
+            for part in eta.group(1).split(":"):
+                seconds = seconds * 60 + int(part)
+        return ProgressDetail(total=total.group(1) + total.group(2).replace(" ", ""),
+                              speed=speed.group(1).replace(" ", "") if speed else "",
+                              eta=seconds)
 
     def failure_reason(self, output: str) -> str:
         normalized = output.casefold().replace("�", "'")
@@ -1281,18 +1299,22 @@ class Aria2cProvider(SubprocessProvider):
         except (ValueError, AttributeError):
             return None
 
+    _ETA_PARTS_RE = re.compile(r"(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?")
+
     @classmethod
-    def format_status(cls, line: str) -> str:
-        # Строка деталей под баром (процент отдельно показывает _pct_text):
-        # "166MiB/378MiB  •  2.3MiB/s  •  ETA 2s" из сырой сводки aria2.
+    def format_status(cls, line: str) -> ProgressDetail:
+        # Части строки под баром (процент отдельно показывает _pct_text) из
+        # сводки aria2 «[#7d2e8c 166MiB/378MiB(44%) CN:5 DL:2.3MiB ETA:1m2s]».
         size = cls._SIZE_RE.search(line)
         dl   = cls._DL_RE.search(line)
         eta  = cls._ETA_RE.search(line)
-        parts = []
-        if size: parts.append(f"{size.group(1)}/{size.group(2)}")
-        if dl:   parts.append(f"{dl.group(1)}/s")
-        if eta:  parts.append(f"ETA {eta.group(1)}")
-        return "  •  ".join(parts)
+        seconds = None
+        if eta and (m := cls._ETA_PARTS_RE.fullmatch(eta.group(1))) and any(m.groups()):
+            h, mins, s = (int(x or 0) for x in m.groups())
+            seconds = h * 3600 + mins * 60 + s
+        return ProgressDetail(done=size.group(1) if size else "",
+                              total=size.group(2) if size else "",
+                              speed=dl.group(1) if dl else "", eta=seconds)
 
     @classmethod
     def supports_proxy(cls, proxy_url: str | None) -> bool:

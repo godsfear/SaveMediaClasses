@@ -11,7 +11,7 @@ import os
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, Optional, TYPE_CHECKING
 
 from app_logging import get_logger
@@ -337,9 +337,11 @@ class DownloadManager:
             # смена фазы у торрента) — иначе бар застревает на прежнем максимуме.
             if pct is not None and abs(pct - task._last_pct) >= 0.01:
                 task._last_pct = pct
-                status = provider.format_status(line)
+                detail = provider.format_status(line)
+                if detail.raw:
+                    detail = replace(detail, raw=detail.raw[:80])
                 self._bus.emit(DownloadProgressEvent(
-                    task_id=task.task_id, pct=pct, status=status[:80]))
+                    task_id=task.task_id, pct=pct, detail=detail))
             elif any(tag in line for tag in provider.post_processing_tags()):
                 self._bus.emit(DownloadPostprocessingEvent(task_id=task.task_id))
 

@@ -123,7 +123,8 @@ def test_card_lifecycle_accepted_progress_completed_faded(svc):
     исчезает через card_fade."""
     import asyncio
 
-    from events import DownloadAcceptedEvent, DownloadCompletedEvent, DownloadProgressEvent
+    from events import (DownloadAcceptedEvent, DownloadCompletedEvent, DownloadProgressEvent,
+                        ProgressDetail)
     from i18n import Locale
     tasks = []
     page = _page()
@@ -135,7 +136,8 @@ def test_card_lifecycle_accepted_progress_completed_faded(svc):
     svc.bus.emit(DownloadAcceptedEvent(task_id="t1", title="https://x/v", source="yt-dlp"))
     card = screen._cards["t1"]
     assert card.container in screen._cards_column.controls
-    svc.bus.emit(DownloadProgressEvent(task_id="t1", pct=0.5, status="1 MiB/s"))
+    svc.bus.emit(DownloadProgressEvent(task_id="t1", pct=0.5,
+                                       detail=ProgressDetail(raw="1 MiB/s")))
     assert (card._bar.value, card._status.value) == (0.5, "1 MiB/s")
     svc.bus.emit(DownloadCompletedEvent(task_id="t1", success=True, message="ok"))
     assert card._status.value == Locale.load(svc.state.language).download_completed

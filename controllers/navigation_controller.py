@@ -50,6 +50,16 @@ class Screen(Protocol):
     def on_show(self) -> None: ...
 
 
+def flutter_locales(language: str) -> ft.LocaleConfiguration:
+    """Язык стандартных надписей Flutter (меню полей ввода «Вырезать /
+    Копировать / Вставить») — язык интерфейса (R140); английский — первым:
+    запасной для языков без перевода Flutter."""
+    codes = ["en", *(code for code, _name in Locale.available() if code != "en")]
+    return ft.LocaleConfiguration(
+        supported_locales=[ft.Locale(code) for code in codes],
+        current_locale=ft.Locale(language if language in codes else "en"))
+
+
 class NavigationController(I18nTarget):
 
     def __init__(
@@ -166,8 +176,9 @@ class NavigationController(I18nTarget):
                 ab.leading.content.color = fg
 
     def rebuild_for_language(self) -> None:
-        """Тексты шапки: подсказки кнопок, переключатели, заголовок экрана.
-        Цель LanguageController, как и экраны."""
+        """Тексты шапки: подсказки кнопок, переключатели, заголовок экрана,
+        язык стандартных надписей Flutter. Цель LanguageController, как и экраны."""
+        self._page.locale_configuration = flutter_locales(self._svc.state.language)
         s = Locale.load(self._svc.state.language)
         self.apply_language(s)
         self.toggles.rebuild_for_language(s)

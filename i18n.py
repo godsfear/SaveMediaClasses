@@ -307,6 +307,10 @@ class Strings:
     btn_close_unsaved:    str = ""
     folder_missing:       str = ""  # {path}
     size_units:           str = ""  # пять единиц через пробел: байт … ТБ
+    size_units_binary:    str = ""  # B KiB MiB GiB TiB — как в выводе yt-dlp/aria2c
+    decimal_point:        str = ""
+    progress_speed:       str = ""  # {speed}
+    progress_eta:         str = ""  # {time} — сколько осталось
     exit_save_failed:     str = ""  # {detail} — путь к config.json
     config_issue_title:   str = ""
     config_broken:        str = ""  # {detail}

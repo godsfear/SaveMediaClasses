@@ -72,3 +72,40 @@ def test_mutex_is_the_same_for_every_spelling_of_one_folder(tmp_path, monkeypatc
     monkeypatch.setattr(single_instance.os.path, "realpath",
                         lambda p: str(real) if str(p) == str(alias) else str(p))
     assert single_instance.mutex_name(alias) == single_instance.mutex_name(real)
+
+
+class _User32:
+    """Подменный user32: окно первого экземпляра в заданном состоянии."""
+
+    def __init__(self, visible, iconic):
+        self.calls = []
+        self.FindWindowW = _Fn(lambda cls, title: 42)
+        self.IsWindowVisible = lambda hwnd: visible
+        self.IsIconic = lambda hwnd: iconic
+        self.ShowWindow = lambda hwnd, cmd: self.calls.append(("show", cmd))
+        self.SetForegroundWindow = lambda hwnd: self.calls.append(("front",))
+
+
+class _Fn:
+    def __init__(self, fn):
+        self.fn, self.restype = fn, None
+
+    def __call__(self, *args):
+        return self.fn(*args)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="окна Windows")
+@pytest.mark.parametrize("visible, iconic, calls", [
+    (True, False, [("front",)]),                 # развёрнутое/обычное — размер не трогаем
+    (True, True, [("show", 9), ("front",)]),     # свёрнутое — восстановить
+    (False, False, []),                          # ещё стартует (окно скрыто) — не показывать
+], ids=["shown", "minimized", "starting"])
+def test_second_launch_keeps_the_window_state(monkeypatch, visible, iconic, calls):
+    """R139: повторный запуск не возвращает развёрнутое окно к обычному
+    размеру (SW_RESTORE) и не показывает окно стартующего экземпляра раньше
+    времени (план 6, шаг 15.5)."""
+    import ctypes
+    user32 = _User32(visible, iconic)
+    monkeypatch.setattr(ctypes, "windll", type("W", (), {"user32": user32})())
+    assert single_instance.activate_existing() is True
+    assert user32.calls == calls

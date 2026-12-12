@@ -6,6 +6,7 @@ Pull-модель: данные читаются из БД при открыти
 """
 
 import asyncio
+import os
 from typing import TYPE_CHECKING, Callable, Optional
 
 import flet as ft
@@ -283,11 +284,30 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             self._file_exists[path] = ""
             self.refresh()
 
-    async def _open_folder(self, folder: str) -> None:
+    @staticmethod
+    def _folder_of(rec: DownloadRecord, snap, extractor: str) -> str:
+        """Папка для «Открыть папку»: где лежит итог (файл — его папка; папка
+        торрента — та, где она лежит; многофайловый итог — сама папка
+        загрузки), без итога — вычисленная по настройкам (R138)."""
+        path, download = rec.file_path, snap.download_path
+        if path:
+            if download and os.path.normcase(os.path.abspath(path)) == \
+                    os.path.normcase(os.path.abspath(download)):
+                return path
+            return os.path.dirname(path)
+        return snap.result_folder(extractor)
+
+    async def _open_folder(self, folder: str, fallback: str = "") -> None:
         """Папку переименовали или диск отключили — сообщить, а не молча
-        ничего не сделать."""
-        if not await asyncio.to_thread(open_path, folder, "folder"):
-            self._bus.emit(StatusMessageEvent(Msg.of("folder_missing", "warning", path=folder)))
+        ничего не сделать. Вычисленной папки нет (плейлист с подпапками
+        сервисов: ролики легли в …\\Youtube, а не …\\YoutubeTab) — папка
+        загрузки записи."""
+        if await asyncio.to_thread(open_path, folder, "folder"):
+            return
+        if fallback and fallback != folder and await asyncio.to_thread(
+                open_path, fallback, "folder"):
+            return
+        self._bus.emit(StatusMessageEvent(Msg.of("folder_missing", "warning", path=folder)))
 
     def rebuild_for_language(self) -> None:
         """Статичные тексты — по регистрации (apply_language); динамика —
@@ -390,7 +410,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
                 alignment=ft.Alignment(0, 0),
             )
 
-        folder = snap.result_folder(rec_extractor)
+        folder = self._folder_of(rec, snap, rec_extractor)
 
         # Кнопки — по правилам записи (HistoryService.actions).
         kind = self._file_exists.get(rec.file_path, "")
@@ -405,7 +425,8 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             icon=ft.Icons.FOLDER_OPEN_OUTLINED,
             icon_color=muted_c, icon_size=16,
             tooltip=s.btn_open_folder, disabled=not bool(folder),
-            on_click=lambda _, f=folder: self._page.run_task(self._open_folder, f),
+            on_click=lambda _, f=folder, d=snap.download_path: self._page.run_task(
+                self._open_folder, f, d),
         )
         btn_delete = ft.IconButton(
             icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
