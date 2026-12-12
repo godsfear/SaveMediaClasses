@@ -204,6 +204,8 @@ def test_seed_uses_current_proxy_not_the_one_saved_with_download(content):
     assert tool == "aria2c" and snapshot.seed
     assert snapshot.proxy_url == "http://10.0.0.1:3128"
     assert snapshot.download_path == str(content.parent)    # там, где лежит контент
+    # Раздача через HTTP-прокси: пиры видят настоящий IP — предупреждение (R127).
+    assert outcome.proxy_trackers_only and outcome.msg().key == "proxy_trackers_only"
 
 
 def test_seed_of_unknown_source_goes_to_a_seeding_provider(content):
@@ -466,3 +468,64 @@ def test_aria2c_show_files_output_is_parsed():
             "   |2.0MiB (2,097,152)\n---+---\n  2|./Na%3Ame%3F/empty.txt\n   |0B\n")
     assert _parse_show_files(text) == [("Na%3Ame%3F/a.bin", 2_097_152),
                                        ("Na%3Ame%3F/empty.txt", 0)]
+
+
+
+# ── Прокси и торренты (план 6, шаг 14.5) ──────────────────────────────────────
+
+@pytest.mark.parametrize("url, trackers_only", [
+    ("magnet:?xt=urn:btih:abc", True),
+    ("https://t.example/dl/film.torrent?passkey=1", True),
+    ("https://ex.com/file.iso", False),
+    ("https://ex.com/list.metalink", False),
+])
+def test_torrent_with_http_proxy_starts_with_a_trackers_only_warning(url, trackers_only):
+    """R127: торрент с HTTP-прокси качается (трекеры — через прокси), но
+    предупреждаем: пиры, DHT и UDP-трекеры — напрямую. http и metalink
+    проксируются целиком — без предупреждения."""
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm, state=AppState(proxy_enabled=True,
+                                              proxy_address="http://10.0.0.1:3128"))
+    outcome = orch.submit(url, "aria2c")
+    assert outcome.status == "started" and dm.added
+    assert outcome.proxy_trackers_only is trackers_only
+    msg = outcome.msg()
+    assert (msg.key if msg else None) == ("proxy_trackers_only" if trackers_only else None)
+    assert Locale.load("ru").proxy_trackers_only
+
+
+def test_batch_with_a_torrent_through_a_proxy_reports_the_warning():
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm, state=AppState(proxy_enabled=True,
+                                              proxy_address="http://10.0.0.1:3128"))
+    outcome = orch.submit_batch(["magnet:?xt=urn:btih:abc", "https://ex.com/file.iso"],
+                                "aria2c")
+    assert outcome.started == 2 and outcome.proxy_trackers_only
+    plain = orch.submit_batch(["https://ex.com/other.iso"], "aria2c")
+    assert plain.started == 1 and not plain.proxy_trackers_only
+
+
+def test_socks_refusal_for_a_torrent_does_not_advise_an_http_proxy():
+    """Совет «укажите HTTP-прокси» для торрента вводил бы в заблуждение: пиры
+    шли бы мимо него."""
+    orch, _ = make_orch(dm=FakeDM(), state=AppState(proxy_enabled=True,
+                                                    proxy_address="socks5://127.0.0.1:1080"))
+    assert orch.submit("magnet:?xt=urn:btih:abc", "aria2c").msg().key == \
+        "err_proxy_unsupported_torrent"
+    assert orch.submit("https://ex.com/file.iso", "aria2c").msg().key == "err_proxy_unsupported"
+    assert Locale.load("ru").fmt("err_proxy_unsupported_torrent", tool="aria2c")
+
+
+def test_resumed_torrent_through_a_proxy_warns_about_peers():
+    """Повтор торрента из истории с HTTP-прокси — то же предупреждение (R127);
+    отказ при SOCKS — без совета «укажите HTTP-прокси»."""
+    for proxy, key in (("http://10.0.0.1:3128", "proxy_trackers_only"),
+                       ("socks5://127.0.0.1:1080", "err_proxy_unsupported_torrent")):
+        bus = EventBus()
+        messages = []
+        bus.on(StatusMessageEvent, messages.append)
+        orch, _ = make_orch(dm=FakeDM(), db=FakeDB(), bus=bus,
+                            state=AppState(proxy_enabled=True, proxy_address=proxy))
+        bus.emit(ResumeDownloadEvent(task_id="old", url="magnet:?xt=urn:btih:a",
+                                     source="aria2c", params={}, title="Film"))
+        assert [m.msg.key for m in messages] == [key]

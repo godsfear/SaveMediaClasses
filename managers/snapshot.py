@@ -50,6 +50,10 @@ class ProviderOptions:
         """Ключи Strings тегов записи в истории (mp3, cookies, …)."""
         return []
 
+    def proxy_tag(self, url: str) -> str:
+        """Ключ тега прокси записи: через прокси идёт вся загрузка."""
+        return "tag_proxy"
+
     def result_folder(self, download_path: str, extractor: str) -> str:
         """Папка, куда легли файлы (для «Открыть папку» в истории)."""
         return download_path
@@ -94,7 +98,8 @@ class DownloadSnapshot:
 
     def tags(self) -> list[str]:
         """Ключи Strings тегов записи в истории."""
-        return [*self.options.tags(), *(["tag_proxy"] if self.proxy_url else [])]
+        return [*self.options.tags(),
+                *([self.options.proxy_tag(self.url)] if self.proxy_url else [])]
 
     def result_folder(self, extractor: str) -> str:
         """Папка с результатом («Открыть папку» в истории)."""

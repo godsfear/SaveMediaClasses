@@ -268,6 +268,18 @@ class DownloadProvider(ABC):
         return True
 
     @classmethod
+    def is_torrent(cls, url: str) -> bool:
+        """Ссылка — торрент (magnet, .torrent): у него прокси действует только
+        на HTTP-часть (трекеры), пиры — напрямую."""
+        return False
+
+    @classmethod
+    def proxy_trackers_only(cls, snapshot: DownloadSnapshot) -> bool:
+        """Прокси включён, но для этой загрузки действует только на трекеры —
+        пользователя предупреждают (R127)."""
+        return bool(snapshot.proxy_url) and cls.is_torrent(snapshot.url)
+
+    @classmethod
     def claims_url(cls, url: str) -> bool:
         """Auto-режим: забирает ли провайдер ссылку себе."""
         return False
@@ -803,6 +815,11 @@ class Aria2Options(ProviderOptions):
         # Раздача стартует флагами из ТЕКУЩЕГО конфига (seed-ratio и т.п.).
         return replace(self, aria2_seed_args=state.aria2c.parameters.seed)
 
+    def proxy_tag(self, url: str) -> str:
+        # aria2c ведёт через прокси только HTTP/FTP: у торрента — трекеры и
+        # веб-сиды, пиры и DHT — напрямую (R127).
+        return "tag_proxy_trackers" if _is_torrent_link(url) else "tag_proxy"
+
 
 class Aria2cProvider(SubprocessProvider):
     """
@@ -885,10 +902,7 @@ class Aria2cProvider(SubprocessProvider):
         url    = s.seed_torrent if s.seed and s.seed_torrent else s.url
         low    = safe_str(url).strip().lower()
         magnet = low.startswith("magnet:")
-        # Вид ссылки — по её пути: у ссылок со схемой без ?query и #фрагмента
-        # (?passkey= частных трекеров), у локального файла — как есть («#» в имени).
-        target = low if _is_local(low) else low.split("#", 1)[0].split("?", 1)[0]
-        task_file = target.endswith(_TASK_FILE_EXTENSIONS)
+        task_file = _link_target(url).endswith(_TASK_FILE_EXTENSIONS)
         # Двухфазная загрузка — своя GID первой фазы (метаданные / файл-задание).
         two_phase = magnet or (low.startswith(("http://", "https://", "ftp://", "sftp://"))
                                and task_file)
@@ -1286,6 +1300,10 @@ class Aria2cProvider(SubprocessProvider):
         return not proxy_url or proxy_url.split("://", 1)[0].lower() in ("http", "https")
 
     @classmethod
+    def is_torrent(cls, url: str) -> bool:
+        return _is_torrent_link(url)
+
+    @classmethod
     def content_key(cls, url: str) -> str:
         """btih из magnet, infohash из локального .torrent."""
         return content_hash(url)
@@ -1564,6 +1582,21 @@ def _top_items(root: str, paths: list[str]) -> set[str]:
         if full.startswith(base + os.sep):
             tops.add(full[len(base) + 1:].split(os.sep, 1)[0])
     return tops
+
+
+def _link_target(url: str) -> str:
+    """Путь ссылки для определения её вида (строчными): у ссылок со схемой —
+    без ?query и #фрагмента (?passkey= частных трекеров), у локального файла —
+    как есть («#» бывает в имени)."""
+    low = safe_str(url).strip().lower()
+    return low if _is_local(low) else low.split("#", 1)[0].split("?", 1)[0]
+
+
+def _is_torrent_link(url: str) -> bool:
+    """magnet или .torrent (локальный и по ссылке); metalink — нет: его
+    зеркала HTTP/FTP проксируются целиком."""
+    return (safe_str(url).strip().lower().startswith("magnet:")
+            or _link_target(url).endswith(".torrent"))
 
 
 def _replace_retrying(src: str, dst: str, attempts: int = 3, pause: float = 0.2) -> None:

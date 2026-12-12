@@ -312,6 +312,8 @@ class Strings:
     proxy_invalid:        str = ""
     proxy_required:       str = ""
     err_proxy_unsupported: str = ""  # {tool}
+    err_proxy_unsupported_torrent: str = ""  # {tool}
+    proxy_trackers_only:   str = ""
     err_check_downloader: str = ""
     dup_warning_title:    str = ""
     dup_warning:          str = ""  # {when}
@@ -339,6 +341,7 @@ class Strings:
     seed_failed:          str = ""  # {name}, {error}
     tag_mp3:              str = ""
     tag_proxy:            str = ""
+    tag_proxy_trackers:   str = ""
     tag_cookies:          str = ""
     tag_playlist:         str = ""
     stats_text:           str = ""  # {total} {ok} {fail} {avg}

@@ -546,6 +546,8 @@ class MainScreen(ThemeTarget, I18nTarget):
             rest = [u for u in parse_url_lines(safe_str(self.url_input.value)) if u != url]
             self.url_input.value        = "\n".join(rest)
             self.url_input.border_color = None
+            if (msg := outcome.msg()) is not None:     # торрент через HTTP-прокси
+                self._show(msg)
             self._safe_update()
         elif outcome.status == "duplicate":
             # Эта ссылка уже была успешно загружена — спросить подтверждение.
@@ -571,6 +573,9 @@ class MainScreen(ThemeTarget, I18nTarget):
             # Ни одна не пошла — настоящая причина, а не «неверная ссылка».
             self._show((outcome.refusal and outcome.refusal.msg())
                        or Msg.of("err_url_invalid", "error"))
+        if outcome.proxy_trackers_only:
+            # Важнее итога пакета: пиры торрента видят настоящий IP (R127).
+            self._show(Msg.of("proxy_trackers_only", "warning"))
         self._safe_update()
 
     # ── Добавление файлов-заданий (.torrent / .metalink) ─────────────────────

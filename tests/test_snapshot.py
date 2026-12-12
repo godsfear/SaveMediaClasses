@@ -84,7 +84,7 @@ def test_legacy_flat_params_read_like_new_format():
     # aria2c из той же плоской записи берёт только свои поля — без «mp3».
     aria = DownloadSnapshot.from_params("magnet:?x", legacy, Aria2Options)
     assert aria.options.aria2_args == "--continue=true"
-    assert aria.tags() == ["tag_proxy"]
+    assert aria.tags() == ["tag_proxy_trackers"]          # торрент: прокси — только трекеры
     assert aria.result_folder("Youtube") == "C:/dl"
 
 
@@ -133,3 +133,16 @@ def test_http_download_through_aria2c_with_a_proxy_is_tagged_proxy():
     st.proxy_enabled, st.proxy_address = True, "http://p:1"
     for url in ("https://ex.com/file.iso", "https://ex.com/list.metalink"):
         assert DownloadSnapshot.from_state(st, url, Aria2Options).tags() == ["tag_proxy"]
+
+
+@pytest.mark.parametrize("url", ["magnet:?xt=urn:btih:abc", "C:/dl/film.torrent",
+                                 "https://t.example/dl/film.torrent?passkey=1",
+                                 "https://t.example/film.TORRENT#x"])
+def test_torrent_through_a_proxy_is_tagged_trackers_only(url):
+    """R127: aria2c ведёт через прокси только HTTP (трекеры, веб-сиды), пиры и
+    DHT — напрямую: у торрента тег «Прокси: только трекеры»."""
+    from i18n import Locale
+    st = AppState()
+    st.proxy_enabled, st.proxy_address = True, "http://p:1"
+    assert DownloadSnapshot.from_state(st, url, Aria2Options).tags() == ["tag_proxy_trackers"]
+    assert Locale.load("ru").tag_proxy_trackers

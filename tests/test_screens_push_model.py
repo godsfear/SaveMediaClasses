@@ -607,3 +607,20 @@ def test_finished_download_into_a_path_known_as_missing_gets_its_open_button(svc
     svc.bus.emit(DownloadCompletedEvent(task_id="t", success=True, message="",
                                         file_path=str(video)))
     assert str(video) not in screen._file_exists
+
+
+def test_batch_with_a_torrent_through_a_proxy_ends_with_the_warning(svc, monkeypatch):
+    """R127: итог пакета не затирает предупреждение «прокси — только трекеры»
+    (план 6, шаг 14.5); одиночный запуск торрента — тоже предупреждает."""
+    from events import StatusMessageEvent
+    from managers.download_orchestrator import BatchOutcome, SubmitOutcome
+    screen = _main(svc)
+    shown = []
+    svc.bus.on(StatusMessageEvent, shown.append)
+    monkeypatch.setattr(svc.downloads, "submit_batch", lambda urls, tool: BatchOutcome(
+        2, [], None, proxy_trackers_only=True))
+    screen._submit_batch(["magnet:?xt=urn:btih:a", "https://ex.com/f.iso"])
+    assert shown[-1].msg.key == "proxy_trackers_only"
+    screen._handle_outcome(SubmitOutcome("started", proxy_trackers_only=True),
+                           "magnet:?xt=urn:btih:a")
+    assert shown[-1].msg.key == "proxy_trackers_only"

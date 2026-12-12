@@ -47,6 +47,8 @@ class BatchOutcome:
     started:  int
     leftover: list[str]
     refusal:  "SubmitOutcome | None" = None
+    # Среди запущенных — торрент через HTTP-прокси: пиры видят настоящий IP (R127).
+    proxy_trackers_only: bool = False
 
 
 # Какую причину назвать, если в пакете не пошла ни одна ссылка: та, что
@@ -70,18 +72,25 @@ class SubmitOutcome:
     prev:    Any = None
     tool:    str = ""
     limit:   int = 0          # лимит параллельных (для "at_capacity")
+    # "started": торрент через HTTP-прокси — прокси только для трекеров (R127).
+    proxy_trackers_only: bool = False
+    # "proxy_unsupported" для торрента: совет «укажите HTTP-прокси» неверен.
+    torrent: bool = False
 
     def msg(self) -> Msg | None:
         """Сообщение пользователю об отказе — один перевод исходов на всё
         приложение (главный экран, пакет, повтор, раздача). None — сообщать
         нечего (запущено; повтор — диалог экрана)."""
+        if self.status == "started":
+            return Msg.of("proxy_trackers_only", "warning") if self.proxy_trackers_only else None
         texts = {
             "invalid":           Msg.of("err_url_invalid", "error"),
             "at_capacity":       Msg.of("err_max_parallel", "warning", n=self.limit),
             "already_active":    Msg.of("err_already_active", "warning"),
             "no_exe":            Msg.of("status_tool_missing", "warning",
                                         tool=self.tool or "yt-dlp"),
-            "proxy_unsupported": Msg.of("err_proxy_unsupported", "error", tool=self.tool),
+            "proxy_unsupported": Msg.of("err_proxy_unsupported_torrent" if self.torrent
+                                        else "err_proxy_unsupported", "error", tool=self.tool),
             "content_missing":   Msg.of("seed_content_missing", "warning"),
             "content_changed":   Msg.of("seed_content_changed", "warning"),
             "seed_unchecked":    Msg.of("seed_unchecked", "warning"),
@@ -178,7 +187,7 @@ class DownloadOrchestrator:
         """Пачка ссылок: запускаем валидные, остальные возвращаем как leftover.
         Проверку повтора по истории в пакете не делаем — N подтверждений подряд
         хуже, чем повторная загрузка."""
-        started, leftover, refusals = 0, [], []
+        started, leftover, refusals, trackers_only = 0, [], [], False
         for url in urls:
             tool = self.resolve_tool(url, selected)
             provider = self._providers.get(tool)
@@ -194,16 +203,20 @@ class DownloadOrchestrator:
             else:
                 snapshot = self._snapshot(url, tool)
                 if not provider.supports_proxy(snapshot.proxy_url):
-                    refusal = SubmitOutcome("proxy_unsupported", tool=tool)
+                    refusal = SubmitOutcome("proxy_unsupported", tool=tool,
+                                            torrent=provider.is_torrent(url))
                 elif self.launch(snapshot, tool, provider.display_name(url)) is None:
                     refusal = SubmitOutcome("no_exe", tool=tool)
+                else:
+                    trackers_only |= provider.proxy_trackers_only(snapshot)
             if refusal is None:
                 started += 1
             else:
                 leftover.append(url)
                 refusals.append(refusal)
         refusals.sort(key=lambda o: _REFUSAL_PRIORITY.index(o.status))
-        return BatchOutcome(started, leftover, refusals[0] if refusals else None)
+        return BatchOutcome(started, leftover, refusals[0] if refusals else None,
+                            proxy_trackers_only=trackers_only)
 
     def _blocked(self) -> str | None:
         """Новые загрузки сейчас нельзя: установщик закроет приложение или идёт
@@ -228,11 +241,12 @@ class DownloadOrchestrator:
         snapshot = self._snapshot(url, tool)
         if not provider.supports_proxy(snapshot.proxy_url):
             # Отказ, а не загрузка напрямую: пользователь включил прокси.
-            return SubmitOutcome("proxy_unsupported", tool=tool)
+            return SubmitOutcome("proxy_unsupported", tool=tool, torrent=provider.is_torrent(url))
         task_id = self.launch(snapshot, tool, provider.display_name(url))
         if task_id is None:
             return SubmitOutcome("no_exe", tool=tool)
-        return SubmitOutcome("started", task_id=task_id, tool=tool)
+        return SubmitOutcome("started", task_id=task_id, tool=tool,
+                             proxy_trackers_only=provider.proxy_trackers_only(snapshot))
 
     def launch(self, snapshot: DownloadSnapshot, tool: str, title: str) -> str | None:
         """Запустить загрузку по готовому снимку: задача в менеджер + событие для
@@ -286,13 +300,17 @@ class DownloadOrchestrator:
             # Запись остаётся «незавершённой»: после смены прокси её можно
             # возобновить (докачка из той же .part).
             self._log.warning("Resume refused, %s cannot use proxy %s", tool, snapshot.proxy_url)
-            self._report(SubmitOutcome("proxy_unsupported", tool=tool))
+            self._report(SubmitOutcome("proxy_unsupported", tool=tool,
+                                       torrent=provider.is_torrent(e.url)))
             return
         if self.launch(snapshot, tool, e.title or provider.display_name(e.url)) is None:
             # exe не найден — прежняя запись остаётся в истории.
             self._log.warning("Resume failed, %s executable not found: %s", tool, e.url)
             self._report(SubmitOutcome("no_exe", tool=tool))
             return
+        # Торрент через HTTP-прокси — предупредить (R127).
+        self._report(SubmitOutcome("started", tool=tool,
+                                   proxy_trackers_only=provider.proxy_trackers_only(snapshot)))
         # Старую запись заменила новая (новый task_id) — не плодим дубли.
         if self._db is not None:
             self._db.delete(e.task_id)
@@ -376,7 +394,7 @@ class DownloadOrchestrator:
         snapshot = replace(snapshot, seed=True, download_path=provider.seed_dir(
             snapshot.download_path, rec.file_path))
         if not provider.supports_proxy(snapshot.proxy_url):
-            return SubmitOutcome("proxy_unsupported", tool=tool)
+            return SubmitOutcome("proxy_unsupported", tool=tool, torrent=provider.is_torrent(rec.url))
         if rec.task_id in self._seed_checks:      # двойной клик во время проверки
             return SubmitOutcome("already_active", task_id=rec.task_id, tool=tool)
         self._seed_checks.add(rec.task_id)
@@ -403,7 +421,8 @@ class DownloadOrchestrator:
             return SubmitOutcome("already_active", task_id=rec.task_id, tool=tool)
         if self._dm.add(snapshot, provider_key=tool, task_id=rec.task_id) is None:
             return SubmitOutcome("no_exe", tool=tool)
-        return SubmitOutcome("started", task_id=rec.task_id, tool=tool)
+        return SubmitOutcome("started", task_id=rec.task_id, tool=tool,
+                             proxy_trackers_only=provider.proxy_trackers_only(snapshot))
 
     def stop_seed(self, task_id: str) -> None:
         """Остановить раздачу (запись вернётся в 'completed')."""
