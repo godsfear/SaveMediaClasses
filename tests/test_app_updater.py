@@ -719,3 +719,26 @@ def test_ci_ships_the_file_list_and_never_replaces_a_published_release():
     release = workflow[workflow.index("- name: Release"):]
     assert "isDraft" in release
     assert release.index("isDraft") < release.index("--clobber")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_rollback_removes_folders_the_new_version_added(tmp_path, monkeypatch):
+    """R134: откат убирает и папки, которых не было до обновления (новый
+    пакет в site-packages): пустая папка пакета импортировалась бы прежней
+    версией как пакет-пространство. Папка, что была и раньше (с чужим
+    файлом), остаётся (план 6, шаг 15.3)."""
+    install, work, new = _prepare_trees(tmp_path)
+    (new / "site-packages" / "newpkg" / "sub").mkdir(parents=True)
+    (new / "site-packages" / "newpkg" / "__init__.py").write_bytes(b"new")
+    (new / "site-packages" / "newpkg" / "sub" / "m.py").write_bytes(b"new")
+    (new / "site-packages" / "other").mkdir()
+    (new / "site-packages" / "other" / "o.py").write_bytes(b"new")
+
+    (install / "site-packages" / "other").mkdir(parents=True)
+    (install / "site-packages" / "other" / "user.txt").write_bytes(b"mine")
+    done, _marker, _launch = _run_installer(tmp_path, monkeypatch, new, install,
+                                            pid=999999, ack=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not (install / "site-packages" / "newpkg").exists()
+    assert (install / "site-packages" / "other" / "user.txt").read_bytes() == b"mine"
+    assert not (install / "site-packages" / "other" / "o.py").exists()

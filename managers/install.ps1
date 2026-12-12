@@ -55,6 +55,8 @@ $backup = [IO.Path]::Combine($work, 'backup')
 $replaced = New-Object System.Collections.Generic.List[string]
 $removed = New-Object System.Collections.Generic.List[string]
 $created = New-Object System.Collections.Generic.List[string]
+# Папки, которых не было до копирования (новый пакет) — откат их убирает.
+$newDirs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
 
 # Функции получают всё параметрами — никаких переменных скрипта внутри.
 function Save-Backup([string]$Source, [string]$Rel, [string]$Backup) {
@@ -64,10 +66,12 @@ function Save-Backup([string]$Source, [string]$Rel, [string]$Backup) {
 }
 
 function Restore-Previous([string]$Install, [string]$Backup, [string[]]$Saved,
-                          [string[]]$Created) {
+                          [string[]]$Created, [string[]]$NewDirs) {
     # Откат: прежние файлы (заменённые и удалённые зеркалом) — на место,
-    # добавленные — прочь. Каждый файл отдельно: занятый (причина сбоя) не
-    # должен остановить остальные.
+    # добавленные — прочь, папки, которых не было, — тоже (пустая папка
+    # пакета в site-packages импортировалась бы как пакет-пространство).
+    # Каждый файл отдельно: занятый (причина сбоя) не должен остановить
+    # остальные.
     foreach ($rel in $Saved) {
         try {
             $dst = [IO.Path]::Combine($Install, $rel)
@@ -80,6 +84,16 @@ function Restore-Previous([string]$Install, [string]$Backup, [string[]]$Saved,
             $added = [IO.Path]::Combine($Install, $rel)
             if ([IO.File]::Exists($added)) { [IO.File]::Delete($added) }
         } catch { Write-Output "rollback failed: $rel" }
+    }
+    # Глубже — первыми; папка, где появилось чужое (не __pycache__), остаётся.
+    foreach ($rel in @($NewDirs | Sort-Object { $_.Length } -Descending)) {
+        $full = [IO.Path]::Combine($Install, $rel)
+        if (-not [IO.Directory]::Exists($full)) { continue }
+        $rest = @(Get-ChildItem -LiteralPath $full -Force |
+            Where-Object { $_.Name -ne '__pycache__' -or -not $_.PSIsContainer })
+        if ($rest.Count -eq 0) {
+            try { Remove-Item -LiteralPath $full -Recurse -Force } catch { Write-Output "rollback failed: $rel" }
+        }
     }
 }
 
@@ -189,7 +203,14 @@ try {
             if ([IO.File]::Exists($dst)) {
                 Save-Backup -Source $dst -Rel $rel -Backup $backup
                 $replaced.Add($rel)
-            } else { $created.Add($rel) }
+            } else {
+                $created.Add($rel)
+                $dir = [IO.Path]::GetDirectoryName($rel)
+                while ($dir -and -not [IO.Directory]::Exists([IO.Path]::Combine($installFull, $dir))) {
+                    [void]$newDirs.Add($dir)
+                    $dir = [IO.Path]::GetDirectoryName($dir)
+                }
+            }
         }
         # Файлы прежнего релиза, которых нет в новом дереве, удаляются (иначе
         # модули копились бы от версии к версии) — только по его списку: чужое
@@ -230,7 +251,8 @@ try {
     }
     $saved = @($replaced) + @($removed)
     if (($failure -ne '') -or ($rc -ge 8) -or ($rc -lt 0)) {
-        Restore-Previous -Install $install -Backup $backup -Saved $saved -Created $created
+        Restore-Previous -Install $install -Backup $backup -Saved $saved -Created $created `
+            -NewDirs @($newDirs)
         $code = if ($rc -ge 0) { $rc } else { 'error' }
         $shown = if ($rc -ge 8) { $log } else { $transcript }
         Write-Failure -Code $code -Shown $shown -Marker $marker -Log $log -Transcript $transcript
@@ -270,7 +292,8 @@ try {
                 try { $app.Kill() } catch { Write-Output "kill failed: $($_.Exception.Message)" }
                 if (-not $app.WaitForExit(30000)) { Write-Output 'new version is still running' }
             }
-            Restore-Previous -Install $install -Backup $backup -Saved $saved -Created $created
+            Restore-Previous -Install $install -Backup $backup -Saved $saved -Created $created `
+                -NewDirs @($newDirs)
             $failed = @{ Code = 'not_started'; Shown = $transcript; Marker = $marker
                          Log = $log; Transcript = $transcript }
             Write-Failure @failed
