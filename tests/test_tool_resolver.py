@@ -24,10 +24,8 @@ def test_system_binary_has_priority_over_managed(tmp_path, monkeypatch):
     managed.write_bytes(b"managed")
     system = str(tmp_path / "system" / managed.name)
     monkeypatch.setenv("PATH", str(tmp_path / "system"))
-    monkeypatch.setattr(
-        resolver_module.shutil, "which",
-        lambda name, path=None: system if name == "deno" else None,
-    )
+    monkeypatch.setattr(resolver_module, "find_executable",
+                        lambda name, folders: system if name == "deno" else "")
 
     location = ToolResolver(paths).resolve("deno")
 
@@ -41,7 +39,7 @@ def test_managed_binary_is_fallback_and_can_be_explicitly_preferred(tmp_path, mo
     managed = paths.tools_dir / filename
     managed.write_bytes(b"managed")
     system = str(tmp_path / "system" / filename)
-    monkeypatch.setattr(resolver_module.shutil, "which", lambda *a, **k: system)
+    monkeypatch.setattr(resolver_module, "find_executable", lambda *a: system)
     resolver = ToolResolver(paths)
 
     assert resolver.resolve("yt-dlp").origin == ToolOrigin.SYSTEM
@@ -93,7 +91,7 @@ def test_winget_link_is_identified_as_package_managed(
     packages = r"C:\Users\tester\AppData\Local\Microsoft\WinGet\Packages"
     target = (packages + "\\" + package_id + "_Microsoft.Winget.Source_8wekyb3d8bbwe\\"
               + (subdir + "\\" if subdir else "") + binary)
-    monkeypatch.setattr(resolver_module.shutil, "which", lambda *a, **k: link)
+    monkeypatch.setattr(resolver_module, "find_executable", lambda *a: link)
     monkeypatch.setattr(resolver_module.os.path, "realpath", lambda path: target)
 
     location = ToolResolver(paths).system(os.path.splitext(binary)[0])
@@ -108,9 +106,7 @@ def test_uv_tool_launcher_is_identified_by_bin_directory(tmp_path, monkeypatch):
     uv_bin = tmp_path / "uv-bin"
     executable = uv_bin / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
     monkeypatch.setenv("UV_TOOL_BIN_DIR", str(uv_bin))
-    monkeypatch.setattr(
-        resolver_module.shutil, "which", lambda *a, **k: str(executable),
-    )
+    monkeypatch.setattr(resolver_module, "find_executable", lambda *a: str(executable))
 
     location = ToolResolver(paths).system("yt-dlp")
 
@@ -125,9 +121,7 @@ def test_custom_bin_directory_detector_is_used_without_resolver_changes(
     paths = _paths(tmp_path)
     custom_bin = tmp_path / "custom-bin"
     executable = custom_bin / ("deno.exe" if os.name == "nt" else "deno")
-    monkeypatch.setattr(
-        resolver_module.shutil, "which", lambda *a, **k: str(executable),
-    )
+    monkeypatch.setattr(resolver_module, "find_executable", lambda *a: str(executable))
     resolver = ToolResolver(paths, {
         "portable": InstallationDetector(
             kind="bin_directory",
@@ -156,3 +150,23 @@ def test_exe_in_current_directory_is_not_a_system_tool(tmp_path, monkeypatch):
     location = ToolResolver(paths).system("ffmpeg")
 
     assert location.origin == ToolOrigin.MISSING
+
+
+@pytest.mark.skipif(os.name != "nt", reason="PATHEXT и .cmd — Windows")
+def test_cmd_shim_is_never_a_system_tool(tmp_path, monkeypatch):
+    """yt-dlp.cmd раньше yt-dlp.exe в PATH: .cmd запустился бы через cmd.exe,
+    и ссылка с «"&…&"» выполнила бы команду (план 3, шаг 7.1)."""
+    paths = _paths(tmp_path)
+    shim, real = tmp_path / "shim", tmp_path / "real"
+    shim.mkdir()
+    real.mkdir()
+    (shim / "yt-dlp.cmd").write_text("@echo shim", encoding="ascii")
+    (shim / "yt-dlp.exe.cmd").write_text("@echo shim", encoding="ascii")
+    (real / "yt-dlp.exe").write_bytes(b"MZ")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(shim), str(real)]))
+
+    location = ToolResolver(paths).system("yt-dlp")
+    assert location.path.lower() == str(real / "yt-dlp.exe").lower()
+
+    monkeypatch.setenv("PATH", str(shim))                 # только .cmd — не найден
+    assert ToolResolver(paths).system("yt-dlp").origin == ToolOrigin.MISSING

@@ -18,6 +18,21 @@ from config.tooling import InstallationDetector, ToolingConfig
 from managers.infra.process import without_embedded_python
 
 
+def find_executable(filename: str, folders: list[str]) -> str:
+    """Исполняемый файл инструмента в папках PATH или ''.
+
+    Windows: только «<имя>.exe» — shutil.which взял бы и .cmd/.bat по PATHEXT,
+    а их запускает cmd.exe: ссылка с «"&…&"» выполнила бы команду. Везде —
+    только абсолютные папки: exe из текущей или относительной папки не
+    «системный»."""
+    absolute = [folder for folder in folders if os.path.isabs(folder)]
+    if os.name == "nt":
+        return next((path for folder in absolute
+                     if os.path.isfile(path := os.path.join(folder, filename + ".exe"))), "")
+    path = shutil.which(filename, path=os.pathsep.join(absolute)) or ""
+    return path if os.path.isabs(path) else ""
+
+
 class ToolOrigin(str, Enum):
     SYSTEM = "system"
     MANAGED = "managed"
@@ -65,12 +80,8 @@ class ToolResolver:
     def system(self, filename: str) -> ToolLocation:
         # Не считаем tools/app частью системы, даже если пользователь ранее
         # добавил их в PATH: иначе источник инструмента определялся бы неверно.
-        search_path = os.pathsep.join(self._system_path_entries())
-        # shutil.which на Windows сперва смотрит в ТЕКУЩУЮ папку (ее отключает
-        # NoDefaultCurrentDirectoryInExePath из main.py) и в относительные
-        # записи PATH — такой exe «системным» не считаем.
-        path = shutil.which(filename, path=search_path)
-        if not path or not os.path.isabs(path):
+        path = find_executable(filename, self._system_path_entries())
+        if not path:
             return ToolLocation()
         manager, package_id = self._package_details(path)
         return ToolLocation(path, ToolOrigin.SYSTEM, manager, package_id)
