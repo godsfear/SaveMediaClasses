@@ -59,7 +59,8 @@ _REFUSAL_PRIORITY = ("app_installing", "no_exe", "proxy_unsupported", "at_capaci
 class SubmitOutcome:
     """Исход постановки загрузки. status:
     "started" | "invalid" | "at_capacity" | "already_active" | "duplicate" | "no_exe"
-    | "proxy_unsupported" | "content_missing" (раздача: файлов нет на диске).
+    | "proxy_unsupported" | "content_missing" (раздача: файлов нет на диске)
+    | "no_seeder" | "app_installing" (ставится обновление SaveMedia).
     prev — запись истории для "duplicate" (экран показывает диалог подтверждения);
     tool — провайдер, которому ушла бы ссылка (для сообщения "no_exe")."""
     status:  str
@@ -81,6 +82,7 @@ class SubmitOutcome:
             "proxy_unsupported": Msg.of("err_proxy_unsupported", "error", tool=self.tool),
             "content_missing":   Msg.of("seed_content_missing", "warning"),
             "no_seeder":         Msg.of("seed_no_seeder", "warning"),
+            "app_installing":    Msg.of("err_app_installing", "warning"),
         }
         return texts.get(self.status)
 
@@ -89,10 +91,14 @@ class DownloadOrchestrator:
 
     def __init__(self, bus: "EventBus", state: "AppState", dm: "DownloadManager",
                  db: "DownloadRepository | None", thumbs: "ThumbnailService",
-                 task_runner: Callable[..., Any], providers: "ProviderRegistry") -> None:
+                 task_runner: Callable[..., Any], providers: "ProviderRegistry",
+                 installing: Callable[[], bool] = lambda: False) -> None:
         """task_runner — планировщик coroutine (в app.py: page.run_task);
         нужен для фонового получения превью."""
         self._providers   = providers
+        # Запускается установщик SaveMedia — приложение вот-вот закроется:
+        # новые загрузки оборвались бы.
+        self._installing  = installing
         self._bus         = bus
         self._state       = state
         self._dm          = dm
@@ -140,6 +146,8 @@ class DownloadOrchestrator:
         """Одна ссылка: полный набор проверок, включая повтор по истории
         (по URL/контент-хешу, без учёта source)."""
         tool = self.resolve_tool(url, selected)
+        if self._installing():
+            return SubmitOutcome("app_installing")
         if not self._providers.get(tool).is_valid_url(url):
             return SubmitOutcome("invalid")
         if self._dm.at_capacity:
@@ -165,7 +173,9 @@ class DownloadOrchestrator:
             tool = self.resolve_tool(url, selected)
             provider = self._providers.get(tool)
             refusal = None
-            if not provider.is_valid_url(url):
+            if self._installing():
+                refusal = SubmitOutcome("app_installing")
+            elif not provider.is_valid_url(url):
                 refusal = SubmitOutcome("invalid")
             elif self._dm.at_capacity:
                 refusal = SubmitOutcome("at_capacity", limit=self._dm.max_parallel)
@@ -223,6 +233,9 @@ class DownloadOrchestrator:
         НА ПАУЗЕ — просто снять с паузы (вид карточки обновит DownloadResumedEvent);
         иначе реконструировать снимок и запустить заново (докачка идёт через
         детерминированную .part)."""
+        if self._installing():
+            self._report(SubmitOutcome("app_installing"))
+            return
         if self._dm.is_paused(e.task_id):
             self._dm.resume(e.task_id)
             return
@@ -307,6 +320,8 @@ class DownloadOrchestrator:
         имён — «name (N)»), а не в исходной папке загрузки."""
         # Раздаёт тот, кто умеет (запись могла прийти от неизвестного/другого
         # провайдера): загрузчик без раздачи просто скачал бы ссылку заново.
+        if self._installing():
+            return SubmitOutcome("app_installing")
         tool = next((k for k in (rec.source, *self._providers.keys)
                      if k in self._providers and self._providers.get(k).SUPPORTS_SEED), "")
         if not tool:

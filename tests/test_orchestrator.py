@@ -256,3 +256,13 @@ def test_batch_names_the_real_reason_nothing_started(dm_kwargs, expected):
                                  "https://youtube.com/watch?v=b"], "yt-dlp")
     assert outcome.started == 0 and outcome.refusal.status == expected
     assert outcome.refusal.msg().key != "err_url_invalid"
+
+
+def test_no_new_downloads_while_the_app_update_is_installing():
+    """Установщик вот-вот закроет приложение — новая загрузка оборвалась бы."""
+    orch, _ = make_orch()
+    orch._installing = lambda: True
+    assert orch.submit("https://a/b.zip", "aria2c").status == "app_installing"
+    batch = orch.submit_batch(["https://a/b.zip"], "aria2c")
+    assert batch.started == 0 and batch.refusal.status == "app_installing"
+    assert batch.refusal.msg().key == "err_app_installing"

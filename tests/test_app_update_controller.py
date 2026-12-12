@@ -235,3 +235,32 @@ def test_update_result_reaches_the_status_bar_when_about_is_closed(monkeypatch):
     asyncio.run(ctrl.check())
     asyncio.run(ctrl.install())
     assert [(m.msg.key, m.msg.severity) for m in statuses] == [("update_failed", "error")]
+
+
+def test_app_update_waits_for_tool_update(monkeypatch):
+    """Установщик закрыл бы приложение посреди обновления инструментов."""
+    from managers.app_activity import AppActivity
+    ctrl, views, statuses = _controller(monkeypatch, _release("1.3.0"))
+    calls = _stub_install(monkeypatch, ctrl)
+    ctrl._activity = AppActivity(lambda: False)
+    ctrl._activity.tools_updating = True
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())
+    assert calls["download"] == 0 and calls["exited"] == 0
+    assert statuses[-1].msg.key == "update_wait_tools"
+
+
+def test_app_installing_flag_is_set_while_the_installer_starts(monkeypatch):
+    from managers.app_activity import AppActivity
+    ctrl, _views, _statuses = _controller(monkeypatch, _release("1.3.0"))
+    seen = []
+    calls = _stub_install(monkeypatch, ctrl)
+    ctrl._activity = AppActivity(lambda: False)
+
+    async def start_install(release, app_dir, marker):
+        seen.append(ctrl._activity.app_installing)
+
+    monkeypatch.setattr(module, "start_install", start_install)
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())
+    assert seen == [True] and calls["exited"] == 1

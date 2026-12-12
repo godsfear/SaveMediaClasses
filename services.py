@@ -24,6 +24,7 @@ from typing import Any, Callable
 from events import EventBus
 from managers.config_manager import ConfigManager
 from managers.download_manager import DownloadManager
+from managers.app_activity import AppActivity
 from managers.download_orchestrator import DownloadOrchestrator
 from managers.download_repository import DownloadRepository
 from managers.history_service import HistoryService
@@ -67,6 +68,11 @@ class Services:
     # время проверки, выбор управляемых копий.
     cache: RuntimeCache
 
+    # ── Занятость ─────────────────────────────────────────────────────────────
+    # Чем занято приложение: выход, самообновление и обновление инструментов
+    # спрашивают одно и то же.
+    activity: AppActivity
+
     # ── Фабричный метод ───────────────────────────────────────────────────────
 
     @staticmethod
@@ -103,9 +109,11 @@ class Services:
             max_parallel=lambda: state.max_parallel,
         )
         thumbs     = ThumbnailService(providers=providers, bus=bus, db=db, state=state)
+        activity   = AppActivity(dm.has_running_processes)
         downloads  = DownloadOrchestrator(bus=bus, state=state, dm=dm, db=db,
                                           thumbs=thumbs, task_runner=task_runner,
-                                          providers=providers)
+                                          providers=providers,
+                                          installing=lambda: activity.app_installing)
 
         return Services(
             paths=paths,
@@ -123,4 +131,5 @@ class Services:
             db=db,
             state=state,
             cache=cache,
+            activity=activity,
         )

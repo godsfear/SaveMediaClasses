@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 
 from app_logging import get_logger
 from events import Msg, StatusMessageEvent
+from managers.app_activity import AppActivity
 from managers.app_updater import (
     DEV_VERSION, DownloadedRelease, InstallerNotStarted, can_self_update, current_version,
     download_release, fetch_latest, is_newer, start_install,
@@ -45,13 +46,15 @@ class AppUpdateController:
 
     def __init__(self, state: "AppState", paths: "AppPaths", bus: "EventBus",
                  downloads: "DownloadOrchestrator",
-                 exit_app: Callable[[], Awaitable[None]]) -> None:
+                 exit_app: Callable[[], Awaitable[None]],
+                 activity: "AppActivity | None" = None) -> None:
         """exit_app — штатное закрытие (конфиг, загрузки): установщик ждёт выхода."""
         self._state     = state
         self._paths     = paths
         self._bus       = bus
         self._downloads = downloads
         self._exit_app  = exit_app
+        self._activity  = activity or AppActivity(downloads.has_running_processes)
         self._log       = get_logger("app")
         self._release: AppRelease | None = None
         self._throttle  = ProgressThrottle()
@@ -141,6 +144,10 @@ class AppUpdateController:
         «Установить сейчас» (install_now) — установщик закрывает приложение."""
         if self._busy:
             return
+        if self._activity.tools_updating:
+            # Установщик закрыл бы приложение посреди обновления инструментов.
+            self._announce(Msg.of("update_wait_tools", "warning"))
+            return
         self._busy = True
         try:
             self._throttle.reset()
@@ -166,6 +173,9 @@ class AppUpdateController:
         — на стороне UI, см. needs_confirmation)."""
         if self._busy or self._ready is None:
             return
+        if self._activity.tools_updating:
+            self._announce(Msg.of("update_wait_tools", "warning"))
+            return
         self._busy = True
         try:
             await self._install_ready()
@@ -181,13 +191,18 @@ class AppUpdateController:
             self._announce(Msg.of("update_redownload", "warning"))
             return
         self._publish(Msg.of("update_installing"), busy=True)
+        # Пока установщик запускается, новые загрузки не принимаются: он
+        # закроет приложение.
+        self._activity.app_installing = True
         try:
             await start_install(self._ready, self._paths.app_dir, self._paths.update_marker)
         except InstallerNotStarted:
+            self._activity.app_installing = False
             self._log.error("Update installer did not start")
             self._announce(Msg.of("update_installer_blocked", "error"))
             return
         except Exception as err:
+            self._activity.app_installing = False
             self._log.exception("App update failed")
             self._announce(Msg.of("update_failed", "error", detail=str(err)))
             return

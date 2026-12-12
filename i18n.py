@@ -265,6 +265,10 @@ class Strings:
     update_installing:        str = ""
     update_install_now:       str = ""
     update_redownload:       str = ""
+    update_wait_tools:       str = ""
+    err_app_installing:      str = ""
+    close_confirm_tools_title: str = ""
+    close_confirm_tools:     str = ""
     update_install_now_confirm: str = ""
     update_failed_title:  str = ""
     update_install_failed: str = ""  # {code}, {log}

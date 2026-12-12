@@ -36,8 +36,10 @@ class _Page(SimpleNamespace):
 def _controller(running: bool):
     bus, closing = EventBus(), []
     bus.on(AppClosingEvent, closing.append)
+    from managers.app_activity import AppActivity
     svc = SimpleNamespace(state=AppState(), bus=bus,
-                          downloads=SimpleNamespace(has_running_processes=lambda: running))
+                          downloads=SimpleNamespace(has_running_processes=lambda: running),
+                          activity=AppActivity(lambda: running))
     page = _Page()
     return WindowController(page, svc), page, closing
 
@@ -156,3 +158,17 @@ def test_window_config_roundtrip_and_bad_placement_ignored():
 def test_win32_helpers_do_not_fail_without_a_flutter_window():
     """В процессе тестов окна Flutter нет: функции честно отвечают «нет»."""
     assert window_module.own_window_handle() is None
+
+
+def test_exit_during_tool_update_asks_with_the_reason():
+    """Обновление инструментов идёт (winget может быть посреди установки):
+    закрытие убило бы его — сначала подтверждение с этой причиной (план 3, 8.4)."""
+    from i18n import Locale
+    from managers.app_activity import AppActivity
+    ctrl, page, closing = _controller(running=False)
+    ctrl._svc.activity = AppActivity(lambda: False)
+    ctrl._svc.activity.tools_updating = True
+    asyncio.run(ctrl.request_exit())
+    [dlg] = page.dialogs
+    assert dlg.content.value == Locale.load(ctrl._svc.state.language).close_confirm_tools
+    assert not page.window.destroyed and closing == []

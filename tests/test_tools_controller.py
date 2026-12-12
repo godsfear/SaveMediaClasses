@@ -153,3 +153,19 @@ def test_update_via_package_manager_hint_survives_the_recheck():
     message = panels[-1].message
     assert message.key == "tool_name_status" and message.severity == "warning"
     assert dict(dict(message.params)["status"].params) == {"hint": "winget"}
+
+
+def test_tool_update_marks_the_app_busy_while_it_runs():
+    from managers.app_activity import AppActivity
+    seen = []
+
+    class Tools(FakeTools):
+        async def update_all(self, *args, **kwargs):
+            seen.append(activity.tools_updating)
+            await super().update_all(*args, **kwargs)
+
+    activity = AppActivity(lambda: False)
+    ctrl, _panels, _svc = _controller(Tools())
+    ctrl._activity = activity
+    asyncio.run(ctrl._update_tools())
+    assert seen == [True] and activity.tools_updating is False

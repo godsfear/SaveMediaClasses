@@ -49,6 +49,7 @@ class ToolsController:
     def __init__(self, svc: Services, task_runner: Callable[..., Any]) -> None:
         """task_runner — планировщик coroutine (в app.py: page.run_task);
         нужен, чтобы запускать async-проверку из синхронного обработчика шины."""
+        self._activity    = getattr(svc, "activity", None)
         self._tools       = svc.tools
         self._state       = svc.state
         self._cache       = svc.cache
@@ -202,13 +203,19 @@ class ToolsController:
         def on_done(had_errors: bool, critical_err: str = "") -> None:
             result["had_errors"], result["critical"] = had_errors, critical_err
 
-        await self._tools.update_all(
-            self._specs, self._state, self._state.effective_proxy(),
-            on_status=on_status,
-            on_progress=on_progress,
-            on_done=on_done,
-            busy=self._downloads.has_running_processes,
-        )
+        if self._activity is not None:
+            self._activity.tools_updating = True
+        try:
+            await self._tools.update_all(
+                self._specs, self._state, self._state.effective_proxy(),
+                on_status=on_status,
+                on_progress=on_progress,
+                on_done=on_done,
+                busy=self._downloads.has_running_processes,
+            )
+        finally:
+            if self._activity is not None:
+                self._activity.tools_updating = False
 
         # Перепроверка ВСЕГДА: даже при частичной ошибке поставленные инструменты
         # и выбор управляемых копий должны попасть в состояние (и на диск), иначе

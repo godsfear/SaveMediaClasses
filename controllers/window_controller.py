@@ -254,9 +254,12 @@ class WindowController:
 
     async def request_exit(self, _=None) -> None:
         """Закрыть приложение по желанию пользователя (крестик, «Полный выход»).
-        Идут загрузки или раздачи — сначала подтверждение: закрытие убивает
-        их процессы (докачать можно из истории, но молча это делать нельзя)."""
-        if not self._svc.downloads.has_running_processes():
+        Идут загрузки, раздачи или обновление инструментов — сначала
+        подтверждение с причиной: закрытие убивает их процессы (загрузку можно
+        докачать из истории, а winget посреди установки оставил бы системный
+        пакет недоустановленным)."""
+        reason = self._svc.activity.busy_reason()
+        if reason is None:
             await self.force_exit(None)
             return
         if self._exit_dialog_open:          # повторный крестик — не плодим диалоги
@@ -273,8 +276,10 @@ class WindowController:
 
         dlg = ft.AlertDialog(
             modal=True,
-            title=ft.Text(s.close_confirm_title),
-            content=ft.Text(s.close_confirm_text, width=380),
+            title=ft.Text(s.close_confirm_tools_title if reason == "tools"
+                          else s.close_confirm_title),
+            content=ft.Text(s.close_confirm_tools if reason == "tools"
+                            else s.close_confirm_text, width=380),
             actions=[
                 ft.TextButton(s.btn_cancel, on_click=dismiss),
                 ft.TextButton(s.btn_exit_anyway, on_click=close_anyway),

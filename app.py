@@ -121,7 +121,8 @@ class SaveMediaApp:
 
         tools_ctrl     = ToolsController(svc, task_runner=page.run_task)
         app_update     = AppUpdateController(svc.state, svc.paths, svc.bus, svc.downloads,
-                                             exit_app=lambda: window_ctrl.force_exit(None))
+                                             exit_app=lambda: window_ctrl.force_exit(None),
+                                             activity=svc.activity)
         clipboard_ctrl = ClipboardController(page, svc)
         NotificationController(svc.bus, svc.state, svc.db, svc.notifier)  # живёт подпиской на шину
 
