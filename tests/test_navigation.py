@@ -1,0 +1,184 @@
+"""Навигация и панель инструментов окна: переключение экранов, заголовки,
+быстрые переключатели, выбор папки, строка статуса, About.
+
+Характеризация перед разбором NavigationController (план 2, шаг 6.0):
+экраны и сервисы настоящие (Services на пустой папке), страница — заглушка."""
+
+import asyncio
+from types import SimpleNamespace
+
+import flet as ft
+import pytest
+
+from config import severity_color
+from controllers import NavigationController, ThemeController
+from controllers.app_update_controller import AppUpdateController, AppUpdateState
+from events import (
+    DownloadPathChangedEvent, SettingsChangedEvent, StatusMessageEvent, ThemeChangedEvent,
+)
+from i18n import Locale
+from paths import AppPaths
+from screens.history_screen import HistoryScreen
+from screens.main_screen import MainScreen
+from screens.settings import SettingsScreen
+from services import Services
+
+
+class FakePage(SimpleNamespace):
+    def __init__(self):
+        super().__init__(appbar=None, bottom_appbar=SimpleNamespace(content=None),
+                         dialogs=[], theme_mode=None, theme=None, bgcolor=None)
+
+    def update(self):
+        pass
+
+    def run_task(self, fn, *args):
+        pass
+
+    def show_dialog(self, dialog):
+        self.dialogs.append(dialog)
+
+    def pop_dialog(self):
+        if self.dialogs:
+            self.dialogs.pop()
+
+
+@pytest.fixture
+def ui(tmp_path):
+    svc = Services.create(AppPaths(app_dir=tmp_path), safe_update=lambda: None,
+                          task_runner=lambda *a, **k: None)
+    svc.state.language = "en"
+    page = FakePage()
+    main = MainScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                      safe_update=svc.safe_update, log_file=str(svc.paths.log_file))
+    settings = SettingsScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                              history=svc.history, safe_update=svc.safe_update,
+                              tool_binaries=["yt-dlp"])
+    history = HistoryScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                            history=svc.history, safe_update=svc.safe_update)
+    theme = ThemeController(page, svc, screens=[main, settings, history])
+    update = AppUpdateController(svc.state, svc.paths, svc.bus, svc.downloads,
+                                 exit_app=lambda: None)
+    nav = NavigationController(page, svc, main_screen=main, settings_screen=settings,
+                               history_screen=history, theme_ctrl=theme,
+                               window_ctrl=SimpleNamespace(request_exit=lambda e: None),
+                               app_update=update)
+    events = []
+    for kind in (SettingsChangedEvent, ThemeChangedEvent, StatusMessageEvent,
+                 DownloadPathChangedEvent):
+        svc.bus.on(kind, events.append)
+    return SimpleNamespace(svc=svc, page=page, nav=nav, main=main, settings=settings,
+                           history=history, update=update, events=events)
+
+
+def _visible(ui):
+    return [name for name in ("main", "settings", "history")
+            if getattr(ui, name).layout.visible]
+
+
+def test_screens_switch_with_title_and_bottom_bar(ui):
+    en = Locale.load("en")
+
+    ui.nav.show_settings()
+    assert _visible(ui) == ["settings"]
+    assert ui.page.appbar.title.value == en.appbar_settings
+    assert ui.page.bottom_appbar.content is ui.nav.settings_status_container
+
+    ui.nav.show_history()
+    assert _visible(ui) == ["history"]
+    assert ui.page.appbar.title.value == en.appbar_history
+
+    ui.events.clear()
+    ui.nav.show_main()
+    assert _visible(ui) == ["main"]
+    assert ui.page.appbar.title.value == en.appbar_main
+    assert ui.page.bottom_appbar.content is ui.nav.main_status_container
+    # Уход с настроек — момент записи конфига.
+    assert any(isinstance(e, SettingsChangedEvent) for e in ui.events)
+
+
+def test_root_screen_has_full_toolbar_nested_has_back_and_theme(ui):
+    ui.nav.show_main()
+    assert ui.nav.exit_btn in ui.page.appbar.actions
+    ui.nav.show_settings()
+    assert ui.page.appbar.actions == [ui.nav.theme_btn]
+    ui.page.appbar.leading.on_click(None)          # «назад»
+    assert _visible(ui) == ["main"]
+
+
+def test_language_change_retitles_current_screen_and_toggles(ui):
+    ui.nav.show_history()
+    ui.svc.state.language = "ru"
+    ui.nav.on_language_changed()
+    ru = Locale.load("ru")
+    assert ui.page.appbar.title.value == ru.appbar_history
+    assert ui.nav.proxy_btn.tooltip == ru.proxy_off
+    assert ui.nav.clipboard_btn.tooltip == ru.clipboard_off
+    assert ui.nav.exit_btn.tooltip == ru.btn_exit
+
+
+def test_theme_toggle_switches_mode_and_persists(ui):
+    ui.nav.show_main()
+    before = ui.nav.theme_btn.icon
+    ui.nav.theme_btn.on_click(None)
+    assert ui.svc.state.theme_mode == "light"
+    assert ui.nav.theme_btn.icon != before
+    kinds = [type(e) for e in ui.events]
+    assert ThemeChangedEvent in kinds and SettingsChangedEvent in kinds
+
+
+def test_proxy_toggle_without_address_warns_and_stays_off(ui):
+    ui.svc.state.proxy_address = ""
+    ui.nav.proxy_btn.on_click(None)
+    assert ui.svc.state.proxy_enabled is False
+    [status] = [e for e in ui.events if isinstance(e, StatusMessageEvent)]
+    assert status.message == Locale.load("en").proxy_required
+    assert status.severity == "warning"
+
+
+def test_proxy_and_clipboard_toggles_write_state(ui):
+    en = Locale.load("en")
+    ui.svc.state.proxy_address = "http://10.0.0.1:3128"
+    ui.nav.proxy_btn.on_click(None)
+    assert ui.svc.state.proxy_enabled is True
+    assert ui.nav.proxy_btn.tooltip == en.proxy_on
+
+    watch = ui.svc.state.clipboard_watch
+    ui.nav.clipboard_btn.on_click(None)
+    assert ui.svc.state.clipboard_watch is (not watch)
+    assert sum(isinstance(e, SettingsChangedEvent) for e in ui.events) == 2
+
+
+def test_folder_picker_sets_download_path(ui, tmp_path):
+    target = tmp_path / "videos" / "new"
+
+    async def pick(dialog_title):
+        return str(target)
+
+    ui.nav._folder_picker = SimpleNamespace(get_directory_path=pick)
+    asyncio.run(ui.nav.folder_btn.on_click(None))
+    assert ui.svc.state.download_path == str(target)
+    assert target.is_dir()
+    kinds = [type(e) for e in ui.events]
+    assert DownloadPathChangedEvent in kinds and SettingsChangedEvent in kinds
+
+
+def test_status_bar_shows_message_and_recolors_with_theme(ui):
+    ui.svc.bus.emit(StatusMessageEvent("Saved", "warning"))
+    text = ui.nav.status_bar_text
+    assert text.value == "Saved"
+    assert text.color == severity_color(ui.svc.state.theme, "warning")
+    ui.svc.state.theme_mode = "light"
+    ui.nav.apply_appbar_theme()
+    assert text.color == severity_color(ui.svc.state.theme, "warning")
+
+
+def test_about_dialog_renders_update_state(ui):
+    ui.nav.show_main()
+    ui.page.appbar.leading.on_click(None)          # логотип открывает About
+    [dialog] = ui.page.dialogs
+    assert isinstance(dialog, ft.AlertDialog)
+    ui.update.on_change(AppUpdateState(action="open_page", version="9.9.9",
+                                       page_url="https://page"))
+    buttons = [c for c in dialog.content.controls[-2].controls if isinstance(c, ft.TextButton)]
+    assert buttons and "9.9.9" in buttons[0].content
