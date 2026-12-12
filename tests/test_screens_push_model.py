@@ -257,3 +257,37 @@ def test_history_checks_files_off_the_ui_thread_once_per_show(svc, tmp_path, mon
     fn, args = tasks.pop()
     asyncio.run(fn(*args))
     assert not has_open_button()
+
+
+def test_proxy_field_and_state_do_not_diverge(svc):
+    """Прокси вкл. → адрес стёрт (в state остаётся прежний: пустой при
+    включённом недопустим) → выключен в шапке → включён снова: раньше трафик
+    шёл на «стёртый» адрес, хотя поле пустое (план 3, шаг 8.3)."""
+    from screens.widgets.quick_toggles import QuickToggles
+    svc.state.proxy_address, svc.state.proxy_enabled = "socks5://10.0.0.1:1080", True
+    screen = _settings(svc)
+    toggles = QuickToggles(svc.state, svc.bus, svc.safe_update)
+    field = screen.general.proxy_input
+
+    _type(field, "")
+    field.on_blur(None)
+    assert field.error and svc.state.proxy_address == "socks5://10.0.0.1:1080"
+
+    toggles.proxy_btn.on_click(None)                      # выключить
+    assert svc.state.proxy_enabled is False
+    assert field.error is None and svc.state.proxy_address == ""   # пустое теперь допустимо
+
+    toggles.proxy_btn.on_click(None)                      # включить без адреса — отказ
+    assert svc.state.proxy_enabled is False
+
+
+def test_settings_screen_shows_the_proxy_actually_used(svc):
+    """Вернулись на настройки — поле показывает адрес из state, а не
+    брошенный негодный ввод."""
+    svc.state.proxy_address, svc.state.proxy_enabled = "http://10.0.0.1:3128", True
+    screen = _settings(svc)
+    field = screen.general.proxy_input
+    _type(field, "ftp://nope")
+    field.on_blur(None)
+    screen.on_show()
+    assert field.value == "http://10.0.0.1:3128" and field.error is None

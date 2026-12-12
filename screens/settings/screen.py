@@ -64,6 +64,7 @@ class SettingsScreen(ThemeTarget, I18nTarget):
         self._unsubs = [
             bus.on(ToolsPanelStateEvent, lambda e: self.tools.show(e.state)),
             bus.on(AppClosingEvent,      lambda e: self.dispose()),
+            self.general._unsubscribe_proxy,
         ]
 
     def dispose(self) -> None:
@@ -72,7 +73,8 @@ class SettingsScreen(ThemeTarget, I18nTarget):
             unsub()
 
     def on_show(self) -> None:
-        """Экран показан (навигация)."""
+        """Экран показан (навигация): поле прокси — по state."""
+        self.general.sync_proxy_field()
 
     def sync_from_state(self) -> None:
         self.general.sync_from_state()

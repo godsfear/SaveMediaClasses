@@ -192,6 +192,8 @@ class GeneralSettings:
         emit = lambda: self._bus.emit(SettingsChangedEvent())   # noqa: E731
         self.proxy_input.on_change = lambda _e: self._commit_proxy(show_error=False)
         self.proxy_input.on_blur   = lambda _e: self._commit_proxy(show_error=True)
+        self._proxy_enabled_seen = s.proxy_enabled
+        self._unsubscribe_proxy = self._bus.on(SettingsChangedEvent, self._on_settings_changed)
         for control, commit in (
             (self.yt_args_input,         lambda v: setattr(p().extra_args, "value", safe_str(v))),
             (self.clean_titles_switch,   lambda v: setattr(p().clean_titles, "state", bool(v))),
@@ -229,6 +231,21 @@ class GeneralSettings:
         if proxy is not None and proxy != self._state.proxy_address:   # негодный в state не идёт
             self._state.proxy_address = proxy
             self._bus.emit(SettingsChangedEvent())
+
+    def sync_proxy_field(self) -> None:
+        """Поле показывает адрес, который реально используется: брошенный
+        негодный ввод (в state он не попал) при возврате на экран сменяется
+        адресом из state."""
+        self.proxy_input.value = self._state.proxy_address
+        self._validate_proxy_field(show_error=True)
+
+    def _on_settings_changed(self, _e) -> None:
+        """Прокси включили или выключили (переключатель в шапке): то, что в поле,
+        оценивается заново — пустое при выключенном допустимо и попадает в
+        state, а не остаётся там прежним «стёртым» адресом."""
+        if self._state.proxy_enabled != self._proxy_enabled_seen:
+            self._proxy_enabled_seen = self._state.proxy_enabled
+            self._commit_proxy(show_error=True)
 
     # ── Язык ──────────────────────────────────────────────────────────────────
 
