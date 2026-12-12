@@ -812,3 +812,49 @@ def test_unknown_keys_survive_a_save_in_tools_tooling_and_theme(mgr):
     assert saved["tooling"]["future_key"] == "v"
     assert saved["theme"]["future_key"] == 2 and saved["theme"]["dark"]["future_color"] == "123456"
     assert "old" not in saved["theme"].get("saved", {})
+
+
+# ── Браузер для cookies (план 6, шаг 14.3) ────────────────────────────────────
+
+def test_cookie_browsers_are_the_ones_ytdlp_supports():
+    """R125: пункты — ровно браузеры --cookies-from-browser yt-dlp (README
+    yt-dlp; safari — только macOS) и «нет»."""
+    from config import COOKIE_BROWSERS
+    assert {code for code, _key in COOKIE_BROWSERS} == {
+        "none", "brave", "chrome", "chromium", "edge", "firefox", "opera", "vivaldi", "whale"}
+    s = Locale.load("ru")
+    assert all(getattr(s, key) for _code, key in COOKIE_BROWSERS)
+
+
+def _cookies_config(browser):
+    return {"schema": 2, "tools": {"yt-dlp": {"parameters": {
+        "cookies": {"state": True, "browser": browser}}}}}
+
+
+def test_unsupported_cookie_browser_turns_cookies_off_with_a_notice(mgr):
+    """R125: сохранённый «yandex» ронял каждую загрузку yt-dlp (код 2) —
+    cookies выключаются, при старте — сообщение; после сохранения его нет."""
+    from managers.providers import YtDlpOptions
+    from managers.snapshot import DownloadSnapshot
+    _write(mgr, _cookies_config("yandex"))
+    state = mgr.load()
+    cookies = state.tools["yt-dlp"].parameters.cookies
+    assert cookies.browser == "none" and not cookies.active
+    [issue] = [i for i in mgr.load_issues if i.kind == "cookies_browser_unsupported"]
+    assert issue.detail == "yandex"
+    assert Locale.load("ru").fmt("config_cookies_browser_unsupported", detail="yandex")
+    snap = DownloadSnapshot.from_state(state, "https://youtu.be/x", YtDlpOptions)
+    assert not snap.options.cookies_enabled
+    assert mgr.save(state)
+    assert "yandex" not in mgr.config_file.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("browser", ["chrome", "chrome:Profile 2", "firefox::none",
+                                     "edge+basictext", "Vivaldi"])
+def test_supported_cookie_browser_with_profile_is_kept(mgr, browser):
+    """Проверяется только имя браузера: профиль, связка ключей и контейнер
+    (BROWSER[+KEYRING][:PROFILE][::CONTAINER]) — как есть."""
+    _write(mgr, _cookies_config(browser))
+    state = mgr.load()
+    assert state.tools["yt-dlp"].parameters.cookies.browser == browser
+    assert not [i for i in mgr.load_issues if i.kind == "cookies_browser_unsupported"]

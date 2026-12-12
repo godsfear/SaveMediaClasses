@@ -101,10 +101,13 @@ class Strings:
     cookies_label:      str = ""
     cookies_none:       str = ""
     cookies_chrome:     str = ""
-    cookies_yandex:     str = ""
     cookies_firefox:    str = ""
     cookies_edge:       str = ""
     cookies_opera:      str = ""
+    cookies_brave:      str = ""
+    cookies_vivaldi:    str = ""
+    cookies_chromium:   str = ""
+    cookies_whale:      str = ""
     cookies_switch_off: str = ""
     cookies_switch_on:  str = ""  # содержит {browser}
 
@@ -154,6 +157,7 @@ class Strings:
     seed_content_missing:    str = ""
     seed_no_seeder:          str = ""
     config_proxy_required:   str = ""
+    config_cookies_browser_unsupported: str = ""  # {detail} — сохранённый браузер
     config_newer_schema:     str = ""  # "{detail}" — путь к config.json
     config_save_failed:      str = ""  # "{detail}" — путь к config.json
     history_issue_title:     str = ""

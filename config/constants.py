@@ -100,14 +100,20 @@ DEFAULT_ARIA2_SEED_ARGS     = ("--summary-interval=0 --console-log-level=warn "
 
 # Браузеры для cookies (--cookies-from-browser): (ключ, i18n-ключ имени).
 # Единый реестр: дропдаун в настройках и переключатель главного экрана строятся
-# из него — добавление браузера не требует правок в экранах.
+# из него — добавление браузера не требует правок в экранах. Только те, что
+# принимает yt-dlp (README yt-dlp, --cookies-from-browser; safari — только
+# macOS): другой браузер yt-dlp отвергает при разборе опций, и падала бы каждая
+# загрузка (R125 — «yandex»).
 COOKIE_BROWSERS = [
-    ("none",    "cookies_none"),
-    ("chrome",  "cookies_chrome"),
-    ("yandex",  "cookies_yandex"),
-    ("firefox", "cookies_firefox"),
-    ("edge",    "cookies_edge"),
-    ("opera",   "cookies_opera"),
+    ("none",     "cookies_none"),
+    ("chrome",   "cookies_chrome"),
+    ("firefox",  "cookies_firefox"),
+    ("edge",     "cookies_edge"),
+    ("opera",    "cookies_opera"),
+    ("brave",    "cookies_brave"),
+    ("vivaldi",  "cookies_vivaldi"),
+    ("chromium", "cookies_chromium"),
+    ("whale",    "cookies_whale"),
 ]
 
 # Что «Открыть файл» в истории открывает ассоциацией Windows: медиа, субтитры,

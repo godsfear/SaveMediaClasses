@@ -11,6 +11,7 @@ ConfigManager — config.json (настройки) и cache.json (служебн
 
 import json
 import os
+import re
 import shutil
 import time
 from dataclasses import dataclass
@@ -21,7 +22,7 @@ from app_logging import get_logger
 from managers.infra.backup import aside_path
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
-    ToolingConfig,
+    ToolingConfig, COOKIE_BROWSERS,
     MAX_PARALLEL_CEILING, HISTORY_KEEP_DAYS_MAX, _LEGACY_YT_DLP_ARGS,
     _LEGACY_ARIA2_SEED_ARGS, LEGACY_ARIA2_ARGS_ALL,
     safe_str, safe_int, safe_float, safe_bool, normalize_proxy, dict_diff, redact_proxy,
@@ -270,6 +271,7 @@ class ConfigManager:
                 tools[tool_name] = type(tool_default).from_dict(raw_tool, tool_default)
             else:
                 tools[tool_name] = tool_default
+        self._drop_unsupported_cookie_browser(tools)
 
         theme_mode, theme_dark, theme_light, saved_themes = self._load_themes(raw)
 
@@ -289,6 +291,21 @@ class ConfigManager:
                 safe_str(raw.get("language")) or defaults.language),
             timeouts = TimeoutsConfig.from_dict(raw.get("timeouts", {})),
         )
+
+    def _drop_unsupported_cookie_browser(self, tools: Dict[str, Any]) -> None:
+        """Браузер cookies, которого yt-dlp не знает (прежний «yandex»), ронял
+        каждую загрузку (yt-dlp отвергает его при разборе опций, код 2) —
+        выключаем с сообщением (R125). Проверяется только имя: профиль, связка
+        ключей и контейнер (BROWSER[+KEYRING][:PROFILE][::CONTAINER]) — как есть."""
+        cookies = getattr(getattr(tools.get("yt-dlp"), "parameters", None), "cookies", None)
+        browser = safe_str(getattr(cookies, "browser", "")).strip()
+        if not browser or browser == "none":
+            return
+        name = re.split(r"[+:]", browser, maxsplit=1)[0].lower()
+        if name not in {code for code, _key in COOKIE_BROWSERS}:
+            self._log.warning("Unsupported cookie browser in config: %r", browser)
+            cookies.browser = "none"
+            self.load_issues.append(ConfigLoadIssue("cookies_browser_unsupported", browser))
 
     @staticmethod
     def _load_themes(raw: Dict[str, Any]):
