@@ -376,3 +376,30 @@ def test_redact_url_hides_credentials_glued_to_other_text(text, expected):
     маскируется так же."""
     from config import redact_url
     assert redact_url(text) == expected
+
+
+# ── Лог (план 6, шаг 15.2) ────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("text, expected", [
+    ("https://t/dl.php?id=1&passkey=SECRET&x=2", "https://t/dl.php?id=1&passkey=***&x=2"),
+    ("GET https://t/a?Token=abc def", "GET https://t/a?Token=*** def"),
+    ("u=https://c/x?sig=1&Signature=2&key=3&auth=4", "u=https://c/x?sig=***&Signature=***&key=***&auth=***"),
+    ("https://api/x?access_token=a1;api_key=b2", "https://api/x?access_token=***;api_key=***"),
+    ("https://t/x?monkey=1&keys=2", "https://t/x?monkey=1&keys=2"),
+])
+def test_redact_url_hides_secret_query_values(text, expected):
+    """R133: passkey частного трекера и токены ссылок не попадают в лог (его
+    прикладывают к баг-репортам): по passkey качают от имени пользователя."""
+    from config import redact_url
+    assert redact_url(text) == expected
+
+
+def test_redacting_a_huge_url_is_fast():
+    """R144: маскировка шла за квадратичное время — URL в 1 МБ форматировался
+    минутами в потоке интерфейса."""
+    import time
+    from config import redact_url
+    text = "https://x/" + "a-" * 500_000
+    started = time.perf_counter()
+    redact_url(text)
+    assert time.perf_counter() - started < 0.5

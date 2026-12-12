@@ -21,10 +21,18 @@ class SourceFilter(logging.Filter):
         return True
 
 
+# Запись лога длиннее — обрезается (огромный URL или вывод инструмента).
+_MAX_RECORD = 64 * 1024
+
+
 class LinePrefixFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
-        # Всё, что попадает в файл (сообщения и трассы), — без паролей в URL.
+        # Всё, что попадает в файл (сообщения и трассы), — без паролей в URL;
+        # огромная запись обрезается ПОСЛЕ маскировки (разрез внутри адреса
+        # оставил бы начало пароля).
         text = redact_url(super().format(record))
+        if len(text) > _MAX_RECORD:
+            text = f"{text[:_MAX_RECORD]} …[+{len(text) - _MAX_RECORD} chars]"
         lines = text.splitlines()
         if len(lines) <= 1:
             return text

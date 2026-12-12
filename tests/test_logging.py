@@ -70,3 +70,15 @@ def test_proxy_credentials_are_masked_in_the_log(log_file):
     text = _read(log_file)
     assert "secret" not in text and "hunter2" not in text
     assert "socks5://***@10.0.0.1:1080" in text and "http://***@proxy:3128" in text
+
+
+def test_log_hides_a_passkey_and_cuts_a_huge_record(log_file):
+    """R133, R144: passkey в записи лога маскируется; запись длиннее 64 КБ
+    обрезается после маскировки (с пометкой) — пароль не обрезается
+    наполовину."""
+    get_logger("aria2c").info("failed: https://t/dl.php?id=1&passkey=SECRET")
+    get_logger("aria2c").info("x" * 200_000 + " http://u:secret@h/")
+    text = _read(log_file)
+    assert "SECRET" not in text and "passkey=***" in text
+    [line] = [ln for ln in text.splitlines() if "xxxx" in ln]
+    assert len(line) < 70_000 and "secret" not in line

@@ -746,3 +746,24 @@ def test_pause_during_a_failed_move_waits_for_resume():
         assert done == [] and dm.is_paused(task_id)
 
     asyncio.run(scenario())
+
+
+def test_failure_output_in_history_hides_a_passkey():
+    """R133: хвост вывода упавшей загрузки («Подробности» в истории) — без
+    passkey, а ссылка записи — как есть (по ней повтор)."""
+    async def scenario():
+        bus = EventBus()
+        done = _collect(bus, DownloadCompletedEvent)
+        provider = FakeProvider()
+        provider.rc = 1
+        provider.lines = ["05/1 ERR https://t/dl.php?id=1&passkey=SECRET"]
+        dm = make_live_dm({"fake": provider}, bus)
+        snap = replace(_snap(), url="https://t/dl.php?id=1&passkey=SECRET")
+        dm.add(snap)
+        await _tick()
+        provider.release.set()
+        await _tick()
+        [event] = done
+        assert "SECRET" not in event.output_tail and "passkey=***" in event.output_tail
+
+    asyncio.run(scenario())
