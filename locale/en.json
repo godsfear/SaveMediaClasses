@@ -163,6 +163,7 @@
     "update_installing": "Installing…",
     "update_install_now": "Install now",
     "update_install_now_confirm": "Downloads and seeding will be interrupted (unfinished ones can be resumed from History). Install the update now?",
+    "update_redownload": "The downloaded update was removed by temporary file cleanup — download it again.",
     "close_confirm_title": "Downloads are running",
     "close_confirm_text": "Closing stops all downloads and seeding. Unfinished downloads can be resumed from History.",
     "btn_exit_anyway": "Close anyway",

@@ -9,16 +9,14 @@ AppUpdateController — обновление самого SaveMedia: прове�
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
 from app_logging import get_logger
 from events import Msg, StatusMessageEvent
 from i18n import Locale
 from managers.app_updater import (
-    DEV_VERSION, InstallerNotStarted, can_self_update, current_version, download_release,
-    fetch_latest,
-    is_newer, start_install,
+    DEV_VERSION, DownloadedRelease, InstallerNotStarted, can_self_update, current_version,
+    download_release, fetch_latest, is_newer, start_install,
 )
 from ui_utils import ProgressThrottle
 
@@ -67,7 +65,7 @@ class AppUpdateController:
         # первого await: двойной клик не начнёт два скачивания в одну папку).
         self._busy      = False
         # Скачанный, но не установленный релиз: идут загрузки (см. install).
-        self._ready_dir: Path | None = None
+        self._ready: DownloadedRelease | None = None
         # Слушатель смены состояния (диалог About, пока открыт).
         self.on_change: Callable[[AppUpdateState], None] | None = None
 
@@ -82,7 +80,7 @@ class AppUpdateController:
         if rel and is_newer(self.version, rel.version):
             version, page_url = rel.version, rel.page_url
             action = "install" if rel.asset_url and self._can_self_update else "open_page"
-            if action == "install" and self._ready_dir is not None:
+            if action == "install" and self._ready is not None:
                 action = "ready"
         self._view = AppUpdateState(action, version, page_url, message, busy,
                                     0.0, progress_visible)
@@ -144,14 +142,14 @@ class AppUpdateController:
             self._throttle.reset()
             self._publish(Msg.of("update_downloading"), busy=True, progress_visible=True)
             try:
-                new_dir = await download_release(self._release, self._state.effective_proxy(),
-                                                 self._state.timeouts.tool_download,
-                                                 self._on_progress)
+                downloaded = await download_release(self._release, self._state.effective_proxy(),
+                                                    self._state.timeouts.tool_download,
+                                                    self._on_progress)
             except Exception as err:
                 self._log.exception("App update download failed")
                 self._publish(Msg.of("update_failed", detail=str(err)))
                 return
-            self._ready_dir = Path(new_dir)
+            self._ready = downloaded
             if self._downloads.has_running_processes():
                 self._publish(Msg.of("update_ready_busy"))
                 return
@@ -162,7 +160,7 @@ class AppUpdateController:
     async def install_now(self, _=None) -> None:
         """Установить уже скачанный релиз; загрузки прерываются (подтверждение
         — на стороне UI, см. needs_confirmation)."""
-        if self._busy or self._ready_dir is None:
+        if self._busy or self._ready is None:
             return
         self._busy = True
         try:
@@ -171,9 +169,16 @@ class AppUpdateController:
             self._busy = False
 
     async def _install_ready(self) -> None:
+        if not self._ready.ready:
+            # Пока ждали загрузок, очистка %TEMP% удалила скачанное: установщик
+            # упал бы уже после закрытия приложения — скачать заново.
+            self._log.warning("Downloaded update is gone: %s", self._ready.app_dir)
+            self._ready = None
+            self._publish(Msg.of("update_redownload"))
+            return
         self._publish(Msg.of("update_installing"), busy=True)
         try:
-            await start_install(self._ready_dir, self._paths.app_dir, self._paths.update_marker)
+            await start_install(self._ready, self._paths.app_dir, self._paths.update_marker)
         except InstallerNotStarted:
             self._log.error("Update installer did not start")
             self._publish(Msg.of("update_installer_blocked"))

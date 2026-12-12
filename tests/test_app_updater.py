@@ -11,7 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from managers.app_updater import (
-    ASSET_NAME, EXE_NAME, app_release, can_self_update, extract_app, is_newer,
+    ASSET_NAME, EXE_NAME, app_release, build_install_script, can_self_update,
+    extract_app, is_newer,
 )
 from managers.infra.github import parse_release as github_release
 
@@ -70,7 +71,8 @@ def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10):
     monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path / "temp ’x"))
     (tmp_path / "temp ’x").mkdir(exist_ok=True)
     marker = tmp_path / "update_failed.json"
-    launch = app_updater.prepare_install(new, install, marker, pid=pid, retries=retries)
+    release = app_updater.DownloadedRelease(work=new.parent.parent, app_dir=new)
+    launch = app_updater.prepare_install(release, install, marker, pid=pid, retries=retries)
     assert len(subprocess.list2cmdline(launch.argv)) < 32_000      # лимит командной строки
     assert str(install) not in app_updater.build_install_script()  # путей в тексте нет
     done = subprocess.run(launch.argv, env=launch.env, cwd=launch.cwd,
@@ -81,7 +83,7 @@ def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10):
 def _prepare_trees(tmp_path):
     # Апострофы ’ ‘ (PowerShell считает их кавычками), [ ], пробел и кириллица.
     install = tmp_path / "Mike’s ‘Apps’ [x] Программы" / "SaveMedia"
-    work = tmp_path / "temp ’x" / "SaveMedia-update"
+    work = tmp_path / "temp ’x" / "SaveMedia-update-abc"
     new = work / "new" / "SaveMedia"
     harmless_exe = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"
     for root in (install, new):
@@ -178,8 +180,9 @@ def test_installer_and_relaunched_app_get_clean_environment(tmp_path, monkeypatc
     monkeypatch.setenv("SAVEMEDIA_TEST_KEEP", "1")
     monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path))
 
-    launch = app_updater.prepare_install(tmp_path / "new", tmp_path / "install",
-                                         tmp_path / "marker.json")
+    launch = app_updater.prepare_install(
+        app_updater.DownloadedRelease(work=tmp_path / "work", app_dir=tmp_path / "new"),
+        tmp_path / "install", tmp_path / "marker.json")
 
     names = {name.upper() for name in launch.env}
     assert "SAVEMEDIA_TEST_KEEP" in names and "PATH" in names
@@ -209,8 +212,9 @@ def test_app_exits_only_after_installer_reports_start(tmp_path, monkeypatch, sta
             killed.append(True)
 
     monkeypatch.setattr(app_updater.subprocess, "Popen", FakeProc)
-    coro = app_updater.start_install(tmp_path / "new", tmp_path / "install",
-                                     tmp_path / "marker.json", timeout=0.3)
+    coro = app_updater.start_install(
+        app_updater.DownloadedRelease(work=tmp_path / "work", app_dir=tmp_path / "new"),
+        tmp_path / "install", tmp_path / "marker.json", timeout=0.3)
     if starts:
         asyncio.run(coro)
         assert killed == []
@@ -265,3 +269,57 @@ def test_source_run_is_dev_and_never_sees_an_update(tmp_path):
     (tmp_path / EXE_NAME).write_bytes(b"exe")             # сборка: номер из тега
     assert current_version(paths) == "1.0.0"
     assert is_newer("1.0.0", "9.9.9")
+
+
+def test_process_handle_is_taken_before_reporting_start():
+    """Увидев «started», приложение выходит — его PID может достаться чужому
+    процессу. Дескриптор берётся раньше (и явно: .NET открывает его лениво)."""
+    script = build_install_script()
+    assert script.index("$p.Handle") < script.index("WriteAllText($env:SAVEMEDIA_UPD_STARTED")
+    assert script.count("Get-Process -Id") == 1
+
+
+def test_stale_work_folders_are_removed_but_fresh_ones_and_logs_kept(tmp_path):
+    import stat
+    import time
+    from managers.app_updater import remove_stale_work
+    old = tmp_path / "SaveMedia-update-old"
+    (old / "backup").mkdir(parents=True)
+    locked = old / "backup" / "SaveMedia.exe"
+    locked.write_bytes(b"x")
+    os.chmod(locked, stat.S_IREAD)                    # копия для отката — «только чтение»
+    legacy = tmp_path / "SaveMedia-update"            # общая папка версий до 1.5.1
+    legacy.mkdir()
+    fresh = tmp_path / "SaveMedia-update-fresh"       # идущая установка другой копии
+    fresh.mkdir()
+    log = tmp_path / "SaveMedia-update-transcript.log"
+    log.write_text("log")
+    day_ago = time.time() - 2 * 24 * 3600
+    for path in (old, legacy, log):
+        os.utime(path, (day_ago, day_ago))
+
+    remove_stale_work(tmp_path)
+
+    assert not old.exists() and not legacy.exists()
+    assert fresh.exists() and log.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_relaunch_happens_even_if_failure_marker_cannot_be_written(tmp_path, monkeypatch):
+    """Копирование не удалось, откат прошёл, а метку сбоя записать нельзя —
+    приложение всё равно перезапускается (а не остаётся закрытым)."""
+    install, work, new = _prepare_trees(tmp_path)
+    (install / "app" / "locked.pyd").write_bytes(b"old locked")
+    (new / "app" / "locked.pyd").write_bytes(b"new locked")
+    (tmp_path / "update_failed.json").mkdir()          # метку не записать: там папка
+    release = _hold(install / "app" / "locked.pyd", 0)
+    try:
+        done, _marker, launch = _run_installer(tmp_path, monkeypatch, new, install,
+                                               pid=999999, retries=0)
+    finally:
+        release()
+    assert done.returncode == 0, done.stdout + done.stderr
+    transcript = Path(launch.env["SAVEMEDIA_UPD_TRANSCRIPT"]).read_text(encoding="utf-8",
+                                                                        errors="replace")
+    assert "marker failed" in transcript and "relaunch:" in transcript
+    assert (install / "app" / "main.pyc").read_bytes() == b"old"     # откат цел

@@ -70,10 +70,10 @@ def _stub_install(monkeypatch, ctrl, *, hold=None):
         calls["download"] += 1
         if hold is not None:
             await hold.wait()
-        return "new-dir"
+        return SimpleNamespace(app_dir="new-dir", ready=True)
 
-    async def start_install(new_dir, app_dir, marker):
-        calls["installed"].append(str(new_dir))
+    async def start_install(release, app_dir, marker):
+        calls["installed"].append(str(release.app_dir))
 
     async def exit_app():
         calls["exited"] += 1
@@ -127,13 +127,13 @@ def test_install_downloads_shows_progress_and_exits(monkeypatch):
 
     async def download(rel, proxy, timeout, on_progress):
         on_progress(0.5)
-        return "new-dir"
+        return SimpleNamespace(app_dir="new-dir", ready=True)
 
     async def exit_app():
         exited.append(True)
 
-    async def start_install(new_dir, app_dir, marker):
-        installed.append(new_dir)
+    async def start_install(release, app_dir, marker):
+        installed.append(release.app_dir)
 
     monkeypatch.setattr(module, "download_release", download)
     monkeypatch.setattr(module, "start_install", start_install)
@@ -163,7 +163,7 @@ def test_blocked_installer_keeps_app_open_with_message(monkeypatch):
     exited = []
 
     async def download(*args):
-        return "new-dir"
+        return SimpleNamespace(app_dir="new-dir", ready=True)
 
     async def blocked(*args):
         raise module.InstallerNotStarted("did not start")
@@ -206,3 +206,18 @@ def test_source_run_manual_check_names_the_latest_release(monkeypatch):
     asyncio.run(ctrl.check())
     assert views[-1].message.key == "update_dev_latest"
     assert dict(views[-1].message.params) == {"version": "9.9.9"}
+
+
+def test_install_now_after_temp_cleanup_asks_to_download_again(monkeypatch):
+    """Ждали окончания загрузок, а очистка %TEMP% удалила скачанное: установщик
+    не запускается (он упал бы после закрытия приложения) — «скачайте заново»
+    (план 3, шаг 7.10)."""
+    ctrl, views, _ = _controller(monkeypatch, _release("1.3.0"), running=True)
+    calls = _stub_install(monkeypatch, ctrl)
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())                       # скачано, ждёт загрузок
+    assert views[-1].action == "ready"
+    ctrl._ready = SimpleNamespace(app_dir="gone", ready=False)
+    asyncio.run(ctrl.install_now())
+    assert calls["installed"] == [] and calls["exited"] == 0
+    assert views[-1].message.key == "update_redownload" and views[-1].action == "install"

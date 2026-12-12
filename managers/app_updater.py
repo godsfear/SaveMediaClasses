@@ -100,24 +100,60 @@ def can_self_update(paths) -> bool:
             and paths.dir_writable(app_dir))
 
 
-def _work_dir() -> Path:
-    return Path(tempfile.gettempdir()) / "SaveMedia-update"
+_WORK_PREFIX = "SaveMedia-update-"
+# Чужие (другой портативной копии) и брошенные рабочие папки: удаляем только
+# заведомо старые — свежая может принадлежать идущей установке.
+_STALE_WORK_SECONDS = 24 * 3600
+
+
+@dataclass(frozen=True)
+class DownloadedRelease:
+    """Скачанный и распакованный релиз: своя рабочая папка (архив, копия для
+    отката, скрипт) и папка нового SaveMedia.exe внутри неё."""
+    work:    Path
+    app_dir: Path
+
+    @property
+    def ready(self) -> bool:
+        """Папка на месте (её могла удалить очистка %TEMP%, пока ждали загрузок)."""
+        return (self.app_dir / EXE_NAME).is_file()
+
+
+def remove_stale_work(temp: Path, now: float | None = None) -> None:
+    """Удалить рабочие папки прошлых попыток старше суток (с файлами «только
+    чтение» — копия для отката их сохраняет). Файлы (журнал установки) и свежие
+    папки не трогаются."""
+    import stat
+    import time
+
+    def writable_and_retry(func, path, _exc):
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+
+    now = time.time() if now is None else now
+    for entry in temp.glob("SaveMedia-update*"):
+        try:
+            if entry.is_dir() and now - entry.stat().st_mtime > _STALE_WORK_SECONDS:
+                shutil.rmtree(entry, onexc=writable_and_retry)
+        except OSError:
+            pass
 
 
 async def download_release(release: AppRelease, proxy_url: str | None, timeout: float,
-                           on_progress: Callable[[Optional[float]], None]) -> Path:
-    """Скачать архив релиза и распаковать во временную папку.
-    Возвращает папку с новым SaveMedia.exe."""
-    work = _work_dir()
-    shutil.rmtree(work, ignore_errors=True)   # остатки прошлой неудачной попытки
-    work.mkdir(parents=True)
+                           on_progress: Callable[[Optional[float]], None]) -> DownloadedRelease:
+    """Скачать архив релиза и распаковать в НОВУЮ рабочую папку (у каждой
+    попытки своя: остатки прошлой и вторая портативная копия не мешают)."""
+    temp = Path(tempfile.gettempdir())
+    await asyncio.to_thread(remove_stale_work, temp)
+    work = Path(tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=temp))
     zip_path = work / ASSET_NAME
     async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout,
                                  follow_redirects=True) as client:
         await stream_to_file(client, release.asset_url, str(zip_path), on_progress,
                              chunk_size=65_536)
     on_progress(None)   # распаковка — индетерминированный прогресс
-    return await asyncio.to_thread(extract_app, zip_path, work / "new")
+    app_dir = await asyncio.to_thread(extract_app, zip_path, work / "new")
+    return DownloadedRelease(work=work, app_dir=app_dir)
 
 
 def extract_app(zip_path: Path, dest: Path) -> Path:
@@ -156,17 +192,21 @@ $new = $env:SAVEMEDIA_UPD_NEW; $install = $env:SAVEMEDIA_UPD_INSTALL
 $work = $env:SAVEMEDIA_UPD_WORK; $log = $env:SAVEMEDIA_UPD_LOG
 $transcript = $env:SAVEMEDIA_UPD_TRANSCRIPT; $marker = $env:SAVEMEDIA_UPD_MARKER
 $retries = $env:SAVEMEDIA_UPD_RETRIES; $exe = [IO.Path]::Combine($install, '{EXE_NAME}')
+# Дескриптор процесса приложения — ДО отметки «started»: увидев её, приложение
+# выходит, и его PID может достаться чужому процессу. .NET открывает дескриптор
+# лениво — берём его явно.
+$p = Get-Process -Id ([int]$env:SAVEMEDIA_UPD_PID) -ErrorAction SilentlyContinue
+if ($p) {{ try {{ $null = $p.Handle }} catch {{ $p = $null }} }}
 [IO.File]::WriteAllText($env:SAVEMEDIA_UPD_STARTED, 'started')
 try {{ Start-Transcript -LiteralPath $transcript -Force | Out-Null }} catch {{}}
+try {{
 $keepFiles = @({keep_files}); $keepDirs = @({keep_dirs})
 $rc = -1; $failure = ''
 $replaced = New-Object System.Collections.Generic.List[string]
 $created = New-Object System.Collections.Generic.List[string]
 $backup = [IO.Path]::Combine($work, 'backup')
 try {{
-    # exe и DLL заняты, пока приложение работает. Ждём по дескриптору процесса:
-    # после выхода его PID может достаться чужому процессу.
-    $p = Get-Process -Id ([int]$env:SAVEMEDIA_UPD_PID) -ErrorAction SilentlyContinue
+    # exe и DLL заняты, пока приложение работает: ждём его выхода.
     if ($p -and -not $p.WaitForExit(60000)) {{
         try {{ $p.Kill() }} catch {{}}
         $p.WaitForExit(10000) | Out-Null
@@ -224,21 +264,29 @@ if ($failed) {{
     }}
     $code = if ($rc -ge 0) {{ $rc }} else {{ 'error' }}
     $shown = if ($rc -ge 8) {{ $log }} else {{ $transcript }}
-    @{{ code = $code; log = $shown; robocopy_log = $log; transcript = $transcript }} |
-        ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
+    # Метка сбоя — в своём try: занятый файл метки не должен оставить
+    # пользователя без приложения.
+    try {{
+        @{{ code = $code; log = $shown; robocopy_log = $log; transcript = $transcript }} |
+            ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
+    }} catch {{ Write-Output "marker failed: $($_ | Out-String)" }}
 }} else {{
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }}
-try {{ Stop-Transcript | Out-Null }} catch {{}}
-# Перезапуск — всегда; переменные установщика приложению не нужны.
-Get-ChildItem Env: | Where-Object {{ $_.Name -like '{_ENV_PREFIX}*' }} |
-    ForEach-Object {{ [Environment]::SetEnvironmentVariable($_.Name, $null) }}
-# Не Start-Process: он разбирает [ ] в пути как шаблон.
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = $exe
-$psi.WorkingDirectory = $install
-$psi.UseShellExecute = $false
-[System.Diagnostics.Process]::Start($psi) | Out-Null
+}} finally {{
+    # Перезапуск — всегда, что бы ни случилось выше; переменные установщика
+    # приложению не нужны.
+    Write-Output "relaunch: $exe"
+    try {{ Stop-Transcript | Out-Null }} catch {{}}
+    Get-ChildItem Env: | Where-Object {{ $_.Name -like '{_ENV_PREFIX}*' }} |
+        ForEach-Object {{ [Environment]::SetEnvironmentVariable($_.Name, $null) }}
+    # Не Start-Process: он разбирает [ ] в пути как шаблон.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.WorkingDirectory = $install
+    $psi.UseShellExecute = $false
+    [System.Diagnostics.Process]::Start($psi) | Out-Null
+}}
 exit 0
 """
 
@@ -267,16 +315,17 @@ class InstallLaunch:
     started: Path
 
 
-def prepare_install(new_dir: Path, install_dir: Path, marker_path: Path, *,
+def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: Path, *,
                     pid: int | None = None, retries: int = 10) -> InstallLaunch:
-    """Записать скрипт и собрать команду запуска. Логи — в %TEMP%:
-    SaveMedia-update.log (robocopy) и SaveMedia-update-transcript.log."""
+    """Записать скрипт в рабочую папку релиза и собрать команду запуска.
+    Логи — в %TEMP%: SaveMedia-update.log (robocopy) и
+    SaveMedia-update-transcript.log."""
     temp = Path(tempfile.gettempdir())
-    work = _work_dir()
+    work, new_dir = Path(release.work), Path(release.app_dir)
     work.mkdir(parents=True, exist_ok=True)
     started = work / "started"
     started.unlink(missing_ok=True)
-    script = temp / "SaveMedia-update.ps1"
+    script = work / "install.ps1"
     script.write_text(build_install_script(), encoding="utf-8-sig")  # BOM: PS 5.1 иначе ANSI
     env = _launch_env()
     env.update({f"{_ENV_PREFIX}{key}": str(value) for key, value in {
@@ -294,12 +343,12 @@ def prepare_install(new_dir: Path, install_dir: Path, marker_path: Path, *,
     return InstallLaunch(argv, env, str(temp), started)
 
 
-async def start_install(new_dir: Path, install_dir: Path, marker_path: Path,
+async def start_install(release: DownloadedRelease, install_dir: Path, marker_path: Path,
                         timeout: float = _STARTED_TIMEOUT) -> None:
     """Запустить установщик отдельным скрытым процессом и дождаться, что он
     стартовал (антивирус или политика могли его не пустить). Не стартовал —
     процесс убиваем и бросаем RuntimeError: приложение остаётся открытым."""
-    launch = prepare_install(new_dir, Path(install_dir), Path(marker_path))
+    launch = prepare_install(release, Path(install_dir), Path(marker_path))
     proc = subprocess.Popen(
         launch.argv, cwd=launch.cwd, env=launch.env,
         creationflags=(getattr(subprocess, "CREATE_NO_WINDOW", 0)
