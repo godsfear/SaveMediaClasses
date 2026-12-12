@@ -173,12 +173,40 @@ def test_ytdlp_subtitles_in_video_mode_only(paths):
     assert "--embed-subs" not in cmd_audio
 
 
-def test_ytdlp_output_template_respects_download_path(paths):
+def test_ytdlp_output_goes_home_and_temp_files_to_part(paths):
+    """Готовый файл — в папку загрузки (-P home), временные (.part, .ytdl,
+    фрагменты) — в <папка>/.part/<id> (-P temp): после отмены или сбоя
+    «Загрузки» не засоряются, и ручная очистка их находит (план 3, 8.7)."""
     p = YtDlpProvider(paths)
-    s = snap("https://youtu.be/x", download_path="C:/dl", clean_titles=True)
+    s = snap("https://youtu.be/x", download_path="C:/dl", clean_titles=True,
+             yt_dlp_args="-P C:/elsewhere")
     cmd = p.build_command("yt-dlp.exe", s)
-    template = cmd[cmd.index("-o") + 1]
-    assert template == os.path.join("C:/dl", "%(title)s.%(ext)s")
+    temp = p.temp_dir_for(s)
+    assert temp == os.path.join("C:/dl", ".part", temp[-16:]) and len(temp[-16:]) == 16
+    assert cmd[cmd.index("-o") + 1] == "%(title)s.%(ext)s"            # относительный
+    home, tmp = cmd.index("home:C:/dl"), cmd.index(f"temp:{temp}")
+    assert cmd[home - 1] == cmd[tmp - 1] == "-P"
+    assert cmd.index("C:/elsewhere") < home                         # наши -P — последние
+
+
+def test_ytdlp_clean_temp_removes_inactive_job_dirs_only(tmp_path):
+    active = tmp_path / ".part" / ("a" * 16)
+    stale = tmp_path / ".part" / ("b" * 16)
+    for d in (active, stale):
+        d.mkdir(parents=True)
+        (d / "video.mp4.part").write_bytes(b"12345")
+    assert YtDlpProvider.clean_temp(str(tmp_path), {str(active)},
+                                    YtDlpProvider.Options()) == (1, 5)
+    assert active.exists() and not stale.exists()
+
+
+def test_ytdlp_removes_its_empty_temp_dir_after_success(tmp_path, paths):
+    p = YtDlpProvider(paths)
+    s = snap("https://youtu.be/x", download_path=str(tmp_path))
+    p.build_command("yt-dlp.exe", s)
+    os.makedirs(p.temp_dir_for(s))
+    p._remove_empty_temp()
+    assert not (tmp_path / ".part").exists()
 
 
 class FakeResolver:

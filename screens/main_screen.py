@@ -119,13 +119,15 @@ class MainScreen(ThemeTarget, I18nTarget):
         card = self._cards.get(e.task_id)
         if card:
             card.set_paused(True)
-            self._safe_update()
+        self._update_download_btn()      # пауза освобождает слот
+        self._safe_update()
 
     def _on_resumed(self, e: DownloadResumedEvent) -> None:
         card = self._cards.get(e.task_id)
         if card:
             card.set_paused(False)
-            self._safe_update()
+        self._update_download_btn()
+        self._safe_update()
 
     def _on_progress(self, e: DownloadProgressEvent) -> None:
         card = self._cards.get(e.task_id)
@@ -152,8 +154,10 @@ class MainScreen(ThemeTarget, I18nTarget):
             else:
                 msg = s.fmt("download_error_code", code=e.error_code or 1)
             card.set_done(e.success, msg)
-            self._safe_update()
             self._page.run_task(self._remove_card_after_delay, e.task_id)
+        # Слот свободен сразу, а не когда карточка уйдёт через несколько секунд.
+        self._update_download_btn()
+        self._safe_update()
         # При ошибке подсказываем проверить выбор загрузчика (ссылка могла уйти
         # не тому инструменту — особенно в auto).
         if not e.success:
@@ -165,8 +169,9 @@ class MainScreen(ThemeTarget, I18nTarget):
         card = self._cards.get(e.task_id)
         if card:
             card.set_cancelled()
-            self._safe_update()
             self._page.run_task(self._remove_card_after_delay, e.task_id)
+        self._update_download_btn()
+        self._safe_update()
 
     def _on_tools_checked(self, e: ToolsCheckedEvent | ToolsRestoredEvent) -> None:
         self._show(Msg.of("status_tools_update", "warning") if e.needs_update

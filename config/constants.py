@@ -72,7 +72,10 @@ DEFAULT_ARIA2_ARGS          = ("--summary-interval=0 --console-log-level=warn "
                                "--continue=true --auto-file-renaming=false "
                                "--allow-overwrite=true --auto-save-interval=1 --seed-time=0 "
                                "--follow-torrent=mem")
-DEFAULT_ARIA2_PART_DIRNAME  = ".part"   # подпапка временных загрузок в папке назначения
+# Подпапка временных загрузок в папке назначения: <папка>/.part/<id> — общая
+# для загрузчиков (у aria2c имя настраивается, у yt-dlp — всегда это).
+PART_DIRNAME                = ".part"
+DEFAULT_ARIA2_PART_DIRNAME  = PART_DIRNAME
 # Флаги РАЗДАЧИ (seed): проверить уже скачанные файлы и раздавать без лимита по
 # ratio (0.0 = без лимита), пока пользователь не остановит. --check-integrity нужен,
 # т.к. контрольный .aria2 удаляется после докачки (его перемещаем/чистим).

@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
 from app_logging import get_logger
 from config import (
     safe_str, magnet_btih, THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
-    DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, _LEGACY_ARIA2_ARGS,
+    DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, PART_DIRNAME, _LEGACY_ARIA2_ARGS,
     download_display_name, parse_url_lines, redact_url,
 )
 from managers.infra.process import request_kill_tree, run_process, spawn
@@ -409,6 +409,39 @@ class YtDlpProvider(SubprocessProvider):
         super().__init__(paths, resolver)
         self._final_path = ""
         self._is_playlist = False
+        self._temp_dir = ""
+
+    def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
+        """Временные файлы yt-dlp (.part, .ytdl, фрагменты, промежуточные
+        форматы до склейки) — в <download>/.part/<id>, как у aria2c: после
+        отмены или сбоя они не засоряют папку загрузки, и ручная очистка их
+        находит. '' — без папки загрузки (тогда yt-dlp пишет как раньше)."""
+        final_dir = safe_str(snapshot.download_path)
+        return _job_dir(final_dir, PART_DIRNAME, snapshot.url) if final_dir else ""
+
+    @classmethod
+    def clean_temp(cls, download_dir: str, exclude: set[str],
+                   options: ProviderOptions) -> tuple[int, int]:
+        return _clean_part_root(download_dir, PART_DIRNAME, exclude)
+
+    async def run(self, cmd_args: list[str],
+                  on_line: Callable[[str], None],
+                  on_finish: Callable[[int], None]) -> None:
+        def finished(rc: int) -> None:
+            if rc == 0:
+                self._remove_empty_temp()
+            on_finish(rc)
+        await super().run(cmd_args, on_line, finished)
+
+    def _remove_empty_temp(self) -> None:
+        """После успеха: пустую временную папку задания и опустевший .part —
+        прочь (готовый файл yt-dlp уже перенёс в папку загрузки)."""
+        for folder in (self._temp_dir, os.path.dirname(self._temp_dir)):
+            if folder:
+                try:
+                    os.rmdir(folder)
+                except OSError:
+                    return          # не пуста — так и задумано
 
     # ── DownloadProvider protocol ─────────────────────────────────────────────
 
@@ -489,7 +522,12 @@ class YtDlpProvider(SubprocessProvider):
             if o.playlist_enabled and is_pl else t_name
         )
         if o.save_to_source:  t_path = os.path.join(o.source_dir_template, t_path)
-        if s.download_path:   t_path = os.path.join(s.download_path, t_path)
+        # Готовый файл — в папку загрузки, временные — в .part/<id>. -P — после
+        # доп. аргументов: у yt-dlp действует последний -P того же типа; шаблон
+        # -o — относительный (при абсолютном yt-dlp игнорирует -P).
+        self._temp_dir = self.temp_dir_for(s)
+        if self._temp_dir:
+            args.extend(["-P", f"home:{s.download_path}", "-P", f"temp:{self._temp_dir}"])
 
         # «--»: дальше только позиционные аргументы — URL не станет опцией.
         args.extend(["-o", t_path, "--newline", "--", self._url_arg(s.url)])
@@ -695,7 +733,6 @@ class Aria2cProvider(SubprocessProvider):
     _DL_RE       = re.compile(r"DL:([^\s\]]+)")
     _ETA_RE      = re.compile(r"ETA:([^\s\]]+)")
     _GID_RE      = re.compile(r"\[#(\w+)")
-    _PART_ID_RE  = re.compile(r"[0-9a-f]{16}")   # имя папки задания внутри .part
 
     def __init__(self, paths, resolver: ToolResolver | None = None) -> None:
         super().__init__(paths, resolver)
@@ -725,9 +762,7 @@ class Aria2cProvider(SubprocessProvider):
         final_dir = safe_str(snapshot.download_path)
         if snapshot.seed or not final_dir:
             return ""
-        part_id = hashlib.sha256(safe_str(snapshot.url).encode("utf-8")).hexdigest()[:16]
-        return os.path.join(final_dir, _part_dirname(cls.options_of(snapshot).aria2_part_dirname),
-                            part_id)
+        return _job_dir(final_dir, cls.options_of(snapshot).aria2_part_dirname, snapshot.url)
 
     def final_path(self) -> str:
         return self._final_path
@@ -859,28 +894,7 @@ class Aria2cProvider(SubprocessProvider):
         отложенные докачки). exclude — абсолютные пути активных загрузок, их пропускаем.
         Очистка только ручная (кнопка в настройках)."""
         part_dirname = getattr(options, "aria2_part_dirname", DEFAULT_ARIA2_PART_DIRNAME)
-        exclude = {os.path.abspath(p) for p in (exclude or set())}
-        root = os.path.join(safe_str(download_dir), _part_dirname(part_dirname))
-        if not safe_str(download_dir) or not os.path.isdir(root):
-            return (0, 0)
-
-        removed = freed = 0
-        for name in os.listdir(root):
-            sub = os.path.join(root, name)
-            # Удаляем только папки заданий (<sha256(url)[:16]>), чужое внутри не трогаем.
-            if (not cls._PART_ID_RE.fullmatch(name) or not os.path.isdir(sub)
-                    or os.path.abspath(sub) in exclude):
-                continue
-            size = _dir_size(sub)
-            shutil.rmtree(sub, ignore_errors=True)
-            if not os.path.exists(sub):
-                removed += 1
-                freed += size
-        try:
-            os.rmdir(root)   # убрать сам .part, если опустел
-        except OSError:
-            pass  # не опустел — так и задумано
-        return (removed, freed)
+        return _clean_part_root(download_dir, part_dirname, exclude)
 
     @classmethod
     def is_readout(cls, line: str) -> bool:
@@ -1106,6 +1120,43 @@ def content_hash(url: str) -> str:
     if low.endswith(".torrent"):
         return torrent_infohash(u)
     return ""
+
+
+_PART_ID_RE = re.compile(r"[0-9a-f]{16}")   # имя папки задания внутри .part
+
+
+def _job_dir(download_path: str, part_dirname: str, url: str) -> str:
+    """Временная папка задания <download>/<part_dirname>/<id>. id = SHA-256(url)[:16]
+    (64 бита): детерминирован — повторное добавление той же ссылки попадает в ту
+    же папку и докачивается; разные ссылки практически не сталкиваются."""
+    part_id = hashlib.sha256(safe_str(url).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(download_path, _part_dirname(part_dirname), part_id)
+
+
+def _clean_part_root(download_dir: str, part_dirname: str,
+                     exclude: set[str]) -> tuple[int, int]:
+    """Удалить папки заданий <download_dir>/<part_dirname>/<id> (брошенные докачки),
+    кроме активных (exclude). Чужое внутри .part не трогаем. → (папок, байт)."""
+    exclude = {os.path.abspath(p) for p in (exclude or set())}
+    root = os.path.join(safe_str(download_dir), _part_dirname(part_dirname))
+    if not safe_str(download_dir) or not os.path.isdir(root):
+        return (0, 0)
+    removed = freed = 0
+    for name in os.listdir(root):
+        sub = os.path.join(root, name)
+        if (not _PART_ID_RE.fullmatch(name) or not os.path.isdir(sub)
+                or os.path.abspath(sub) in exclude):
+            continue
+        size = _dir_size(sub)
+        shutil.rmtree(sub, ignore_errors=True)
+        if not os.path.exists(sub):
+            removed += 1
+            freed += size
+    try:
+        os.rmdir(root)   # убрать сам .part, если опустел
+    except OSError:
+        pass  # не опустел — так и задумано
+    return (removed, freed)
 
 
 def _part_dirname(raw: str) -> str:

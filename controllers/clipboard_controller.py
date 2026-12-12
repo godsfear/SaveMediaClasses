@@ -124,16 +124,18 @@ class ClipboardController:
                         # Только что включили: запомнить как базу, не обрабатывать.
                         last_text, last_files = text, files
                     else:
-                        if files and files != last_files:
+                        # База — то, что в буфере сейчас, даже если это картинка
+                        # (пустой текст): X → картинка → X предлагается дважды.
+                        if files != last_files:
                             last_files = files
                             # Тот же валидатор, что и для текста: из скопированных
                             # файлов проходят только задания (.torrent/.metalink).
                             tasks = self._svc.providers.extract_urls("\n".join(files))
                             if tasks:
                                 self._svc.bus.emit(ClipboardUrlEvent(urls=tuple(tasks)))
-                        if text and text != last_text:
+                        if text != last_text:
                             last_text = text
-                            if len(text) <= CLIPBOARD_MAX_CHARS:
+                            if text and len(text) <= CLIPBOARD_MAX_CHARS:
                                 urls = self._svc.providers.extract_urls(text)
                                 if urls:
                                     self._svc.bus.emit(ClipboardUrlEvent(urls=tuple(urls)))

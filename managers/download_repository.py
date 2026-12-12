@@ -66,8 +66,9 @@ CREATE TABLE IF NOT EXISTS downloads (
 # Версия схемы — PRAGMA user_version. 0 — база до версионирования (≤ 1.1.x).
 #   1 — все столбцы _CREATE_TABLE (старым базам добавляются ОДИН раз);
 #   2 — meta обрезана до META_KEYS (раньше хранился весь JSON yt-dlp —
-#       сотни КБ на видео, которые грузились при каждом поиске).
-_SCHEMA_VERSION = 2
+#       сотни КБ на видео, которые грузились при каждом поиске);
+#   3 — btih из base32-ссылок приведён к hex (как у .torrent и hex-ссылок).
+_SCHEMA_VERSION = 3
 
 # Столбцы, появившиеся после первой версии таблицы (для баз user_version 0).
 _COLUMNS_ADDED = {
@@ -208,6 +209,8 @@ class DownloadRepository:
                 self._backfill_content_hash(conn)
             if version < 2:
                 self._trim_stored_meta(conn)
+            if 1 <= version < 3:
+                self._backfill_content_hash(conn, only_missing=False)
             if version < _SCHEMA_VERSION:
                 conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
             # Индексы — после столбцов: индекс по content_hash требует колонки.
@@ -228,14 +231,14 @@ class DownloadRepository:
                 conn.execute("UPDATE downloads SET meta = ? WHERE task_id = ?",
                              (json.dumps(trim_meta(meta), ensure_ascii=False), task_id))
 
-    def _backfill_content_hash(self, conn) -> None:
-        """Миграция 1: проставить content_hash старым magnet-записям (btih из URL).
-        Новые записи получают его при вставке. .torrent не бэкфиллим — файла
-        может уже не быть."""
+    def _backfill_content_hash(self, conn, only_missing: bool = True) -> None:
+        """Миграции 1 и 3: content_hash magnet-записей — btih из URL (с 3 — в hex
+        и для base32-ссылок). Новые записи получают его при вставке. .torrent не
+        бэкфиллим — файла может уже не быть."""
+        missing = "(content_hash IS NULL OR content_hash = '') AND " if only_missing else ""
         try:
             rows = conn.execute(
-                "SELECT task_id, url FROM downloads "
-                "WHERE (content_hash IS NULL OR content_hash = '') AND url LIKE 'magnet:%'"
+                f"SELECT task_id, url FROM downloads WHERE {missing}url LIKE 'magnet:%'"
             ).fetchall()
             for task_id, url in rows:
                 ch = magnet_btih(url)
@@ -383,7 +386,8 @@ class DownloadRepository:
 
     def find_completed(self, url: str, content_key: str = "") -> Optional[DownloadRecord]:
         """Самая свежая УСПЕШНО завершённая загрузка того же контента (для
-        предупреждения о повторе). Незавершённые/ошибочные не считаются.
+        предупреждения о повторе); раздаваемая — тоже скачана. Незавершённые и
+        ошибочные не считаются.
 
         С ключом контента от провайдера (magnet btih, .torrent infohash) ищем по
         ИНДЕКСИРОВАННОЙ колонке content_hash — поэтому magnet и .torrent одного
@@ -393,7 +397,7 @@ class DownloadRepository:
         else:
             where, param = "url = ?", url
         rows = self._fetch(
-            f"SELECT * FROM downloads WHERE {where} AND status = 'completed' "
+            f"SELECT * FROM downloads WHERE {where} AND status IN ('completed', 'seeding') "
             "ORDER BY started_at DESC LIMIT 1",
             [param]
         )

@@ -283,6 +283,13 @@ def test_magnet_btih():
     assert magnet_btih("https://ex.com") == ""
 
 
+def test_magnet_btih_in_base32_is_the_same_hash_as_hex():
+    """btih бывает в base32 (32 знака): тот же торрент, что и hex-ссылка и
+    .torrent-файл, — повтор должен распознаваться (план 3, шаг 8.7)."""
+    assert magnet_btih("magnet:?xt=urn:btih:YEX6DQDLXISUVHOJ6UM3GNNKPQJWPKEK&dn=x") == "c12fe1c06bba254a9dc9f519b335aa7c1367a88a"
+    assert magnet_btih("magnet:?xt=urn:btih:yex6dqdlxisuvhoj6um3gnnkpqjwpkek") == "c12fe1c06bba254a9dc9f519b335aa7c1367a88a"
+
+
 def test_light_palette_missing_keys_come_from_light_defaults():
     """Новый токен темы (или стёртый вручную) в светлой палитре — светлый
     дефолт, а не тёмный (иначе светлый текст на светлом фоне)."""

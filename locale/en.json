@@ -113,7 +113,7 @@
     "notify_done": "Download finished: {name}",
     "notify_failed": "Download failed: {name}",
     "btn_clean_temp": "Clean temp folders",
-    "clean_temp_confirm": "Delete temporary files of unfinished aria2c downloads? Their resume data will be lost (active downloads are kept).",
+    "clean_temp_confirm": "Delete temporary files of unfinished downloads? They can no longer be resumed (active downloads are kept).",
     "clean_temp_result": "Removed: {n} ({size})",
     "clean_temp_empty": "No temporary files to clean",
     "_name": "English",

@@ -50,7 +50,19 @@ def magnet_btih(url: str) -> str:
     поэтому годится как ключ дедупликации повторных загрузок."""
     import re
     m = re.search(r"xt=urn:btih:([0-9a-zA-Z]+)", safe_str(url), re.IGNORECASE)
-    return m.group(1).lower() if m else ""
+    if not m:
+        return ""
+    value = m.group(1)
+    if len(value) == 32:
+        # base32 (BEP 9 допускает) — тот же SHA-1, что 40 знаков hex: приводим
+        # к hex, иначе .torrent и hex-ссылка того же контента не совпадут.
+        import base64
+        import binascii
+        try:
+            return base64.b32decode(value.upper()).hex()
+        except binascii.Error:
+            pass
+    return value.lower()
 
 
 def parse_url_lines(raw: str) -> list:

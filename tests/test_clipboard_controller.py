@@ -70,3 +70,16 @@ def test_copied_task_files_are_reported(monkeypatch):
 def test_watch_off_reports_nothing(monkeypatch):
     found = _run(monkeypatch, ["", "https://youtu.be/x"], watch=False)
     assert found == []
+
+
+def test_same_link_after_something_else_is_offered_again(monkeypatch):
+    """X → картинка (текста нет) → снова X: второе копирование — новое действие
+    пользователя, его предлагаем снова (план 3, шаг 8.7)."""
+    found = _run(monkeypatch, ["", "https://youtu.be/x", "", "https://youtu.be/x"])
+    assert found == [("https://youtu.be/x",)] * 2
+
+
+def test_same_task_file_after_something_else_is_offered_again(monkeypatch):
+    torrent = r"C:\dl\movie.torrent"
+    found = _run(monkeypatch, ["", "", "", ""], files=[[], [torrent], [], [torrent]])
+    assert found == [(torrent,)] * 2

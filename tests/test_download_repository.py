@@ -139,6 +139,15 @@ def test_history_filter_and_find_completed(repo, bus):
     assert repo.find_completed("https://b") is None   # failed не считается завершённой
 
 
+def test_seeding_download_counts_as_completed(repo, bus):
+    """Раздаётся — значит скачано: повтор той же ссылки предупреждает
+    (план 3, шаг 8.7)."""
+    from events import DownloadSeedingEvent
+    _start(bus, "s", "magnet:?xt=urn:btih:dead")
+    bus.emit(DownloadSeedingEvent(task_id="s"))
+    assert repo.find_completed("magnet:?xt=urn:btih:dead").task_id == "s"
+
+
 def test_content_key_from_event_finds_the_same_torrent_by_another_link(repo, bus):
     """Ключ приносит событие; magnet и .torrent одного контента — повтор."""
     snap = DownloadSnapshot.from_params("magnet:?xt=urn:btih:dead", {})
@@ -206,7 +215,7 @@ def test_old_database_is_versioned_and_meta_trimmed_once(tmp_path, bus, caplog):
     rec = repo.get_history()[0]
     assert rec.meta == {"title": "Клип", "extractor_key": "Youtube", "_type": "video"}
     conn = sqlite3.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     conn.close()
     assert "migration failed" not in caplog.text.lower()   # без попыток ALTER
 
@@ -295,3 +304,18 @@ def test_session_database_is_removed_on_close(tmp_path, bus, monkeypatch):
     assert session and os.path.exists(session)
     repo.dispose()
     assert not os.path.exists(session)
+
+
+def test_old_base32_magnet_records_get_the_hex_content_hash(tmp_path, bus):
+    """Записи прошлых версий хранят btih как в ссылке (base32) — миграция
+    приводит его к hex, иначе .torrent того же контента не узнаётся."""
+    path = str(tmp_path / "v2.db")
+    DownloadRepository(db_path=path, bus=EventBus()).dispose()
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO downloads (task_id, url, status, started_at, content_hash) "
+                 "VALUES ('m', 'magnet:?xt=urn:btih:YEX6DQDLXISUVHOJ6UM3GNNKPQJWPKEK', 'completed', 1, 'yex6dqdlxisuvhoj6um3gnnkpqjwpkek')")
+    conn.execute("PRAGMA user_version = 2")
+    conn.commit()
+    conn.close()
+    repo = DownloadRepository(db_path=path, bus=bus)
+    assert repo.find_completed("C:/f.torrent", "c12fe1c06bba254a9dc9f519b335aa7c1367a88a").task_id == "m"

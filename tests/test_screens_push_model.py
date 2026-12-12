@@ -7,7 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from events import SettingsChangedEvent
+from events import (
+    DownloadCancelledEvent, DownloadCompletedEvent, DownloadPausedEvent,
+    DownloadResumedEvent, SettingsChangedEvent,
+)
 from paths import AppPaths
 from screens.main_screen import MainScreen
 from screens.settings import SettingsScreen
@@ -330,3 +333,22 @@ def test_history_cards_are_rebuilt_only_when_their_record_changes(svc, tmp_path,
     svc.state.language = "ru"
     screen.rebuild_for_language()
     assert made[5:] == ["a", "b"]                         # подписи — на новом языке
+
+
+@pytest.mark.parametrize("event", [
+    lambda: DownloadPausedEvent(task_id="t"),
+    lambda: DownloadResumedEvent(task_id="t"),
+    lambda: DownloadCompletedEvent(task_id="t", success=True, message=""),
+    lambda: DownloadCancelledEvent(task_id="t"),
+], ids=["paused", "resumed", "completed", "cancelled"])
+def test_download_button_follows_free_slots(svc, monkeypatch, event):
+    """Пауза, возобновление, завершение и отмена меняют занятость слотов —
+    кнопка «Скачать» пересчитывается сразу (план 3, шаг 8.7)."""
+    full = [True]
+    monkeypatch.setattr(type(svc.downloads), "at_capacity", property(lambda self: full[0]))
+    screen = _main(svc)
+    screen._update_download_btn()
+    assert screen.download_btn.disabled is True
+    full[0] = False
+    svc.bus.emit(event())
+    assert screen.download_btn.disabled is False
