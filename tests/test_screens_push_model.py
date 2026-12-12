@@ -190,3 +190,58 @@ def test_shortening_history_deletes_nothing_without_confirmation(svc, monkeypatc
     _type(dropdown, "30", event="on_select")
     dialogs[-1].actions[1].on_click(None)                     # «Удалить»
     assert purged == [30] and svc.state.history_keep_days == 30
+
+
+def _buttons(control):
+    """Все IconButton внутри контрола (обход дерева)."""
+    import flet as ft
+    if isinstance(control, ft.IconButton):
+        yield control
+    for child in (getattr(control, "controls", None) or []):
+        yield from _buttons(child)
+    content = getattr(control, "content", None)
+    if content is not None and not isinstance(content, str):
+        yield from _buttons(content)
+
+
+def test_history_checks_files_off_the_ui_thread_once_per_show(svc, tmp_path, monkeypatch):
+    """Наличие файлов — фоновой задачей, пачкой; поиск (refresh) знает уже
+    проверенные пути, новое открытие экрана проверяет заново (план 2, 6.3)."""
+    import asyncio
+
+    from i18n import Locale
+    from managers.history_service import HistoryService
+    from managers.models import DownloadRecord
+    from screens.history_screen import HistoryScreen
+
+    video = tmp_path / "video.mp4"
+    video.write_bytes(b"x")
+    rec = DownloadRecord(task_id="t1", url="https://x/v", source="yt-dlp", status="completed",
+                         started_at=1.0, finished_at=2.0, file_path=str(video),
+                         error_message=None)
+    history = SimpleNamespace(search=lambda text, status=None: [rec], stats=lambda: {})
+    tasks, checks = [], []
+    page = _page()
+    page.run_task = lambda fn, *args: tasks.append((fn, args))
+    real = HistoryService.existing_files
+    monkeypatch.setattr(HistoryService, "existing_files",
+                        staticmethod(lambda paths: checks.append(set(paths)) or real(paths)))
+    screen = HistoryScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                           history=history, safe_update=svc.safe_update)
+    screen.layout.visible = True
+    open_file = Locale.load(svc.state.language).btn_open_file
+
+    def has_open_button():
+        return any(b.tooltip == open_file for b in _buttons(screen._list))
+
+    screen.on_show()
+    assert checks == [] and not has_open_button()            # UI не ждёт диска
+    fn, args = tasks.pop()
+    asyncio.run(fn(*args))
+    assert checks == [{str(video)}] and has_open_button()
+
+    screen.refresh()                                          # набор в поиске
+    assert tasks == [] and has_open_button()
+
+    screen.on_show()                                          # новое открытие
+    assert len(tasks) == 1

@@ -6,7 +6,6 @@ Pull-модель: данные читаются из БД при открыти
 """
 
 import asyncio
-import os
 from typing import TYPE_CHECKING, Callable, Optional
 
 import flet as ft
@@ -25,12 +24,12 @@ from events import (
     StatusMessageEvent,
 )
 from i18n import Locale, Strings
+from managers.history_service import HistoryService
 from managers.models import DownloadRecord
 
 if TYPE_CHECKING:
     from events import EventBus
     from managers.download_orchestrator import DownloadOrchestrator
-    from managers.history_service import HistoryService
     from state import AppState
 
 # Карта статус → токен темы живёт в config (DOWNLOAD_STATUS_TOKENS);
@@ -66,6 +65,9 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self._bus            = bus
         self._safe_update    = safe_update
         self._current_filter: Optional[str] = None
+        # Есть ли файл результата: проверяется пачкой вне UI-потока и не на
+        # каждое нажатие в поиске — заново при каждом открытии экрана.
+        self._file_exists: dict[str, bool] = {}
 
         self._build_widgets()
         self._build_layout()
@@ -221,7 +223,9 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self.refresh()
 
     def on_show(self) -> None:
-        """Экран показан (навигация): история читается заново."""
+        """Экран показан (навигация): история и наличие файлов — заново
+        (файлы могли удалить, пока экран был закрыт)."""
+        self._file_exists.clear()
         self.refresh()
 
     def refresh(self) -> None:
@@ -230,6 +234,19 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self._render_list(records)
         self._render_stats()
         self._safe_update()
+        unknown = {r.file_path for r in records
+                   if r.status == "completed" and r.file_path
+                   and r.file_path not in self._file_exists}
+        if unknown:
+            self._page.run_task(self._check_files, unknown)
+
+    async def _check_files(self, paths: set[str]) -> None:
+        """Наличие файлов — в потоке (сетевой диск, спящий HDD не морозят
+        окно); затем список перерисовывается с кнопками «открыть файл»."""
+        found = await asyncio.to_thread(HistoryService.existing_files, paths)
+        self._file_exists.update({path: path in found for path in paths})
+        if found and self.layout.visible:
+            self.refresh()
 
     def rebuild_for_language(self) -> None:
         """Статичные тексты — по регистрации (apply_language); динамика —
@@ -316,69 +333,47 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
         folder = snap.result_folder(rec_extractor)
 
-        # Кнопки
-        # Открыть сам файл (только если он всё ещё на диске; иначе остаётся папка).
-        file_path = rec.file_path or ""
+        # Кнопки — по правилам записи (HistoryService.actions).
+        acts = HistoryService.actions(rec, self._file_exists.get(rec.file_path, False))
+        ok_c, run_c = hex_to_flet(t.status_ok_color), hex_to_flet(t.status_running_color)
         btn_file = ft.IconButton(
-            icon=ft.Icons.PLAY_CIRCLE_OUTLINE_ROUNDED,
-            icon_color=hex_to_flet(t.status_ok_color), icon_size=16,
+            icon=ft.Icons.PLAY_CIRCLE_OUTLINE_ROUNDED, icon_color=ok_c, icon_size=16,
             tooltip=s.btn_open_file,
-            on_click=lambda _, f=file_path: open_path(f),
-        ) if (rec.status == "completed" and file_path
-              and os.path.exists(file_path)) else None
+            on_click=lambda _, f=rec.file_path: open_path(f),
+        ) if acts.open_file else None
         btn_folder = ft.IconButton(
             icon=ft.Icons.FOLDER_OPEN_OUTLINED,
             icon_color=muted_c, icon_size=16,
             tooltip=s.btn_open_folder, disabled=not bool(folder),
             on_click=lambda _, f=folder: open_path(f),
         )
-        # Идущую загрузку или раздачу сначала останавливают её же кнопкой —
-        # удаление записи из-под живого процесса оставляло бы его работать.
-        btn_delete = None if rec.status in ("running", "seeding") else ft.IconButton(
+        btn_delete = ft.IconButton(
             icon=ft.Icons.DELETE_OUTLINE_ROUNDED,
             icon_color=muted_c, icon_size=16,
             tooltip=s.btn_delete_record,
             on_click=lambda _, tid=rec.task_id: self._delete_record(tid),
-        )
-        # Возобновление незавершённой (приостановленной) загрузки — или повтор
-        # неудачной/отменённой. Обе кнопки идут одним путём (_resume →
-        # ResumeDownloadEvent): главный экран реконструирует снимок из params.
-        if rec.status == "incomplete":
-            btn_resume = ft.IconButton(
-                icon=ft.Icons.PLAY_ARROW_ROUNDED,
-                icon_color=hex_to_flet(t.status_ok_color), icon_size=16,
-                tooltip=s.btn_resume,
-                on_click=lambda _, r=rec: self._resume(r),
-            )
-        elif rec.status in ("failed", "cancelled"):
-            btn_resume = ft.IconButton(
-                icon=ft.Icons.REPLAY_ROUNDED,
-                icon_color=hex_to_flet(t.status_running_color), icon_size=16,
-                tooltip=s.btn_retry,
-                on_click=lambda _, r=rec: self._resume(r),
-            )
-        else:
-            btn_resume = None
-        # Раздача (seed) — кнопка-тумблер. Для завершённого торрента (есть
-        # content_hash) — «начать», для раздающегося — «остановить». Процесс
-        # фоновый (через DownloadManager), без карточки на главном экране.
-        if rec.status == "seeding":
+        ) if acts.delete else None
+        # Докачка и повтор идут одним путём (_resume → ResumeDownloadEvent).
+        btn_resume = ft.IconButton(
+            icon=ft.Icons.PLAY_ARROW_ROUNDED if acts.resume == "resume"
+            else ft.Icons.REPLAY_ROUNDED,
+            icon_color=ok_c if acts.resume == "resume" else run_c, icon_size=16,
+            tooltip=s.btn_resume if acts.resume == "resume" else s.btn_retry,
+            on_click=lambda _, r=rec: self._resume(r),
+        ) if acts.resume else None
+        # Раздача — кнопка-тумблер; процесс фоновый, без карточки на главном экране.
+        if acts.seed == "stop":
             btn_seed = ft.IconButton(
                 icon=ft.Icons.STOP_CIRCLE_OUTLINED,
                 icon_color=hex_to_flet(t.status_error_color), icon_size=16,
                 tooltip=s.btn_seed_stop,
                 on_click=lambda _, r=rec: self._seed_stop(r),
             )
-        elif rec.status == "completed" and rec.content_hash:
-            # Без пути к файлу раздавать опасно: aria2 искал бы контент в папке
-            # загрузки и при совпадении имён писал бы в чужой файл (так теряли
-            # путь записи, остановленные старыми версиями).
-            can_seed = bool(rec.file_path)
+        elif acts.seed == "start":
             btn_seed = ft.IconButton(
-                icon=ft.Icons.UPLOAD_ROUNDED,
-                icon_color=hex_to_flet(t.status_running_color), icon_size=16,
-                tooltip=s.btn_seed if can_seed else s.seed_no_path,
-                disabled=not can_seed,
+                icon=ft.Icons.UPLOAD_ROUNDED, icon_color=run_c, icon_size=16,
+                tooltip=s.seed_no_path if acts.seed_needs_path else s.btn_seed,
+                disabled=acts.seed_needs_path,
                 on_click=lambda _, r=rec: self._seed_start(r),
             )
         else:
@@ -389,7 +384,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             icon_color=muted_c, icon_size=16,
             tooltip=s.btn_error_details,
             on_click=lambda _, r=rec: self._show_error_details(r),
-        ) if (rec.status == "failed" and rec.error_output) else None
+        ) if acts.details else None
 
         title_short = (rec_title[:60] + "…") if len(rec_title) > 62 else rec_title
 

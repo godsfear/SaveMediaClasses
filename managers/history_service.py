@@ -8,12 +8,32 @@ HistoryService — фасад истории загрузок для экран�
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import os
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Iterable
 
 if TYPE_CHECKING:
     from managers.download_manager import DownloadManager
     from managers.download_repository import DownloadRepository
     from managers.models import DownloadRecord
+
+
+@dataclass(frozen=True)
+class RecordActions:
+    """Какие действия доступны записи истории — правила домена, экран лишь
+    рисует кнопки по ним."""
+    resume:  str | None = None    # "resume" — докачать незавершённую, "retry" — повторить
+    seed:    str | None = None    # "start" — раздать завершённый торрент, "stop" — остановить
+    # Раздать нельзя: путь результата неизвестен — aria2 искал бы контент в
+    # папке загрузки и при совпадении имён писал бы в чужой файл.
+    seed_needs_path: bool = False
+    open_file: bool = False       # файл результата на месте
+    # Идущую загрузку или раздачу сначала останавливают — удаление записи из-под
+    # живого процесса оставляло бы его работать.
+    delete:  bool = True
+    details: bool = False         # сохранён хвост вывода упавшего процесса
+
+_RESUME = {"incomplete": "resume", "failed": "retry", "cancelled": "retry"}
 
 
 class HistoryService:
@@ -40,6 +60,27 @@ class HistoryService:
     def stats(self) -> dict:
         """Сводка для заголовка истории (всего, успешно, ошибок, средняя длительность)."""
         return self._db.get_stats()
+
+    @staticmethod
+    def actions(rec: "DownloadRecord", file_exists: bool) -> RecordActions:
+        """Действия записи; file_exists — есть ли rec.file_path на диске
+        (проверяет вызывающий, пачкой и вне UI-потока: existing_files)."""
+        status = rec.status
+        torrent_done = status == "completed" and bool(rec.content_hash)
+        return RecordActions(
+            resume=_RESUME.get(status),
+            seed="stop" if status == "seeding" else "start" if torrent_done else None,
+            seed_needs_path=torrent_done and not rec.file_path,
+            open_file=status == "completed" and bool(rec.file_path) and file_exists,
+            delete=status not in ("running", "seeding"),
+            details=status == "failed" and bool(rec.error_output),
+        )
+
+    @staticmethod
+    def existing_files(paths: Iterable[str]) -> set[str]:
+        """Какие из путей есть на диске. Блокирующая (сетевой диск, спящий
+        HDD) — звать через asyncio.to_thread."""
+        return {path for path in paths if path and os.path.exists(path)}
 
     def count_older_than(self, keep_days: int) -> int:
         """Сколько записей удалит purge_older_than(keep_days)."""
