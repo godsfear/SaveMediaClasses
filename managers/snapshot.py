@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, replace
 from typing import TYPE_CHECKING, Any
 
-from config import proxy_url, safe_str
+from config import proxy_url as _proxy_url, safe_str
 
 if TYPE_CHECKING:
     from state import AppState
@@ -71,7 +71,7 @@ class DownloadSnapshot:
     @property
     def proxy_url(self) -> str | None:
         """Адрес прокси снимка; None — без прокси (правило — как у настроек)."""
-        return proxy_url(self.proxy_enabled, self.proxy_address)
+        return _proxy_url(self.proxy_enabled, self.proxy_address)
 
     @classmethod
     def from_state(cls, state: "AppState", url: str,

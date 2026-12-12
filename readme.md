@@ -84,6 +84,11 @@ The app first uses tools already installed on the system. Missing or
 non-updatable dependencies (yt-dlp, Deno, ffmpeg and aria2c) are installed into
 the app-managed `tools` directory as a fallback.
 
+Downloaded yt-dlp builds are checked against the `SHA2-256SUMS` file of the
+same release folder before they are run, and SaveMedia updates against the
+`SaveMedia_win64.zip.sha256` published with each release. A custom yt-dlp
+download URL must therefore have `SHA2-256SUMS` next to the file.
+
 ### External tool manifests
 
 Version probes, self-update commands, package-manager commands and installation

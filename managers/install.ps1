@@ -48,47 +48,50 @@ $replaced = New-Object System.Collections.Generic.List[string]
 $removed = New-Object System.Collections.Generic.List[string]
 $created = New-Object System.Collections.Generic.List[string]
 
-function Save-Backup([string]$source, [string]$rel) {
-    $bak = [IO.Path]::Combine($backup, $rel)
+# Функции получают всё параметрами — никаких переменных скрипта внутри.
+function Save-Backup([string]$Source, [string]$Rel, [string]$Backup) {
+    $bak = [IO.Path]::Combine($Backup, $Rel)
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($bak))
-    [IO.File]::Copy($source, $bak, $true)
+    [IO.File]::Copy($Source, $bak, $true)
 }
 
-function Restore-Previous {
+function Restore-Previous([string]$Install, [string]$Backup, [string[]]$Saved,
+                          [string[]]$Created) {
     # Откат: прежние файлы (заменённые и удалённые зеркалом) — на место,
     # добавленные — прочь. Каждый файл отдельно: занятый (причина сбоя) не
     # должен остановить остальные.
-    foreach ($rel in @($replaced) + @($removed)) {
+    foreach ($rel in $Saved) {
         try {
-            $dst = [IO.Path]::Combine($install, $rel)
+            $dst = [IO.Path]::Combine($Install, $rel)
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
-            [IO.File]::Copy([IO.Path]::Combine($backup, $rel), $dst, $true)
+            [IO.File]::Copy([IO.Path]::Combine($Backup, $rel), $dst, $true)
         } catch { Write-Output "rollback failed: $rel" }
     }
-    foreach ($rel in $created) {
+    foreach ($rel in $Created) {
         try {
-            $added = [IO.Path]::Combine($install, $rel)
+            $added = [IO.Path]::Combine($Install, $rel)
             if ([IO.File]::Exists($added)) { [IO.File]::Delete($added) }
         } catch { Write-Output "rollback failed: $rel" }
     }
 }
 
-function Write-Failure($code, $shown) {
+function Write-Failure($Code, [string]$Shown, [string]$Marker, [string]$Log,
+                       [string]$Transcript) {
     # Метка сбоя — в своём try: занятый файл метки не должен оставить
     # пользователя без приложения.
     try {
-        @{ code = $code; log = $shown; robocopy_log = $log; transcript = $transcript } |
-            ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
+        @{ code = $Code; log = $Shown; robocopy_log = $Log; transcript = $Transcript } |
+            ConvertTo-Json | Set-Content -LiteralPath $Marker -Encoding UTF8
     } catch { Write-Output "marker failed: $($_ | Out-String)" }
 }
 
-function Open-App([string]$ackPath) {
+function Open-App([string]$Exe, [string]$Install, [string]$AckEnv, [string]$AckPath) {
     # Не Start-Process: он разбирает [ ] в пути как шаблон.
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $exe
-    $psi.WorkingDirectory = $install
+    $psi.FileName = $Exe
+    $psi.WorkingDirectory = $Install
     $psi.UseShellExecute = $false
-    if ($ackPath) { $psi.EnvironmentVariables[$ackEnv] = $ackPath }
+    if ($AckPath) { $psi.EnvironmentVariables[$AckEnv] = $AckPath }
     return [System.Diagnostics.Process]::Start($psi)
 }
 
@@ -121,7 +124,7 @@ try {
             } elseif ($keepFiles | Where-Object { $rel -like $_ }) { continue }
             $dst = [IO.Path]::Combine($installFull, $rel)
             if ([IO.File]::Exists($dst)) {
-                Save-Backup $dst $rel
+                Save-Backup -Source $dst -Rel $rel -Backup $backup
                 $replaced.Add($rel)
             } else { $created.Add($rel) }
         }
@@ -134,7 +137,7 @@ try {
             foreach ($f in @(Get-ChildItem -LiteralPath $old -Recurse -File -Force)) {
                 $rel = $f.FullName.Substring($installFull.Length).TrimStart('\')
                 if ($incoming.Contains($rel)) { continue }
-                Save-Backup $f.FullName $rel
+                Save-Backup -Source $f.FullName -Rel $rel -Backup $backup
                 $removed.Add($rel)
             }
         }
@@ -163,16 +166,17 @@ try {
         $failure = ($_ | Out-String)
         Write-Output $failure
     }
+    $saved = @($replaced) + @($removed)
     if (($failure -ne '') -or ($rc -ge 8) -or ($rc -lt 0)) {
-        Restore-Previous
+        Restore-Previous -Install $install -Backup $backup -Saved $saved -Created $created
         $code = if ($rc -ge 0) { $rc } else { 'error' }
         $shown = if ($rc -ge 8) { $log } else { $transcript }
-        Write-Failure $code $shown
+        Write-Failure -Code $code -Shown $shown -Marker $marker -Log $log -Transcript $transcript
     } else {
         # Новая версия отмечается первым делом при старте (main.py). Нет
         # отметки — значит, она не запускается: откат и прежняя версия.
         Write-Output "start new version: $exe"
-        $app = Open-App $ack
+        $app = Open-App -Exe $exe -Install $install -AckEnv $ackEnv -AckPath $ack
         $relaunch = $false
         $deadline = (Get-Date).AddSeconds($ackTimeout)
         while (-not [IO.File]::Exists($ack) -and -not $app.HasExited -and (Get-Date) -lt $deadline) {
@@ -182,18 +186,22 @@ try {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         } else {
             Write-Output 'new version did not report its start: rolling back'
+            # Файлы зависшей версии заняты, пока она жива: снять и дождаться
+            # выхода (антивирус может держать процесс) — иначе откат половинчатый.
             if (-not $app.HasExited) {
                 try { $app.Kill() } catch { Write-Output "kill failed: $($_.Exception.Message)" }
-                $app.WaitForExit(10000) | Out-Null
+                if (-not $app.WaitForExit(30000)) { Write-Output 'new version is still running' }
             }
-            Restore-Previous
-            Write-Failure 'not_started' $transcript
+            Restore-Previous -Install $install -Backup $backup -Saved $saved -Created $created
+            $failed = @{ Code = 'not_started'; Shown = $transcript; Marker = $marker
+                         Log = $log; Transcript = $transcript }
+            Write-Failure @failed
             $relaunch = $true
         }
     }
 } finally {
     if ($relaunch) { Write-Output "relaunch: $exe" }
     try { Stop-Transcript | Out-Null } catch { Write-Output 'transcript was not running' }
-    if ($relaunch) { Open-App '' | Out-Null }
+    if ($relaunch) { Open-App -Exe $exe -Install $install -AckEnv $ackEnv -AckPath '' | Out-Null }
 }
 exit 0

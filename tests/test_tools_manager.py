@@ -520,3 +520,30 @@ def test_ytdlp_with_a_wrong_checksum_is_not_run_or_installed(tmp_path, sums):
         asyncio.run(run())
     assert ran == [] and exe.read_bytes() == b"working build"
     assert not list(tools.glob(".staging-*")), _staging_report(tools)
+
+
+def test_ytdlp_checksum_list_is_found_for_a_link_with_a_query(tmp_path):
+    """Ссылка вида …/yt-dlp.exe?dl=1: имя в списке — yt-dlp.exe, список —
+    в той же папке без query."""
+    seen = []
+    tools = tmp_path / "tools"
+
+    async def verify(binary, path):
+        return True
+
+    async def run():
+        ctx, client = _install_ctx(tmp_path, b"build", verify)
+        ctx.download_url = "https://x/dl/yt-dlp.exe?dl=1"
+        real_get = client.get
+
+        async def get(url, **kw):
+            seen.append(str(url))
+            return await real_get(url, **kw)
+
+        client.get = get
+        async with client:
+            await YtDlpTool().install(ctx)
+
+    asyncio.run(run())
+    assert seen[0] == "https://x/dl/SHA2-256SUMS"
+    assert (tools / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")).read_bytes() == b"build"

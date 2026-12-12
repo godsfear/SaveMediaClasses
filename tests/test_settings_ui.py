@@ -268,3 +268,15 @@ def test_history_screen_controls_are_flet_controls(ui, monkeypatch):
     screen.layout.visible = True
     screen.refresh()
     assert all(isinstance(c, ft.Control) for c in screen._list.controls)
+
+
+def test_clearing_the_cookie_browser_turns_cookies_off(ui):
+    """Снять браузер — значит не отправлять куки: выбор «включено» не
+    оживает сам при следующем выборе браузера (ревью фазы 9)."""
+    c = ui.svc.state.ytdlp.parameters.cookies
+    c.state, c.browser = True, "firefox"
+    ui.general.cookies_browser_dropdown.value = "none"
+    ui.general._on_browser_dropdown_change(None)
+    ui.general.cookies_browser_dropdown.value = "chrome"
+    ui.general._on_browser_dropdown_change(None)
+    assert c.browser == "chrome" and c.active is False

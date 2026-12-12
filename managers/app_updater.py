@@ -89,9 +89,11 @@ def app_release(release: Release | None) -> AppRelease | None:
     и ссылка на архив Windows-сборки."""
     if release is None:
         return None
+    # Без файла хеша архив не ставится — такой релиз предлагается страницей.
+    hash_url = release.asset_url(HASH_NAME)
     return AppRelease(version=release.tag.lstrip("vV"), page_url=release.page_url,
-                      asset_url=release.asset_url(ASSET_NAME),
-                      hash_url=release.asset_url(HASH_NAME))
+                      asset_url=release.asset_url(ASSET_NAME) if hash_url else "",
+                      hash_url=hash_url)
 
 
 def is_newer(current: str, latest: str) -> bool:

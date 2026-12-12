@@ -317,7 +317,12 @@ class GeneralSettings:
         self._safe_update()
 
     def _on_browser_dropdown_change(self, _) -> None:
-        self._state.ytdlp.parameters.cookies.browser = safe_str(self.cookies_browser_dropdown.value)
+        cookies = self._state.ytdlp.parameters.cookies
+        cookies.browser = safe_str(self.cookies_browser_dropdown.value)
+        if not cookies.browser or cookies.browser == "none":
+            # Снять браузер — значит не отправлять куки: «включено» не должно
+            # само ожить при следующем выборе браузера.
+            cookies.state = False
         self._bus.emit(SettingsChangedEvent())
         self._bus.emit(CookiesChangedEvent())
         self._safe_update()

@@ -27,7 +27,8 @@ def test_parse_release_picks_windows_asset_and_strips_v():
     rel = parse_release({
         "tag_name": "v1.2.0", "html_url": "https://github.com/x/releases/tag/v1.2.0",
         "assets": [{"name": "other.zip", "browser_download_url": "https://x/other.zip"},
-                   {"name": ASSET_NAME, "browser_download_url": "https://x/win.zip"}],
+                   {"name": ASSET_NAME, "browser_download_url": "https://x/win.zip"},
+                   {"name": ASSET_NAME + ".sha256", "browser_download_url": "https://x/h"}],
     })
     assert (rel.version, rel.asset_url) == ("1.2.0", "https://x/win.zip")
     assert parse_release({"tag_name": "v1.2.0", "assets": []}).asset_url == ""
@@ -244,7 +245,8 @@ def test_fetch_latest_uses_shared_github_client(monkeypatch):
     async def latest(client, url, headers=None):
         calls.append(url)
         return Release(tag="v2.0.0", page_url="https://page",
-                       assets={ASSET_NAME: "https://x/win.zip"})
+                       assets={ASSET_NAME: "https://x/win.zip",
+                               ASSET_NAME + ".sha256": "https://x/win.zip.sha256"})
 
     monkeypatch.setattr(module, "latest_release", latest)
     rel = asyncio.run(fetch_latest(None, 5))
@@ -379,13 +381,15 @@ def test_new_version_that_does_not_start_is_rolled_back(tmp_path, monkeypatch):
     assert "did not report its start" in transcript and "relaunch:" in transcript
 
 
-def test_main_reports_its_start_before_importing_flet():
-    """Отметка новой версии — до импорта Flet и под тем же именем, что ждёт
+def test_main_reports_its_start_after_imports_and_before_the_window():
+    """Отметка новой версии — после импортов приложения (новая версия с
+    битым модулем откатывается), до окна и под тем же именем, что ждёт
     установщик прежней версии."""
     from managers.app_updater import UPDATE_ACK_ENV
     source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
     assert f'os.environ.pop("{UPDATE_ACK_ENV}"' in source
-    assert source.index(UPDATE_ACK_ENV) < source.index("import flet")
+    assert (source.index("from app import SaveMediaApp") < source.index(UPDATE_ACK_ENV)
+            < source.index("ft.run("))
 
 
 def test_install_script_is_packaged_next_to_the_updater():
@@ -457,3 +461,7 @@ def test_release_lists_its_checksum_asset():
     rel = app_release(Release(tag="v1.7.0", page_url="p", assets={
         "SaveMedia_win64.zip": "https://h/z", "SaveMedia_win64.zip.sha256": "https://h/z.sha256"}))
     assert rel.hash_url == "https://h/z.sha256"
+    # Без хеша архив не ставится — релиз предлагается страницей, а не установкой.
+    bare = app_release(Release(tag="v1.7.0", page_url="p",
+                               assets={"SaveMedia_win64.zip": "https://h/z"}))
+    assert bare.asset_url == "" and bare.page_url == "p"

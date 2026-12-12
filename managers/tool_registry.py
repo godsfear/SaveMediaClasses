@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import platform
 import re
+from urllib.parse import urlsplit, urlunsplit
 import shutil
 import sys
 from typing import TYPE_CHECKING, Dict
@@ -92,8 +93,9 @@ class YtDlpTool(GitHubReleaseTool):
         # берутся двумя запросами — в минуту выхода релиза они могут
         # разойтись (отказ, повтор помогает); ссылка на конкретный релиз
         # решила бы это, если станет заметно.
-        name = ctx.download_url.rstrip("/").rsplit("/", 1)[-1]
-        sums_url = ctx.download_url.rstrip("/").rsplit("/", 1)[0] + "/SHA2-256SUMS"
+        parts = urlsplit(ctx.download_url)
+        folder, _, name = parts.path.rstrip("/").rpartition("/")
+        sums_url = urlunsplit((parts.scheme, parts.netloc, f"{folder}/SHA2-256SUMS", "", ""))
         sha256 = await expected_sha256(ctx.client, sums_url, name)
         await install_binary(ctx, ctx.download_url, self.primary_binary(ctx.state), sha256)
 

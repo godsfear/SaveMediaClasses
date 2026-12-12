@@ -1,17 +1,5 @@
 import os
 
-# После самообновления установщик прежней версии ждёт отметки «новая версия
-# стартовала» и без неё откатывает обновление (managers/install.ps1). Отметка —
-# первым делом, до импорта Flet: холодный старт под антивирусом бывает долгим.
-# Имя переменной — контракт (managers.app_updater.UPDATE_ACK_ENV).
-_update_ack = os.environ.pop("SAVEMEDIA_UPDATE_ACK", "")
-if _update_ack:
-    try:
-        with open(_update_ack, "w", encoding="utf-8") as _f:
-            _f.write("started")
-    except OSError:
-        pass   # установщик откатит обновление — это лучше, чем не запуститься
-
 import flet as ft
 
 import single_instance
@@ -19,6 +7,19 @@ from app import SaveMediaApp
 from app_logging import configure_logging
 from i18n import Locale
 from paths import AppPaths
+
+# После самообновления установщик прежней версии ждёт отметки «новая версия
+# стартовала» и без неё откатывает обновление (managers/install.ps1). Отметка —
+# сразу после импортов (сломанный модуль новой версии — откат) и до окна:
+# холодный старт под антивирусом бывает долгим, а ждут её до 120 с. Имя
+# переменной — контракт (managers.app_updater.UPDATE_ACK_ENV).
+_update_ack = os.environ.pop("SAVEMEDIA_UPDATE_ACK", "")
+if _update_ack:
+    try:
+        with open(_update_ack, "w", encoding="utf-8") as _f:
+            _f.write("started")
+    except OSError:
+        pass   # установщик откатит обновление — это лучше, чем не запуститься
 
 # Настройка процесса — до Flet: пути определяются один раз, лог пишется с самого
 # начала (иначе падение при старте не оставило бы следов).
