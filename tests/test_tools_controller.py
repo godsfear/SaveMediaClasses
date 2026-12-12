@@ -21,7 +21,8 @@ class FakeTools:
         self.status = ToolsStatus()
         self.calls = []
 
-    async def update_all(self, specs, state, proxy, on_status, on_progress, on_done):
+    async def update_all(self, specs, state, proxy, on_status, on_progress, on_done,
+                         busy=None):
         self.calls.append("update")
         on_status("ffmpeg", "error" if self.had_errors else "ok", "boom")
         on_done(self.had_errors)
@@ -60,7 +61,8 @@ def test_partial_failure_still_rechecks_and_keeps_error_summary():
 
 def test_install_progress_is_throttled():
     class ChunkyTools(FakeTools):
-        async def update_all(self, specs, state, proxy, on_status, on_progress, on_done):
+        async def update_all(self, specs, state, proxy, on_status, on_progress, on_done,
+                         busy=None):
             for i in range(1, 6001):                 # ~100 МБ чанками по 16 КБ
                 on_progress(i / 6000)
             on_done(False)

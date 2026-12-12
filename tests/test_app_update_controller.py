@@ -61,11 +61,64 @@ def test_source_run_offers_release_page_instead_of_install(monkeypatch):
     assert ctrl.view.action == "open_page" and ctrl.view.page_url == "https://page"
 
 
-def test_install_waits_for_running_downloads(monkeypatch):
-    ctrl, views, _ = _controller(monkeypatch, _release("1.3.0"), running=True)
+def _stub_install(monkeypatch, ctrl, *, hold=None):
+    """download_release/start_install/exit_app — подставные; hold — Event,
+    которого ждёт скачивание (имитация долгой загрузки)."""
+    calls = {"download": 0, "installed": [], "exited": 0}
+
+    async def download(*args):
+        calls["download"] += 1
+        if hold is not None:
+            await hold.wait()
+        return "new-dir"
+
+    async def start_install(new_dir, app_dir, marker):
+        calls["installed"].append(str(new_dir))
+
+    async def exit_app():
+        calls["exited"] += 1
+
+    monkeypatch.setattr(module, "download_release", download)
+    monkeypatch.setattr(module, "start_install", start_install)
+    ctrl._exit_app = exit_app
+    ctrl._paths = SimpleNamespace(app_dir="app", update_marker="marker")
+    return calls
+
+
+def test_downloads_started_during_update_download_are_not_interrupted(monkeypatch):
+    """Загрузку начали, пока скачивалось обновление: установка ждёт кнопки
+    «Установить сейчас», приложение не закрывается."""
+    running = {"value": False}
+    ctrl, views, _ = _controller(monkeypatch, _release("1.3.0"))
+    ctrl._downloads = SimpleNamespace(has_running_processes=lambda: running["value"])
+    calls = _stub_install(monkeypatch, ctrl)
+    running["value"] = True                       # загрузка началась во время скачивания
     asyncio.run(ctrl.check())
     asyncio.run(ctrl.install())
-    assert views[-1].message.key == "update_busy"
+    assert calls["installed"] == [] and calls["exited"] == 0
+    assert ctrl.view.action == "ready" and views[-1].message.key == "update_ready_busy"
+    assert ctrl.needs_confirmation
+
+    asyncio.run(ctrl.install_now())               # пользователь подтвердил в UI
+    assert calls["installed"] == ["new-dir"] and calls["exited"] == 1
+
+
+def test_double_click_downloads_update_once(monkeypatch):
+    ctrl, _views, _ = _controller(monkeypatch, _release("1.3.0"))
+
+    async def scenario():
+        hold = asyncio.Event()
+        calls = _stub_install(monkeypatch, ctrl, hold=hold)
+        first = asyncio.ensure_future(ctrl.install())
+        await asyncio.sleep(0)
+        await ctrl.install()                      # второй клик, пока идёт первый
+        hold.set()
+        await first
+        return calls
+
+    asyncio.run(ctrl.check())
+    calls = asyncio.run(scenario())
+    assert calls["download"] == 1 and calls["installed"] == ["new-dir"]
 
 
 def test_install_downloads_shows_progress_and_exits(monkeypatch):
@@ -89,7 +142,7 @@ def test_install_downloads_shows_progress_and_exits(monkeypatch):
     asyncio.run(ctrl.check())
     asyncio.run(ctrl.install())
     assert any(v.progress_visible and v.progress == 0.5 for v in views)
-    assert installed == ["new-dir"] and exited == [True]
+    assert [str(d) for d in installed] == ["new-dir"] and exited == [True]
 
 
 def test_failed_install_reports_error_and_hides_progress(monkeypatch):

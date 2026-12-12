@@ -369,6 +369,9 @@ class NavigationController(I18nTarget):
             elif v.action == "open_page":
                 btn.content = s.fmt("update_open_page", version=v.version)
                 btn.on_click, btn.url = None, v.page_url
+            elif v.action == "ready":
+                btn.content = s.update_install_now
+                btn.on_click = self._confirm_install_now
             else:
                 btn.content, btn.on_click = s.update_check, self._app_update.check
             message = s.fmt(v.message.key, **dict(v.message.params)) if v.message else ""
@@ -384,6 +387,27 @@ class NavigationController(I18nTarget):
                           ft.Container(content=text, height=18),
                           ft.Container(content=bar, height=4)],
                          spacing=2, tight=True)
+
+    def _confirm_install_now(self, _=None) -> None:
+        """Скачанное обновление: если идут загрузки — спросить (установщик
+        закроет приложение и прервёт их), иначе ставить сразу."""
+        if not self._app_update.needs_confirmation:
+            self._page.run_task(self._app_update.install_now)
+            return
+        s = Locale.load(self._svc.state.language)
+
+        def confirm(_e) -> None:
+            self._page.pop_dialog()
+            self._page.run_task(self._app_update.install_now)
+
+        self._page.show_dialog(ft.AlertDialog(
+            modal=True,
+            bgcolor=hex_to_flet(self._svc.state.theme.card_color),
+            title=ft.Text(s.update_install_now),
+            content=ft.Text(s.update_install_now_confirm, width=420),
+            actions=[ft.TextButton(s.btn_cancel, on_click=lambda e: self._page.pop_dialog()),
+                     ft.TextButton(s.update_install_now, on_click=confirm)],
+        ))
 
     def _close_dlg(self, dlg: ft.AlertDialog) -> None:
         self._page.pop_dialog()

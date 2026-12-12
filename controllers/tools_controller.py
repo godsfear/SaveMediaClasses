@@ -39,6 +39,7 @@ _INSTALL_STATUS = {
     "ok":          ("tool_update_ok",          "ok"),
     "manual":      ("tool_update_manual",      "warning"),
     "error":       ("tool_update_error",       "error"),
+    "busy":        ("tool_update_busy",        "warning"),
 }
 
 
@@ -174,9 +175,10 @@ class ToolsController:
         self._publish(mode="updating", message=Msg.of("status_prep", "ok"),
                       progress=0.0, progress_visible=True)
 
-        result: dict[str, Any] = {"had_errors": False, "critical": ""}
+        result: dict[str, Any] = {"had_errors": False, "critical": "", "postponed": False}
 
         def on_status(tool_name: str, code: str, detail: str) -> None:
+            result["postponed"] = result["postponed"] or code == "busy"
             key, severity = _INSTALL_STATUS.get(code, _INSTALL_STATUS["error"])
             status = Msg.of(key, severity, hint=detail, detail=detail)
             # Статус — у каждого бинарника инструмента (ffmpeg и ffprobe ставятся
@@ -201,6 +203,7 @@ class ToolsController:
             on_status=on_status,
             on_progress=on_progress,
             on_done=on_done,
+            busy=self._downloads.has_running_processes,
         )
 
         # Перепроверка ВСЕГДА: даже при частичной ошибке поставленные инструменты
@@ -212,5 +215,8 @@ class ToolsController:
             self._publish(message=Msg.of("status_critical", "error", err=result["critical"]))
         elif result["had_errors"]:
             self._publish(message=Msg.of("status_done_errors", "error"))
+        elif result["postponed"]:
+            # Часть инструментов не заменена: начались загрузки.
+            self._publish(message=Msg.of("update_busy", "warning"))
         else:
             self._publish(message=Msg.of("status_done_ok", "ok"))

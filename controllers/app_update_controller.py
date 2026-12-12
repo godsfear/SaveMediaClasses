@@ -9,6 +9,7 @@ AppUpdateController — обновление самого SaveMedia: прове�
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Awaitable, Callable
 
 from app_logging import get_logger
@@ -31,7 +32,8 @@ if TYPE_CHECKING:
 @dataclass(frozen=True)
 class AppUpdateState:
     """action: "check" | "install" (vX скачивается и ставится) | "open_page"
-    (запуск из исходников или папка только на чтение — вручную со страницы)."""
+    (запуск из исходников или папка только на чтение — вручную со страницы) |
+    "ready" (vX скачан, но идут загрузки — «Установить сейчас» по кнопке)."""
     action:   str = "check"
     version:  str = ""
     page_url: str = ""
@@ -57,6 +59,11 @@ class AppUpdateController:
         self._throttle  = ProgressThrottle()
         self._view      = AppUpdateState()
         self.version    = current_version(paths)
+        # Операция идёт — повторный клик игнорируется (ставится синхронно, до
+        # первого await: двойной клик не начнёт два скачивания в одну папку).
+        self._busy      = False
+        # Скачанный, но не установленный релиз: идут загрузки (см. install).
+        self._ready_dir: Path | None = None
         # Слушатель смены состояния (диалог About, пока открыт).
         self.on_change: Callable[[AppUpdateState], None] | None = None
 
@@ -71,6 +78,8 @@ class AppUpdateController:
         if rel and is_newer(self.version, rel.version):
             version, page_url = rel.version, rel.page_url
             action = "install" if rel.asset_url and can_self_update(self._paths) else "open_page"
+            if action == "install" and self._ready_dir is not None:
+                action = "ready"
         self._view = AppUpdateState(action, version, page_url, message, busy,
                                     0.0, progress_visible)
         if self.on_change is not None:
@@ -95,29 +104,68 @@ class AppUpdateController:
                 s.fmt("update_available", version=self._view.version), "warning"))
 
     async def check(self, _=None) -> None:
-        self._publish(Msg.of("update_checking"), busy=True)
-        try:
-            await self._fetch()
-        except Exception:
-            self._log.warning("App update check failed", exc_info=True)
-            self._publish(Msg.of("update_check_failed"))
+        if self._busy:
             return
-        newer = self._release is not None and is_newer(self.version, self._release.version)
-        self._publish(None if newer else Msg.of("update_latest"))
+        self._busy = True
+        try:
+            self._publish(Msg.of("update_checking"), busy=True)
+            try:
+                await self._fetch()
+            except Exception:
+                self._log.warning("App update check failed", exc_info=True)
+                self._publish(Msg.of("update_check_failed"))
+                return
+            newer = self._release is not None and is_newer(self.version, self._release.version)
+            self._publish(None if newer else Msg.of("update_latest"))
+        finally:
+            self._busy = False
+
+    @property
+    def needs_confirmation(self) -> bool:
+        """Установка сейчас прервёт загрузки или раздачи — спросить пользователя."""
+        return self._downloads.has_running_processes()
 
     async def install(self, _=None) -> None:
-        # Перезапуск прервал бы загрузки и раздачи (aria2c держит файлы) —
-        # пусть сначала завершатся.
-        if self._downloads.has_running_processes():
-            self._publish(Msg.of("update_busy"))
+        """Скачать релиз и установить. Загрузки, идущие ПОСЛЕ скачивания (их
+        могли начать, пока оно шло), не обрываются: релиз ждёт кнопки
+        «Установить сейчас» (install_now) — установщик закрывает приложение."""
+        if self._busy:
             return
-        self._throttle.reset()
-        self._publish(Msg.of("update_downloading"), busy=True, progress_visible=True)
+        self._busy = True
         try:
-            new_dir = await download_release(self._release, self._state.effective_proxy(),
-                                             self._state.timeouts.tool_download,
-                                             self._on_progress)
-            await start_install(new_dir, self._paths.app_dir, self._paths.update_marker)
+            self._throttle.reset()
+            self._publish(Msg.of("update_downloading"), busy=True, progress_visible=True)
+            try:
+                new_dir = await download_release(self._release, self._state.effective_proxy(),
+                                                 self._state.timeouts.tool_download,
+                                                 self._on_progress)
+            except Exception as err:
+                self._log.exception("App update download failed")
+                self._publish(Msg.of("update_failed", detail=str(err)))
+                return
+            self._ready_dir = Path(new_dir)
+            if self._downloads.has_running_processes():
+                self._publish(Msg.of("update_ready_busy"))
+                return
+            await self._install_ready()
+        finally:
+            self._busy = False
+
+    async def install_now(self, _=None) -> None:
+        """Установить уже скачанный релиз; загрузки прерываются (подтверждение
+        — на стороне UI, см. needs_confirmation)."""
+        if self._busy or self._ready_dir is None:
+            return
+        self._busy = True
+        try:
+            await self._install_ready()
+        finally:
+            self._busy = False
+
+    async def _install_ready(self) -> None:
+        self._publish(Msg.of("update_installing"), busy=True)
+        try:
+            await start_install(self._ready_dir, self._paths.app_dir, self._paths.update_marker)
         except InstallerNotStarted:
             self._log.error("Update installer did not start")
             self._publish(Msg.of("update_installer_blocked"))

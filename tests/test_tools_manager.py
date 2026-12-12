@@ -236,3 +236,36 @@ def test_update_installs_missing_tool_and_prefers_its_managed_copies(tmp_path):
                                    on_done=lambda *a, **kw: done.append(a)))
     assert installed == [""] and statuses == ["downloading", "ok"]
     assert resolver.overrides == {"fake", "fake-probe"}
+
+
+def test_tool_replacement_waits_while_downloads_run(tmp_path):
+    """Загрузку начали, пока ставились предыдущие инструменты: замену
+    следующего откладываем (статус "busy"), а не ломаем работающий процесс."""
+    installed = []
+
+    class Tool(FakeTool):
+        def __init__(self, name):
+            super().__init__(remote="1.2.3")
+            self.name = name
+
+        def default_config(self) -> ToolConfig:
+            return ToolConfig(binaries={self.name: BinaryDef(filename=self.name,
+                                                             is_primary=True)})
+
+        async def install(self, ctx) -> None:
+            installed.append(self.name)
+
+    first, second = Tool("first"), Tool("second")
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), StubResolver(""))
+    state = AppState(tools={t.name: t.default_config() for t in (first, second)})
+    asyncio.run(manager.check_all([first, second], state, None,
+                                  on_local_version=lambda *a: None,
+                                  on_remote_done=lambda *a: None))
+    statuses = []
+    asyncio.run(manager.update_all([first, second], state, None,
+                                   on_status=lambda name, code, _d: statuses.append((name, code)),
+                                   on_progress=lambda pct: None,
+                                   on_done=lambda *a, **kw: None,
+                                   busy=lambda: bool(installed)))   # «загрузка» после первого
+    assert installed == ["first"]
+    assert ("second", "busy") in statuses and ("second", "downloading") not in statuses

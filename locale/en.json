@@ -151,6 +151,10 @@
     "update_failed_title": "Update",
     "update_install_failed": "The update was not installed (code {code}); the previous files were put back. Details are in the log:\n{log}\n\nIf the app misbehaves, download the release from GitHub and unpack it manually.",
     "update_installer_blocked": "The update installer did not start (it may have been blocked by antivirus or a security policy). The app is still open — download the release from GitHub and unpack it manually.",
+    "update_ready_busy": "The update is downloaded. Downloads are running — install it when they finish.",
+    "update_installing": "Installing…",
+    "update_install_now": "Install now",
+    "update_install_now_confirm": "Downloads and seeding will be interrupted (unfinished ones can be resumed from History). Install the update now?",
     "close_confirm_title": "Downloads are running",
     "close_confirm_text": "Closing stops all downloads and seeding. Unfinished downloads can be resumed from History.",
     "btn_exit_anyway": "Close anyway",
@@ -225,5 +229,6 @@
     "tool_update_downloading": "downloading...",
     "tool_update_ok": "updated successfully",
     "tool_update_error": "error: {detail}",
+    "tool_update_busy": "waiting for downloads to finish",
     "tool_update_manual": "install manually: {hint}"
 }

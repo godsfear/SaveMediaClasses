@@ -138,6 +138,7 @@ class Strings:
     tool_update_downloading: str = ""  # "downloading..."
     tool_update_ok:          str = ""  # "updated successfully"
     tool_update_error:       str = ""  # "error: {detail}"
+    tool_update_busy:        str = ""  # "waiting for downloads to finish"
     tool_update_manual:      str = ""  # "install manually: {hint}" (non-Windows ffmpeg)
 
     # Загрузки — финальные сообщения в карточке
@@ -248,6 +249,10 @@ class Strings:
     already_running:      str = ""
     close_confirm_title:  str = ""
     update_installer_blocked: str = ""
+    update_ready_busy:        str = ""
+    update_installing:        str = ""
+    update_install_now:       str = ""
+    update_install_now_confirm: str = ""
     update_failed_title:  str = ""
     update_install_failed: str = ""  # {code}, {log}
     close_confirm_text:   str = ""

@@ -331,8 +331,11 @@ class ToolsManager:
         on_status:   OnToolStatus,
         on_progress: OnProgress,
         on_done:     OnDone,
+        busy:        Callable[[], bool] | None = None,
     ) -> None:
-        """Установить/обновить инструменты, помеченные needs_update в последней check_all()."""
+        """Установить/обновить инструменты, помеченные needs_update в последней check_all().
+        busy() — идут загрузки: замену бинарника под работающим процессом
+        откладываем (статус "busy"), остальные инструменты продолжают."""
         had_errors = False
         try:
             self._resolver.configure(state.tooling.detectors)
@@ -343,6 +346,10 @@ class ToolsManager:
                                          follow_redirects=True) as client:
                 for spec in specs:
                     if not self._status.needs_update.get(spec.name):
+                        continue
+                    # Загрузку могли начать, пока ставились предыдущие инструменты.
+                    if busy is not None and busy():
+                        on_status(spec.name, "busy", "")
                         continue
 
                     on_status(spec.name, "downloading", "")
