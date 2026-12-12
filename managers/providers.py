@@ -25,6 +25,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
@@ -970,9 +971,10 @@ class Aria2cProvider(SubprocessProvider):
             try:
                 await asyncio.to_thread(self._move_to_final, attempt)
             except Exception:
+                # Ошибка ОС, а не код выхода: aria2c всё скачал, в истории —
+                # «Ошибка ОС: …», а не «Exit code 1» с его успешным выводом (R132).
                 get_logger(self.SOURCE_NAME).exception("Failed to move from .part to download dir")
-                on_finish(1)
-                return
+                raise
 
         on_finish(rc)
 
@@ -1005,20 +1007,46 @@ class Aria2cProvider(SubprocessProvider):
         # остаётся там до ручной очистки. Отчёта нет — переносится всё.
         reported = _top_items(attempt.temp_dir, attempt.results)
         if reported:
-            names = [n for n in names if os.path.normcase(n) in reported]
+            chosen = [n for n in names if os.path.normcase(n) in reported]
+            if chosen:
+                names = chosen
+            else:
+                # Отчёт не совпал ни с чем — переносим всё, как без отчёта:
+                # иначе итог остался бы в .part «завершённым» без пути.
+                get_logger("aria2c").warning("aria2c result %s matches nothing in %s",
+                                             attempt.results, attempt.temp_dir)
         target = attempt.final_dir
-        if any(os.path.exists(os.path.join(target, n)) for n in names):
+        free = names and any(os.path.exists(os.path.join(target, n)) for n in names)
+        if free:
             first = os.path.join(attempt.temp_dir, names[0])
             base = names[0] if os.path.isdir(first) else os.path.splitext(names[0])[0]
             target = _free_dir(os.path.join(attempt.final_dir, base))
         os.makedirs(target, exist_ok=True)
-        moved: list[str] = []
-        for name in names:
-            dst = os.path.join(target, name)
-            shutil.move(os.path.join(attempt.temp_dir, name), dst)
-            moved.append(dst)
+        # .part — внутри папки загрузки (_part_dirname), тот же том: перенос —
+        # переименование. Занятый файл (антивирус, плеер) — повторы; не вышло —
+        # перенесённое возвращается в .part (shutil.move копировал бы всю папку
+        # и оставлял остаток в .part — R132), ошибка поднимается.
+        moved: list[tuple[str, str]] = []
+        try:
+            for name in names:
+                src, dst = os.path.join(attempt.temp_dir, name), os.path.join(target, name)
+                _replace_retrying(src, dst)
+                moved.append((src, dst))
+        except OSError:
+            for src, dst in reversed(moved):
+                try:
+                    os.replace(dst, src)
+                except OSError:
+                    get_logger("aria2c").warning("Failed to return %s to %s", dst, src,
+                                                 exc_info=True)
+            if free:
+                try:
+                    os.rmdir(target)        # своя «name (N)» — только если пуста
+                except OSError:
+                    pass
+            raise
         # Один файл/папка торрента → это и есть результат; несколько — папка.
-        attempt.final_path = moved[0] if len(moved) == 1 else (target if moved else "")
+        attempt.final_path = (moved[0][1] if len(moved) == 1 else (target if moved else ""))
         leftovers = [n for n in os.listdir(attempt.temp_dir) if not n.endswith(".aria2")]
         if leftovers:
             return          # остатки прежних попыток — до ручной очистки
@@ -1525,14 +1553,30 @@ def _remove_new_empty(root: str, before: set[str]) -> None:
 
 
 def _top_items(root: str, paths: list[str]) -> set[str]:
-    """Верхние элементы путей под root (без учёта регистра) — что переносить."""
-    base = os.path.normcase(os.path.normpath(root))
+    """Верхние элементы путей под root (без учёта регистра) — что переносить.
+    abspath (GetFullPathNameW) снимает конечные точки и пробелы так же, как
+    Windows при создании файла: aria2c сообщает «report.», на диске — «report»
+    (R128)."""
+    base = os.path.normcase(os.path.abspath(root))
     tops: set[str] = set()
     for path in paths:
-        full = os.path.normcase(os.path.normpath(path))
+        full = os.path.normcase(os.path.abspath(path))
         if full.startswith(base + os.sep):
             tops.add(full[len(base) + 1:].split(os.sep, 1)[0])
     return tops
+
+
+def _replace_retrying(src: str, dst: str, attempts: int = 3, pause: float = 0.2) -> None:
+    """os.replace с повторами на «доступ запрещён / файл занят» (WinError 5,
+    32): антивирус или плеер ненадолго держат только что скачанный файл."""
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as err:
+            if attempt + 1 == attempts or getattr(err, "winerror", None) not in (5, 32):
+                raise
+            time.sleep(pause)
 
 
 def _is_local(url: str) -> bool:

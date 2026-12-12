@@ -365,6 +365,8 @@ class DownloadManager:
                 self._finalize(task, SeedStoppedEvent(task_id=task.task_id,
                                                       error=f"OS error: {err}"))
                 return
+            if task.paused:
+                return   # пауза во время сбоя (переноса результата) — ждём resume()
             self._finalize(task, DownloadCompletedEvent(
                 task_id=task.task_id, success=False,
                 message=f"OS error: {err}", error_detail=str(err),

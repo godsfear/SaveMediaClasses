@@ -1265,3 +1265,92 @@ def test_seed_check_keeps_metadata_fetched_on_another_drive(tmp_path, monkeypatc
                          seed=True)
     saved = asyncio.run(provider._seed_torrent("aria2c.exe", s, infohash))
     assert saved == str(torrents / f"{infohash}.torrent") and os.path.isfile(saved)
+
+
+# ── Итог загрузки aria2c (план 6, шаг 14.2) ───────────────────────────────────
+
+@pytest.mark.parametrize("reported, on_disk", [
+    ("report.", "report"),
+    ("report. ", "report"),
+    (os.path.join("Name.", "file.bin"), "Name"),
+], ids=["trailing-dot", "trailing-dot-space", "folder-with-dot"])
+def test_reported_name_is_matched_the_way_windows_creates_it(paths, tmp_path, reported, on_disk):
+    """R128: Windows снимает конечные точки и пробелы — сверка с отчётом тоже."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("https://ex.com/get", download_path=str(tmp_path)))
+    os.makedirs(job.temp_dir)
+    target = os.path.join(job.temp_dir, on_disk)
+    if os.sep in reported:
+        os.makedirs(target)
+        open(os.path.join(target, "file.bin"), "wb").write(b"x")
+    else:
+        open(target, "wb").write(b"x")
+    p.observe_line(job, _results_line(os.path.join(job.temp_dir, reported)))
+    Aria2cProvider._move_to_final(job)
+    assert sorted(os.listdir(tmp_path)) == [on_disk]
+    assert job.final_path == os.path.join(str(tmp_path), on_disk)
+
+
+def test_report_matching_nothing_moves_everything(paths, tmp_path):
+    """Отчёт есть, но ни один путь не совпал — переносится всё (как без отчёта):
+    итог не остаётся в .part «завершённым» без пути."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("https://ex.com/get", download_path=str(tmp_path)))
+    os.makedirs(job.temp_dir)
+    open(os.path.join(job.temp_dir, "real.bin"), "wb").write(b"x")
+    p.observe_line(job, _results_line(os.path.join(job.temp_dir, "other.bin")))
+    Aria2cProvider._move_to_final(job)
+    assert sorted(os.listdir(tmp_path)) == ["real.bin"]
+    assert job.final_path == os.path.join(str(tmp_path), "real.bin")
+
+
+def test_locked_file_during_the_move_leaves_the_result_in_part(paths, tmp_path, monkeypatch):
+    """R132: второй элемент не переносится (файл занят — WinError 32 на всех
+    повторах): первый возвращается в .part, в папке загрузки нет следов,
+    ошибка поднимается (в историю — «Ошибка ОС»), .part цел для повтора."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("https://ex.com/get", download_path=str(tmp_path)))
+    os.makedirs(os.path.join(job.temp_dir, "Album"))
+    open(os.path.join(job.temp_dir, "Album", "a.flac"), "wb").write(b"a")
+    open(os.path.join(job.temp_dir, "cover.jpg"), "wb").write(b"c")
+    real_replace = os.replace
+    monkeypatch.setattr(providers_module.time, "sleep", lambda s: None, raising=False)
+
+    def replace(src, dst, *args, **kwargs):
+        if os.path.basename(str(src)) == "cover.jpg":
+            raise PermissionError(13, "Процесс не может получить доступ к файлу", str(src),
+                                  32)
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    with pytest.raises(OSError):
+        Aria2cProvider._move_to_final(job)
+    assert sorted(os.listdir(tmp_path)) == [".part"]
+    assert sorted(os.listdir(job.temp_dir)) == ["Album", "cover.jpg"]
+    assert os.listdir(os.path.join(job.temp_dir, "Album")) == ["a.flac"]
+
+
+def test_failed_move_is_raised_from_the_attempt_not_reported_as_exit_code(paths, tmp_path,
+                                                                          monkeypatch):
+    """R132: aria2c вышел с 0, перенос упал — исключение (DownloadManager пишет
+    «OS error: …»), а не on_finish(1) с успешным выводом aria2c."""
+    s = snap("https://ex.com/file.bin", download_path=str(tmp_path))
+    job_dir = []
+
+    def write_result(argv):
+        part = next(a.split("=", 1)[1] for a in argv if a.startswith("--dir="))
+        os.makedirs(part, exist_ok=True)
+        open(os.path.join(part, "file.bin"), "wb").write(b"x")
+        job_dir.append(part)
+
+    def locked(_attempt):
+        raise PermissionError(13, "Процесс не может получить доступ к файлу", "x", 32)
+
+    _fake_spawn(monkeypatch, b"", on_spawn=write_result)
+    monkeypatch.setattr(Aria2cProvider, "_move_to_final", staticmethod(locked))
+    provider = Aria2cProvider(paths, FakeResolver())
+    job = provider.build_command("aria2c.exe", s)
+    codes = []
+    with pytest.raises(OSError):
+        asyncio.run(provider.run(job, lambda line: None, codes.append))
+    assert codes == []

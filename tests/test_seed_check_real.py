@@ -145,3 +145,45 @@ def test_magnet_download_keeps_its_metadata_out_of_the_result(tmp_path):
     assert codes == [0] and job.results          # «Download Results» разобран
     assert sorted(os.listdir(dl)) == ["clip.bin"]
     assert os.path.isfile(torrents / f"{t.btih}.torrent")
+
+
+def test_http_file_whose_name_ends_with_a_dot_reaches_the_download_folder(tmp_path):
+    """R128 (план 6, шаг 14.2): aria2c сообщает путь «report.», Windows
+    создаёт «report» — файл переносится из .part, итог — он."""
+    import http.server
+    import threading
+
+    body = os.urandom(5000)
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Disposition", 'attachment; filename="report."')
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        dl = tmp_path / "dl"
+        provider = aria2_provider(torrents_dir=str(tmp_path / "torrents"))
+        snap = seed_snapshot(f"http://127.0.0.1:{server.server_port}/get", str(dl))
+        snap = dataclasses.replace(snap, seed=False)
+        job = provider.build_command(provider.resolve_exe(), snap)
+        codes = []
+        asyncio.run(provider.run(job, lambda line: provider.observe_line(job, line),
+                                 codes.append))
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert codes == [0] and job.results
+    assert sorted(os.listdir(dl)) == ["report"]
+    assert job.final_path == str(dl / "report")
+    with open(dl / "report", "rb") as f:
+        assert f.read() == body

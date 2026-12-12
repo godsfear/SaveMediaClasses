@@ -700,3 +700,49 @@ def test_resumed_attempt_starts_with_an_empty_output_tail():
         assert list(task._tail) == []
 
     asyncio.run(scenario())
+
+
+# ── Сбой переноса результата (план 6, шаг 14.2) ───────────────────────────────
+
+class _MoveFails(FakeProvider):
+    """«Процесс» вышел успешно, перенос результата упал (файл занят)."""
+
+    async def run(self, attempt, on_line, on_finish):
+        await self.release.wait()
+        raise PermissionError(13, "Процесс не может получить доступ к файлу", "C:/dl/x", 32)
+
+
+def test_failed_move_of_the_result_is_an_os_error_not_an_exit_code():
+    """R132: в историю — «OS error: …» (переводится), а не «Exit code 1» с
+    успешным выводом инструмента."""
+    async def scenario():
+        bus = EventBus()
+        done = _collect(bus, DownloadCompletedEvent)
+        provider = _MoveFails()
+        dm = make_live_dm({"fake": provider}, bus)
+        dm.add(_snap())
+        await _tick()
+        provider.release.set()
+        await _tick()
+        assert len(done) == 1 and not done[0].success
+        assert done[0].message.startswith("OS error: ")
+
+    asyncio.run(scenario())
+
+
+def test_pause_during_a_failed_move_waits_for_resume():
+    """Пауза, нажатая, пока шёл перенос, который упал: задача ждёт
+    «продолжить» (как при коде ≠ 0), а не финализируется ошибкой."""
+    async def scenario():
+        bus = EventBus()
+        done = _collect(bus, DownloadCompletedEvent, DownloadCancelledEvent)
+        provider = _MoveFails()
+        dm = make_live_dm({"fake": provider}, bus)
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)
+        provider.release.set()
+        await _tick()
+        assert done == [] and dm.is_paused(task_id)
+
+    asyncio.run(scenario())
