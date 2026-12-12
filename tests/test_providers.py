@@ -1026,3 +1026,30 @@ def test_aria2_temp_folder_is_recreated_if_a_neighbour_removed_part(paths, tmp_p
     job = p.build_command("aria2c.exe", snap("https://ex.com/f.zip", download_path=str(tmp_path)))
     asyncio.run(p._prepare(job))
     assert os.path.isdir(job.temp_dir) and calls.count(job.temp_dir) == 2
+
+
+# ── Характеризация неизменного (план 5, шаг 13.0) ─────────────────────────────
+
+def test_plain_http_download_command_is_unchanged(paths):
+    """Обычная http-загрузка aria2c: флаги по умолчанию, временная папка и
+    ссылка — без --gid, проверки хешей и сохранения метаданных."""
+    from config import DEFAULT_ARIA2_ARGS
+    p = Aria2cProvider(paths)
+    url = "https://ex.com/f.zip"
+    s = snap(url, download_path="C:/dl")
+    job = p.build_command("aria2c.exe", s)
+    assert job.argv == ["aria2c.exe", "--no-conf=true", *DEFAULT_ARIA2_ARGS.split(),
+                        f"--dir={p.temp_dir_for(s)}", url]
+    assert (job.first_phase_gid, job.keep_torrent) == ("", "")
+
+
+def test_single_attempt_result_is_moved_whole(paths, tmp_path):
+    """Итог одной попытки (файл и папка торрента) целиком уходит из .part в
+    папку загрузки; временная папка убирается."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("C:/t/a.torrent", download_path=str(tmp_path)))
+    os.makedirs(os.path.join(job.temp_dir, "Album"))
+    open(os.path.join(job.temp_dir, "Album", "a.flac"), "wb").write(b"a")
+    Aria2cProvider._move_to_final(job)
+    assert sorted(os.listdir(tmp_path)) == ["Album"]
+    assert job.final_path == os.path.join(str(tmp_path), "Album")

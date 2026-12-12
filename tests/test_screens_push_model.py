@@ -534,3 +534,17 @@ def test_download_anyway_keeps_links_added_while_the_dialog_was_open(svc, monkey
     screen._handle_outcome(svc.downloads.start_anyway("https://a/x.zip", "auto"),
                            "https://a/x.zip")
     assert screen.url_input.value == "https://b/y.zip"
+
+
+def test_open_log_button_opens_the_log_file(svc, monkeypatch):
+    """Характеризация перед шагом 13.2: «Открыть лог» открывает файл журнала
+    (у него расширение .log)."""
+    import screens.main_screen as main_module
+    opened, tasks = [], []
+    monkeypatch.setattr(main_module, "open_path", lambda *a, **k: opened.append((a, k)))
+    screen = _main(svc)
+    screen._page.run_task = lambda fn, *args: tasks.append((fn, args))
+    screen._log_btn.on_click(None)
+    fn, args = tasks.pop()
+    args[0](*args[1:])
+    assert opened and opened[0][0][0] == screen._log_file

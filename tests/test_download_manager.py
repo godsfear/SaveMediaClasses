@@ -612,3 +612,28 @@ def test_pause_or_cancel_while_the_folder_is_created_starts_no_process(monkeypat
         assert len(cancelled) == (action == "cancel")
 
     asyncio.run(scenario())
+
+
+def test_queued_tasks_start_in_the_order_they_were_added():
+    """Характеризация перед шагом 13.1: без отмен очередь слотов — по
+    порядку добавления."""
+    async def scenario():
+        providers = {key: FakeProvider() for key in ("a", "b", "c")}
+        order = []
+        for key, provider in providers.items():
+            real = provider.run
+
+            async def run(attempt, on_line, on_finish, _real=real, _key=key):
+                order.append(_key)
+                await _real(attempt, on_line, on_finish)
+            provider.run = run
+        dm = make_live_dm(providers, EventBus(), limit=1)
+        for key in ("a", "b", "c"):
+            dm.add(_snap(f"https://ex.com/{key}.zip"), provider_key=key)
+        for provider in providers.values():
+            await _tick()
+            provider.release.set()
+            await _tick()
+        return order
+
+    assert asyncio.run(scenario()) == ["a", "b", "c"]
