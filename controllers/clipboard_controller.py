@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import flet as ft
 
@@ -83,11 +83,15 @@ def clipboard_file_paths() -> list[str]:
 
 class ClipboardController:
 
-    def __init__(self, page: ft.Page, svc: "Services") -> None:
+    def __init__(self, page: ft.Page, svc: "Services", clipboard: Any = None) -> None:
+        """clipboard — сервис буфера обмена (в тестах — подставной); по
+        умолчанию создаётся в run()."""
         self._page    = page
         self._svc     = svc
         self._log     = get_logger("app")
         self._stopped = False
+        self._clipboard = clipboard
+        self._poll_failed = False
         svc.bus.on(AppClosingEvent, lambda _e: self._stop())
 
     def _stop(self) -> None:
@@ -103,12 +107,18 @@ class ClipboardController:
         last_text:   str | None = None
         last_files:  tuple      = ()
         was_enabled: bool       = False
+        if self._clipboard is None:
+            # Один сервис на всё время работы: page.clipboard создавал новый на
+            # каждый опрос (Flet снимает лишние лишь после UI-событий — в простое
+            # они копились) и уйдёт во Flet 0.90. Создаётся здесь: run_task задаёт
+            # контекст страницы, без него сервис молча не регистрируется.
+            self._clipboard = ft.Clipboard()
 
         while not self._stopped:
             try:
                 enabled = self._svc.state.clipboard_watch
                 if enabled:
-                    text  = safe_str(await self._page.clipboard.get())
+                    text  = safe_str(await self._clipboard.get())
                     files = tuple(clipboard_file_paths())
                     if not was_enabled:
                         # Только что включили: запомнить как базу, не обрабатывать.
@@ -130,6 +140,12 @@ class ClipboardController:
                 was_enabled = enabled
             except Exception:
                 # Буфер бывает занят другим процессом / содержит не-текст —
-                # это не ошибка приложения, просто пропускаем тик.
-                self._log.debug("Clipboard poll failed", exc_info=True)
+                # это не ошибка приложения, просто пропускаем тик. Первый сбой —
+                # warning: если сервис не работает вовсе, слежение не должно
+                # умереть молча.
+                if not self._poll_failed:
+                    self._poll_failed = True
+                    self._log.warning("Clipboard poll failed", exc_info=True)
+                else:
+                    self._log.debug("Clipboard poll failed", exc_info=True)
             await asyncio.sleep(CLIPBOARD_POLL_SECONDS)
