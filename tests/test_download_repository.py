@@ -1,6 +1,7 @@
 """Тесты DownloadRepository: запись через события шины, error_output, миграции."""
 
 import json
+import os
 import sqlite3
 
 import pytest
@@ -214,3 +215,56 @@ def test_new_metadata_is_saved_trimmed(repo, bus):
     _start(bus)
     repo.save_meta("t1", {"title": "A", "formats": [1, 2, 3], "_is_playlist": True})
     assert repo.get_history()[0].meta == {"title": "A", "_is_playlist": True}
+
+
+# ── Повреждённая база (план 3, шаг 7.7) ──────────────────────────────────────
+
+def test_corrupt_history_is_set_aside_and_a_new_one_works(tmp_path, bus):
+    db = tmp_path / "savemedia.db"
+    db.write_bytes(b"this is not a database" * 100)
+    (tmp_path / "savemedia.db-wal").write_bytes(b"old wal")
+
+    repo = DownloadRepository(db_path=str(db), bus=bus)
+    _start(bus, "t1", "https://x")
+
+    assert repo.get("t1") is not None                        # новая база работает
+    kind, detail = repo.load_issue
+    assert kind == "history_reset" and "corrupt" in detail
+    assert os.path.exists(detail)                             # отложена рядом
+    assert not (tmp_path / "savemedia.db-wal").exists()      # WAL не накатится на новую
+
+
+def test_corrupt_history_that_cannot_be_moved_uses_a_session_database(
+        tmp_path, bus, monkeypatch):
+    import managers.download_repository as module
+    db = tmp_path / "savemedia.db"
+    db.write_bytes(b"garbage" * 100)
+
+    def refuse(src, dst):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(module.os, "replace", refuse)
+    repo = DownloadRepository(db_path=str(db), bus=bus)
+    _start(bus, "t1", "https://x")
+
+    assert repo.get("t1") is not None
+    assert repo.load_issue == ("history_unavailable", str(db))
+    assert db.read_bytes() == b"garbage" * 100                # файл пользователя не тронут
+
+
+def test_locked_history_is_not_set_aside(tmp_path, bus, monkeypatch):
+    """«database is locked» — временный сбой, а не порча: исправную базу не
+    откладываем (ошибка старта, как раньше)."""
+    import sqlite3
+    db = tmp_path / "savemedia.db"
+    DownloadRepository(db_path=str(db), bus=EventBus())       # исправная база
+    real_connect = sqlite3.connect
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(sqlite3, "connect", locked)
+    with pytest.raises(sqlite3.OperationalError):
+        DownloadRepository(db_path=str(db), bus=bus)
+    monkeypatch.setattr(sqlite3, "connect", real_connect)
+    assert not list(tmp_path.glob("*corrupt*"))

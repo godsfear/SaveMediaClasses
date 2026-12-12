@@ -20,7 +20,9 @@ DownloadRepository — SQLite-слой истории загрузок.
 """
 
 import json
+import os
 import sqlite3
+import tempfile
 import time
 from contextlib import contextmanager
 from typing import Generator, List, Optional
@@ -140,10 +142,49 @@ class DownloadRepository:
         self._db_path = db_path
         self._bus     = bus
         self._log     = get_logger("db")
-        self._init_db()
+        # Проблема при открытии (kind, detail) — её показывает приложение после
+        # старта: ("history_reset", куда отложена) или ("history_unavailable", путь).
+        self.load_issue: tuple[str, str] | None = None
+        self._open()
         self._subscribe()
 
     # ── Инициализация ─────────────────────────────────────────────────────────
+
+    def _open(self) -> None:
+        """Открыть базу. Испорченная («file is not a database») не должна
+        блокировать запуск: она откладывается рядом вместе с -wal/-shm, история
+        начинается заново. Временные сбои (занято, нет доступа, диск полон —
+        OperationalError) так не лечатся: исправную базу не откладываем."""
+        try:
+            self._init_db()
+            return
+        except sqlite3.OperationalError:
+            raise
+        except sqlite3.DatabaseError:
+            self._log.exception("History database is corrupt: %s", self._db_path)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        backup = f"{self._db_path}.corrupt-{stamp}"
+        try:
+            os.replace(self._db_path, backup)
+        except OSError:
+            # Отложить нельзя — история этой сессии во временной базе; файл
+            # пользователя не трогаем.
+            self._log.warning("Could not move aside %s", self._db_path, exc_info=True)
+            self.load_issue = ("history_unavailable", self._db_path)
+            fd, self._db_path = tempfile.mkstemp(prefix="savemedia-session-", suffix=".db")
+            os.close(fd)
+            self._init_db()
+            return
+        for suffix in ("-wal", "-shm"):             # старый WAL не накатится на новую базу
+            try:
+                os.replace(self._db_path + suffix, backup + suffix)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                self._log.warning("Could not move aside %s%s", self._db_path, suffix,
+                                  exc_info=True)
+        self.load_issue = ("history_reset", backup)
+        self._init_db()
 
     def _init_db(self) -> None:
         with self._connect() as conn:

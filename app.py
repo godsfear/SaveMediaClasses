@@ -231,6 +231,11 @@ class SaveMediaApp:
             s = Locale.load(svc.state.language)
             nav_ctrl.show_notice(s.config_issue_title, "\n\n".join(
                 s.fmt(f"config_{issue.kind}", detail=issue.detail) for issue in issues))
+        # История загрузок была повреждена — отложена, начата новая.
+        if svc.db.load_issue is not None:
+            kind, detail = svc.db.load_issue
+            s = Locale.load(svc.state.language)
+            nav_ctrl.show_notice(s.history_issue_title, s.fmt(kind, detail=detail))
         # Прошлое самообновление не встало (установщик оставил метку) — сказать.
         failure = take_update_failure(svc.paths)
         if failure is not None:
