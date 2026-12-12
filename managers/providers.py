@@ -148,8 +148,8 @@ class Attempt:
     keep_torrent: str = ""
     keep_as:      str = ""
     keep_move:    bool = False
-    # Итог по отчёту самого инструмента: aria2c — пути из «Download Results»,
-    # yt-dlp — цели [MoveFiles]. Из .part переносится только он.
+    # aria2c: итог по его отчёту — пути из «Download Results»; из .part
+    # переносится только он.
     results:      list[str] = field(default_factory=list)
 
 
@@ -518,28 +518,27 @@ class YtDlpProvider(SubprocessProvider):
 
     # Плейлист или канал: «Downloading item N of M» (старые — «video»).
     _ITEM_RE = re.compile(r"^\[download\] Downloading (?:item|video) \d+ of (\d+)")
-    _MOVED_RE = re.compile(r'^\[MoveFiles\] Moving file "(?:.+)" to "(.+)"$')
+    # Сопутствующие файлы, которые yt-dlp тоже переносит (MoveFiles): субтитры
+    # без встраивания, превью, описание — не «итоговый файл» записи.
+    _SIDECAR_EXTENSIONS = (".vtt", ".srt", ".ass", ".ssa", ".lrc", ".ttml", ".srv1",
+                           ".srv2", ".srv3", ".json3", ".json", ".jpg", ".jpeg", ".png",
+                           ".webp", ".description", ".xml")
 
     def observe_line(self, attempt: Attempt, line: str) -> None:
         # Много файлов — «итогового пути» нет: плейлист включён, или ссылка —
-        # канал/плейлист, на чистую ссылку которого --no-playlist не действует
-        # (несколько элементов или разных итоговых файлов).
+        # канал/плейлист, на чистую ссылку которого --no-playlist не действует.
         if attempt.playlist:
             return
         m = self._ITEM_RE.match(line)
         if m and int(m.group(1)) > 1:
             attempt.playlist, attempt.final_path = True, ""
             return
-        m = self._MOVED_RE.match(line)
-        if m and m.group(1).strip() not in attempt.results:
-            attempt.results.append(m.group(1).strip())
-            if len(attempt.results) > 1:
-                attempt.playlist, attempt.final_path = True, ""
-                return
         for rx in self._PATH_RES:
             m = rx.match(line)
             if m:
-                attempt.final_path = m.group(1).strip()
+                path = m.group(1).strip()
+                if not path.lower().endswith(self._SIDECAR_EXTENSIONS):
+                    attempt.final_path = path
                 return
 
     def resolve_exe(self) -> str:

@@ -33,6 +33,7 @@ from typing import Callable, Mapping, Optional
 import httpx
 
 from config import safe_str
+from managers.infra.archive import remove_tree
 from managers.infra.checksum import ChecksumError, expected_sha256, verify_sha256
 from managers.infra.github import Release, latest_release
 from managers.infra.http import stream_to_file
@@ -232,8 +233,9 @@ async def download_release(release: AppRelease, proxy_url: str | None, timeout: 
         app_dir = await asyncio.to_thread(extract_app, zip_path, work / "new")
         manifest = await asyncio.to_thread(manifest_of, app_dir)
     except BaseException:
-        # Неудачная попытка не оставляет папку на сутки (до remove_stale_work).
-        shutil.rmtree(work, ignore_errors=True)
+        # Неудачная попытка не оставляет папку на сутки (до remove_stale_work);
+        # с повторами — антивирус ненадолго держит только что записанный архив.
+        remove_tree(str(work))
         raise
     return DownloadedRelease(work=work, app_dir=app_dir, version=release.version,
                              manifest=manifest)

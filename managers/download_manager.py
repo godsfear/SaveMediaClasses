@@ -275,11 +275,11 @@ class DownloadManager:
                 except Exception:
                     self._log.exception("Failed to create download directory: %s",
                                         task.snapshot.download_path)
-            if not self._still_due(task, attempt):
+            if not self._settle_or_continue(task, attempt):
                 return
             # Раздача слот не берёт (см. active_count).
             async with contextlib.nullcontext() if task.seed else self._slot():
-                if not self._still_due(task, attempt):    # пока ждали слот
+                if not self._settle_or_continue(task, attempt):    # пока ждали слот
                     return
                 task.live = True
                 try:
@@ -287,9 +287,10 @@ class DownloadManager:
                 finally:
                     task.live = False
 
-    def _still_due(self, task: DownloadTask, attempt: int) -> bool:
-        """Попытке ещё идти: не устарела, задача не финализирована и не на паузе.
-        Отменённую — финализировать (процесс не запускаем)."""
+    def _settle_or_continue(self, task: DownloadTask, attempt: int) -> bool:
+        """Продолжать ли попытку: True — не устарела, задача не финализирована и
+        не на паузе. Отменённую — ФИНАЛИЗИРУЕТ здесь же (процесс не запускаем) и
+        возвращает False: это не «просто проверка»."""
         if attempt != task.attempt or self._active.get(task.task_id) is not task:
             return False   # устаревшая попытка или задача уже финализирована
         if task.cancelled:

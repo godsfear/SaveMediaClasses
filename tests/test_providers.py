@@ -1114,9 +1114,11 @@ def test_resumed_torrent_moves_files_finished_by_an_earlier_attempt(paths, tmp_p
       r'[MoveFiles] Moving file "C:\dl\.part\x\v.mp4" to "C:\dl\v.mp4"'], r"C:\dl\v.mp4"),
     (["[download] Downloading item 1 of 3", r"[download] Destination: C:\dl\a.mp4",
       r'[MoveFiles] Moving file "C:\t\a.mp4" to "C:\dl\a.mp4"'], ""),
-    ([r'[MoveFiles] Moving file "C:\t\a.mp4" to "C:\dl\a.mp4"',
-      r'[MoveFiles] Moving file "C:\t\b.mp4" to "C:\dl\b.mp4"'], ""),
-], ids=["watch-with-list", "channel-items", "two-moved-files"])
+    ([r'[Merger] Merging formats into "C:\t\v.mp4"',
+      r'[MoveFiles] Moving file "C:\t\v.mp4" to "C:\dl\v.mp4"',
+      r'[MoveFiles] Moving file "C:\t\v.en.vtt" to "C:\dl\v.en.vtt"',
+      r'[MoveFiles] Moving file "C:\t\v.webp" to "C:\dl\v.webp"'], r"C:\dl\v.mp4"),
+], ids=["watch-with-list", "channel-items", "video-with-sidecar-files"])
 def test_ytdlp_result_of_many_videos_has_no_single_file(paths, lines, final):
     """Канал или плейлист при выключенном «плейлисте» (--no-playlist на чистую
     ссылку плейлиста не действует): итог — много файлов, «Открыть файл»
