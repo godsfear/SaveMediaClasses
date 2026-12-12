@@ -19,7 +19,7 @@ from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig,
     ToolConfig, YtDlpConfig, Aria2cConfig, VersionState, ToolingConfig,
     DEFAULT_DOWNLOAD_PATH, DEFAULT_PROXY_ADDRESS, DEFAULT_MAX_PARALLEL,
-    safe_bool, safe_float,
+    proxy_url, safe_bool, safe_float,
 )
 
 
@@ -75,8 +75,9 @@ class AppState:
         """Адрес прокси для сетевых вызовов; None — без прокси. Единственный
         источник для httpx, yt-dlp, aria2c и HTTP(S)_PROXY команд обновления.
         winget им не пользуется: у него свои настройки прокси (--proxy требует
-        разрешения администратора и не понимает SOCKS)."""
-        return (self.proxy_address or None) if self.proxy_enabled else None
+        разрешения администратора и не понимает SOCKS). Правило — общее со
+        снимками загрузок (config.utils.proxy_url)."""
+        return proxy_url(self.proxy_enabled, self.proxy_address)
 
     # ── Активная палитра по режиму (совместимость со всеми чтениями .theme) ───
     @property

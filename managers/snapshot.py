@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, fields, replace
 from typing import TYPE_CHECKING, Any
 
-from config import normalize_proxy, safe_str
+from config import proxy_url, safe_str
 
 if TYPE_CHECKING:
     from state import AppState
@@ -70,15 +70,8 @@ class DownloadSnapshot:
 
     @property
     def proxy_url(self) -> str | None:
-        """Адрес прокси снимка; None — без прокси. Старые записи истории могли
-        сохранить адрес без схемы — приводим так же, как настройки; негодный
-        отдаём как есть: инструмент сообщит ошибку, а не пойдёт мимо прокси."""
-        if not self.proxy_enabled:
-            return None
-        try:
-            return normalize_proxy(self.proxy_address) or None
-        except ValueError:
-            return safe_str(self.proxy_address).strip() or None
+        """Адрес прокси снимка; None — без прокси (правило — как у настроек)."""
+        return proxy_url(self.proxy_enabled, self.proxy_address)
 
     @classmethod
     def from_state(cls, state: "AppState", url: str,
@@ -97,7 +90,7 @@ class DownloadSnapshot:
 
     def tags(self) -> list[str]:
         """Ключи Strings тегов записи в истории."""
-        return [*self.options.tags(), *(["tag_proxy"] if self.proxy_enabled else [])]
+        return [*self.options.tags(), *(["tag_proxy"] if self.proxy_url else [])]
 
     def result_folder(self, extractor: str) -> str:
         """Папка с результатом («Открыть папку» в истории)."""

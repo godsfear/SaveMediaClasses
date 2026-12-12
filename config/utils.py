@@ -166,6 +166,19 @@ def normalize_proxy(raw: str) -> str:
     return f"{scheme}://{parts.netloc}"
 
 
+
+def proxy_url(enabled: bool, address: str) -> str | None:
+    """Адрес прокси для сетевых вызовов; None — без прокси. Единое правило для
+    настроек (AppState.effective_proxy) и снимков загрузок. Адрес без схемы
+    (старые записи истории) приводится, как в настройках; негодный отдаётся
+    как есть: инструмент сообщит ошибку, а не пойдёт мимо прокси."""
+    if not enabled:
+        return None
+    try:
+        return normalize_proxy(address) or None
+    except ValueError:
+        return safe_str(address).strip() or None
+
 def dict_diff(current: Dict[str, Any], default: Dict[str, Any],
               atomic: frozenset[str] | set[str] = frozenset()) -> Dict[str, Any]:
     """Что в current отличается от default (рекурсивно по словарям).

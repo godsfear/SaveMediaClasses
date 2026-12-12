@@ -275,3 +275,20 @@ def test_second_seed_of_the_same_record_is_refused(content):
     assert orch.seed(rec).status == "started"
     assert orch.seed(rec).status == "already_active"
     assert len(dm.added) == 1
+
+
+@pytest.mark.parametrize("enabled, address, expected", [
+    (False, "http://h:3128", None),
+    (True,  "",              None),
+    (True,  "h:3128",        "http://h:3128"),       # старая запись без схемы
+    (True,  "socks5://h:1080", "socks5://h:1080"),
+])
+def test_one_proxy_rule_for_settings_and_snapshots(enabled, address, expected):
+    """Настройки и снимок загрузки выводят прокси одним правилом; тег «прокси»
+    — только когда он реально используется (план 3, шаг 9.3)."""
+    from config.utils import proxy_url
+    from managers.snapshot import DownloadSnapshot
+    state = AppState(proxy_enabled=enabled, proxy_address=address)
+    snap = DownloadSnapshot("https://x", proxy_enabled=enabled, proxy_address=address)
+    assert proxy_url(enabled, address) == state.effective_proxy() == snap.proxy_url == expected
+    assert ("tag_proxy" in snap.tags()) == (expected is not None)
