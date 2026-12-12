@@ -1549,21 +1549,45 @@ def _torrent_matches(path: str, infohash: str) -> bool:
 def _stash_torrent(src: str, dst: str, move: bool) -> None:
     """.torrent записи — в torrents/ (dst). move — метаданные magnet из .part
     после загрузки: не перенесён — удаляется (иначе лёг бы в итог рядом с
-    контентом); иначе — копия локального .torrent (уже есть — не трогаем)."""
+    контентом); иначе — копия локального .torrent (уже есть — не трогаем).
+    Папка данных и .part/%TEMP% бывают на разных дисках (R124)."""
     if not os.path.isfile(src):
         return                  # aria2c метаданные не сохранил — переносить нечего
     try:
         if dst:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if move:
-                os.replace(src, dst)
+                _move_file(src, dst)
             elif not os.path.exists(dst):
-                shutil.copy2(src, dst)
+                _copy_file(src, dst)
             return
     except OSError:
         get_logger("aria2c").warning("Failed to keep torrent %s", src, exc_info=True)
     if move:
         _remove_quietly(src)
+
+
+def _move_file(src: str, dst: str) -> None:
+    """Перенести файл и между дисками: os.replace на другой том невозможен
+    (WinError 17) — тогда копия рядом с целью и удаление исходного."""
+    try:
+        os.replace(src, dst)
+    except OSError:
+        _copy_file(src, dst)
+        os.remove(src)
+
+
+def _copy_file(src: str, dst: str) -> None:
+    """Копия через временное имя рядом с целью: недописанный файл (нет места,
+    сбой) не остаётся под именем цели. Без атрибутов исходного («только
+    чтение» не переносится)."""
+    temp = f"{dst}.tmp"
+    try:
+        shutil.copyfile(src, temp)
+        os.replace(temp, dst)
+    except OSError:
+        _remove_quietly(temp)
+        raise
 
 
 _SHOW_PATH_RE = re.compile(r"^\s*\d+\|(.+?)\s*$")

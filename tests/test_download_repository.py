@@ -121,10 +121,10 @@ def test_purge_older_than(repo, bus, tmp_path):
                  "WHERE task_id IN ('done', 'bad')", (old, old))
     conn.commit(); conn.close()
 
-    assert repo.purge_older_than(0) == 0             # 0 = хранить всё
-    assert repo.purge_older_than(365) == 0           # моложе года
+    assert repo.purge_older_than(0) == []            # 0 = хранить всё
+    assert repo.purge_older_than(365) == []          # моложе года
     assert repo.count_older_than(30) == 2            # подтверждение видит то же число
-    assert repo.purge_older_than(30) == 2            # старше месяца — удалены
+    assert len(repo.purge_older_than(30)) == 2       # старше месяца — удалены
     left = {r.task_id for r in repo.get_history()}
     assert left == {"active"}                        # running пережил чистку
 

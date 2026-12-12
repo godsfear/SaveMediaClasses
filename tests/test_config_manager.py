@@ -671,7 +671,7 @@ def test_huge_history_keep_days_neither_crashes_startup_nor_purge(mgr, tmp_path)
     days = mgr.load().history_keep_days
     assert 0 < days <= 36500
     repo = DownloadRepository(db_path=str(tmp_path / "h.db"), bus=EventBus())
-    assert repo.purge_older_than(int(1e308)) == 0
+    assert repo.purge_older_than(int(1e308)) == []
     assert repo.count_older_than(int(1e308)) == 0
     repo.dispose()
 

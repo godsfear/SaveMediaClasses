@@ -81,20 +81,42 @@ def test_torrent_folder_without_dots_is_opened_as_a_folder():
     assert HistoryService.actions(rec, True, is_dir=False).open_file is False
 
 
-@pytest.mark.parametrize("known, left", [
-    ({"aa"}, ["aa.torrent", "notes.txt"]),
-    (None, ["aa.torrent", "bb.torrent", "notes.txt"]),
-], ids=["prunes-orphans", "db-unreadable"])
-def test_saved_torrents_of_deleted_records_are_removed(tmp_path, known, left):
-    """Запись удалили — её сохранённый .torrent тоже (решение 9.4); история
-    не прочиталась — ничего не трогаем (план 5, шаг 12.1)."""
+@pytest.mark.parametrize("deleted, known, left", [
+    ("aa", {"bb"}, ["bb.torrent", "cc.torrent", "notes.txt"]),
+    ("aa", {"aa", "bb"}, ["aa.torrent", "bb.torrent", "cc.torrent", "notes.txt"]),
+    ("", {"bb"}, ["aa.torrent", "bb.torrent", "cc.torrent", "notes.txt"]),
+    ("aa", None, ["aa.torrent", "bb.torrent", "cc.torrent", "notes.txt"]),
+], ids=["own-torrent", "still-referenced", "no-hash", "db-unreadable"])
+def test_saved_torrents_of_deleted_records_are_removed(tmp_path, deleted, known, left):
+    """Запись удалили — её сохранённый .torrent тоже, если на него не ссылается
+    другая запись (решение 9.4 плана 5); чужие «сироты» (cc — запись удалила
+    прежняя версия) не трогаем: база может быть новой пустой после сброса
+    (план 6, шаг 14.1); история не прочиталась — ничего не трогаем."""
     from managers.history_service import HistoryService
-    for name in ("aa.torrent", "bb.torrent", "notes.txt"):
+    for name in ("aa.torrent", "bb.torrent", "cc.torrent", "notes.txt"):
         (tmp_path / name).write_bytes(b"x")
-    db = SimpleNamespace(delete=lambda task_id: None, content_hashes=lambda: known)
+    db = SimpleNamespace(delete=lambda task_id: deleted, content_hashes=lambda: known)
     dm = SimpleNamespace(cancel=lambda task_id: None)
     HistoryService(db, dm, str(tmp_path)).delete_record("t")
     assert sorted(p.name for p in tmp_path.iterdir()) == left
+
+
+def test_reset_history_keeps_saved_torrents_on_every_start(tmp_path):
+    """R131: испорченная база отложена, новая пуста — .torrent её записей не
+    удаляются ни при этом старте, ни при следующих (очистка по сроку при старте)."""
+    from events import EventBus
+    from managers.download_repository import DownloadRepository
+    db_path = tmp_path / "savemedia.db"
+    db_path.write_bytes(b"not a database" * 100)
+    torrents = tmp_path / "torrents"
+    torrents.mkdir()
+    (torrents / f"{'aa' * 20}.torrent").write_bytes(b"x")
+    dm = SimpleNamespace(cancel=lambda task_id: None)
+    for start in range(2):
+        repo = DownloadRepository(db_path=str(db_path), bus=EventBus())
+        assert (repo.load_issue is not None) == (start == 0)
+        HistoryService(repo, dm, str(torrents)).purge_older_than(30)
+        assert [p.name for p in torrents.iterdir()] == [f"{'aa' * 20}.torrent"]
 
 
 def test_deleting_a_record_removes_only_its_own_saved_torrent(tmp_path):

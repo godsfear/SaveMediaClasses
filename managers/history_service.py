@@ -64,8 +64,7 @@ class HistoryService:
     def delete_record(self, task_id: str) -> None:
         """Удалить запись; живую задачу (загрузка, пауза, раздача) — остановить."""
         self._dm.cancel(task_id)        # не активна — ничего не делает
-        self._db.delete(task_id)
-        self.prune_torrents()
+        self.prune_torrents([self._db.delete(task_id)])
 
     def get(self, task_id: str) -> "DownloadRecord | None":
         return self._db.get(task_id)
@@ -107,22 +106,22 @@ class HistoryService:
 
     def purge_older_than(self, keep_days: int) -> None:
         """Удалить финальные записи старше keep_days (0 — хранить всё)."""
-        self._db.purge_older_than(keep_days)
-        self.prune_torrents()
+        self.prune_torrents(self._db.purge_older_than(keep_days))
 
-    def prune_torrents(self) -> None:
-        """Убрать сохранённые .torrent, на которые не ссылается ни одна запись
-        (запись удалили — раздавать её больше нечем)."""
+    def prune_torrents(self, hashes: Iterable[str]) -> None:
+        """Убрать сохранённые .torrent удалённых записей (hashes — их
+        content_hash), если на них не ссылается другая запись. Только их, а не
+        «всё, чего не знает база»: после сброса испорченной истории новая база
+        пуста — и стёрла бы .torrent всех прежних записей (R131)."""
         folder = self._torrents_dir
-        if not folder or not os.path.isdir(folder):
+        gone = {h.lower() for h in hashes if h}
+        if not folder or not gone:
             return
         known = self._db.content_hashes()
         if known is None:            # история не прочиталась — ничего не трогаем
             return
-        for name in os.listdir(folder):
-            stem, ext = os.path.splitext(name)
-            if ext.lower() == ".torrent" and stem.lower() not in known:
-                try:
-                    os.remove(os.path.join(folder, name))
-                except OSError:
-                    pass      # занят — уберётся в следующий раз
+        for content in gone - known:
+            try:
+                os.remove(os.path.join(folder, f"{content}.torrent"))
+            except OSError:
+                pass      # нет или занят

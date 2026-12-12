@@ -483,13 +483,18 @@ class DownloadRepository:
             return None
         return {safe_str(row[0]).lower() for row in rows}
 
-    def delete(self, task_id: str) -> None:
-        """Удалить запись из истории."""
+    def delete(self, task_id: str) -> str:
+        """Удалить запись из истории. Возвращает её content_hash ('' — нет или
+        не удалось): по нему убирается сохранённый .torrent."""
         try:
             with self._connect() as conn:
+                row = conn.execute("SELECT content_hash FROM downloads WHERE task_id = ?",
+                                   (task_id,)).fetchone()
                 conn.execute("DELETE FROM downloads WHERE task_id = ?", (task_id,))
+            return safe_str(row[0]) if row and row[0] else ""
         except Exception:
             self._log.exception("Failed to delete download record: %s", task_id)
+            return ""
 
     # Что удаляет purge_older_than (и считает count_older_than) — одно условие.
     _PURGEABLE = ("WHERE status IN ('completed', 'failed', 'cancelled') "
@@ -507,25 +512,27 @@ class DownloadRepository:
             self._log.exception("History count failed")
             return 0
 
-    def purge_older_than(self, days: int) -> int:
+    def purge_older_than(self, days: int) -> list[str]:
         """Удалить ФИНАЛЬНЫЕ записи (completed/failed/cancelled) старше days дней.
         Возобновляемые статусы (incomplete) и активные (running/seeding) не
         трогаем независимо от возраста. days <= 0 — хранить всё. Возвращает
-        число удалённых записей. Вызывается при старте и при смене настройки."""
+        content_hash каждой удалённой записи ('' — без него): по ним убираются
+        сохранённые .torrent. Вызывается при старте и при смене настройки."""
         if days <= 0:
-            return 0
+            return []
         cutoff = _cutoff(days)
         try:
             with self._connect() as conn:
-                cur = conn.execute(f"DELETE FROM downloads {self._PURGEABLE}", (cutoff,))
-                removed = cur.rowcount or 0
-            if removed:
+                rows = conn.execute(f"SELECT content_hash FROM downloads {self._PURGEABLE}",
+                                    (cutoff,)).fetchall()
+                conn.execute(f"DELETE FROM downloads {self._PURGEABLE}", (cutoff,))
+            if rows:
                 self._log.info("History purge: removed %d records older than %d days",
-                               removed, days)
-            return removed
+                               len(rows), days)
+            return [safe_str(row[0]) if row[0] else "" for row in rows]
         except Exception:
             self._log.exception("History purge failed")
-            return 0
+            return []
 
     # ── Приватное ─────────────────────────────────────────────────────────────
 

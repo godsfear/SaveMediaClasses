@@ -1158,3 +1158,110 @@ def test_cookies_browser_value_is_passed_to_ytdlp_as_is(paths, browser):
     s = snap("https://youtu.be/x", cookies_enabled=True, cookies_browser=browser)
     cmd = YtDlpProvider(paths).build_command("yt-dlp.exe", s).argv
     assert cmd[cmd.index("--cookies-from-browser") + 1] == browser
+
+
+# ── Сохранённые .torrent между дисками (план 6, шаг 14.1) ─────────────────────
+
+def _cross_drive(monkeypatch, other_drive):
+    """os.replace/os.rename между other_drive и остальным — ошибка «другой
+    диск», как у Windows (WinError 17)."""
+    real_replace, real_rename = os.replace, os.rename
+    other = os.path.normcase(str(other_drive))
+
+    def on_other(path):
+        full = os.path.normcase(os.path.abspath(str(path)))
+        return full == other or full.startswith(other + os.sep)
+
+    def guard(real):
+        def move(src, dst, *args, **kwargs):
+            if on_other(src) != on_other(dst):
+                raise OSError(18, "Системе не удается переместить файл на другой диск",
+                              None, 17)
+            return real(src, dst, *args, **kwargs)
+        return move
+
+    monkeypatch.setattr(os, "replace", guard(real_replace))
+    monkeypatch.setattr(os, "rename", guard(real_rename))
+
+
+def test_stashed_torrent_survives_a_move_to_another_drive(tmp_path, monkeypatch):
+    """R124: .torrent magnet из .part (диск загрузок) → torrents/ (диск данных)."""
+    _cross_drive(monkeypatch, tmp_path / "D")
+    src = tmp_path / "dl" / ".part" / "aa.torrent"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"meta" * 1000)
+    dst = tmp_path / "D" / "torrents" / "aa.torrent"
+    providers_module._stash_torrent(str(src), str(dst), True)
+    assert dst.read_bytes() == b"meta" * 1000
+    assert not src.exists() and not os.path.exists(f"{dst}.tmp")
+
+
+def test_failed_copy_to_another_drive_leaves_no_partial_torrent(tmp_path, monkeypatch):
+    """Копия не удалась (нет места): ни .torrent, ни временного — недописанный
+    не перезаписывался бы никогда; исходный из .part убран (иначе лёг бы в итог)."""
+    import shutil
+    _cross_drive(monkeypatch, tmp_path / "D")
+    real_copyfile = shutil.copyfile
+
+    def full_disk(src, dst, *args, **kwargs):
+        with open(dst, "wb") as f:
+            f.write(b"me")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(shutil, "copyfile", full_disk)
+    src = tmp_path / "dl" / ".part" / "aa.torrent"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"meta")
+    dst = tmp_path / "D" / "torrents" / "aa.torrent"
+    providers_module._stash_torrent(str(src), str(dst), True)
+    assert list(dst.parent.iterdir()) == [] and not src.exists()
+
+    local = tmp_path / "film.torrent"            # копия локального .torrent
+    local.write_bytes(b"local")
+    providers_module._stash_torrent(str(local), str(dst), False)
+    assert list(dst.parent.iterdir()) == [] and local.exists()
+    monkeypatch.setattr(shutil, "copyfile", real_copyfile)
+    providers_module._stash_torrent(str(local), str(dst), False)   # следующая попытка
+    assert dst.read_bytes() == b"local"
+
+
+def test_stashed_torrent_moves_to_a_real_second_volume(tmp_path):
+    """Настоящий второй том — административный общий ресурс диска
+    (\\\\localhost\\C$\\…): os.replace на него даёт WinError 17."""
+    drive, rest = os.path.splitdrive(str(tmp_path))
+    if sys.platform != "win32" or len(drive) != 2:
+        pytest.skip("нужен путь Windows с буквой диска")
+    unc = f"\\\\localhost\\{drive[0]}${rest}"
+    if not os.path.isdir(unc):
+        pytest.skip("административный общий ресурс недоступен")
+    src = tmp_path / "aa.torrent"
+    src.write_bytes(b"meta")
+    dst = os.path.join(unc, "torrents", "aa.torrent")
+    providers_module._stash_torrent(str(src), dst, True)
+    assert (tmp_path / "torrents" / "aa.torrent").read_bytes() == b"meta"
+    assert not src.exists()
+
+
+def test_seed_check_keeps_metadata_fetched_on_another_drive(tmp_path, monkeypatch):
+    """«Раздать» запись magnet без сохранённого .torrent: метаданные приходят
+    во %TEMP% (диск C:), torrents/ — на другом диске → проверка идёт."""
+    from managers.infra.process import ProcessResult
+    from tests.aria2_real import make_torrent
+    t = make_torrent(str(tmp_path / "dl"), "film.bin", {"film.bin": b"data"},
+                     str(tmp_path / "src"), "http://127.0.0.1:9/a")
+    infohash = torrent_infohash(t.path)
+    _cross_drive(monkeypatch, tmp_path / "D")
+
+    async def run_process(argv, *, timeout, env):
+        work = next(a.split("=", 1)[1] for a in argv if a.startswith("--dir="))
+        with open(t.path, "rb") as src, open(os.path.join(work, f"{infohash}.torrent"), "wb") as f:
+            f.write(src.read())
+        return ProcessResult(0, b"", False)
+
+    monkeypatch.setattr(providers_module, "run_process", run_process)
+    torrents = tmp_path / "D" / "torrents"
+    provider = Aria2cProvider(SimpleNamespace(torrents_dir=str(torrents)), FakeResolver())
+    s = DownloadSnapshot(f"magnet:?xt=urn:btih:{infohash}", download_path=str(tmp_path / "dl"),
+                         seed=True)
+    saved = asyncio.run(provider._seed_torrent("aria2c.exe", s, infohash))
+    assert saved == str(torrents / f"{infohash}.torrent") and os.path.isfile(saved)
