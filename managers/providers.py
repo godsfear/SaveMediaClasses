@@ -32,7 +32,7 @@ from urllib.parse import urlsplit
 from app_logging import get_logger
 from config import (
     safe_str, magnet_btih, THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
-    DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, PART_DIRNAME, _LEGACY_ARIA2_ARGS,
+    DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, PART_DIRNAME, LEGACY_ARIA2_ARGS_ALL,
     download_display_name, parse_url_lines, redact_url,
 )
 from managers.infra.process import request_kill_tree, run_process, spawn
@@ -465,22 +465,29 @@ class YtDlpProvider(SubprocessProvider):
     async def run(self, attempt: Attempt,
                   on_line: Callable[[str], None],
                   on_finish: Callable[[int], None]) -> None:
-        def finished(rc: int) -> None:
-            if rc == 0:
-                self._remove_empty_temp(attempt.temp_dir)
-            on_finish(rc)
-        await super().run(attempt, on_line, finished)
+        captured: dict[str, int] = {}
+        await super().run(attempt, on_line, lambda rc: captured.__setitem__("rc", rc))
+        rc = captured.get("rc", 1)
+        if rc == 0 and attempt.temp_dir:
+            await asyncio.to_thread(self._remove_empty_temp, attempt.temp_dir)
+        on_finish(rc)
 
     @staticmethod
     def _remove_empty_temp(temp_dir: str) -> None:
-        """После успеха: пустую временную папку задания и опустевший .part —
-        прочь (готовый файл yt-dlp уже перенёс в папку загрузки)."""
-        for folder in (temp_dir, os.path.dirname(temp_dir)):
-            if folder:
-                try:
-                    os.rmdir(folder)
-                except OSError:
-                    return          # не пуста — так и задумано
+        """После успеха: пустые папки задания (и вложенные — шаблон «по
+        источнику», плейлист: <temp>/<Extractor>/ yt-dlp не убирает) и
+        опустевший .part — прочь (готовый файл уже в папке загрузки)."""
+        if not temp_dir or not os.path.isdir(temp_dir):
+            return
+        for folder, _dirs, _files in os.walk(temp_dir, topdown=False):
+            try:
+                os.rmdir(folder)
+            except OSError:
+                pass        # не пуста — так и задумано
+        try:
+            os.rmdir(os.path.dirname(temp_dir))
+        except OSError:
+            pass            # в .part другие задания
 
     # ── DownloadProvider protocol ─────────────────────────────────────────────
 
@@ -735,9 +742,10 @@ class Aria2Options(ProviderOptions):
     @classmethod
     def from_params(cls, raw: Any) -> "Aria2Options":
         opts = super().from_params(raw)
-        # Записи ≤ 1.3.1 хранят старый дефолт (без --follow-torrent=mem): повтор
-        # и докачка берут текущий. Свои флаги пользователя не трогаем.
-        if opts.aria2_args == _LEGACY_ARIA2_ARGS:
+        # Записи прежних версий хранят их дефолт (≤ 1.3.1 — без
+        # --follow-torrent=mem, 1.4–1.7.1 — без --follow-metalink=mem): повтор и
+        # докачка берут текущий. Свои флаги пользователя не трогаем.
+        if opts.aria2_args in LEGACY_ARIA2_ARGS_ALL:
             opts = replace(opts, aria2_args=DEFAULT_ARIA2_ARGS)
         return opts
 
@@ -1246,7 +1254,9 @@ def _clean_part_root(download_dir: str, part_dirname: str,
                      exclude: set[str]) -> tuple[int, int]:
     """Удалить папки заданий <download_dir>/<part_dirname>/<id> (брошенные докачки),
     кроме активных (exclude). Чужое внутри .part не трогаем. → (папок, байт)."""
-    exclude = {os.path.abspath(p) for p in (exclude or set())}
+    # Регистр букв в путях Windows не важен: снимок задачи мог сохранить путь
+    # в другом регистре — её папка всё равно активна.
+    exclude = {os.path.normcase(os.path.abspath(p)) for p in (exclude or set())}
     root = os.path.join(safe_str(download_dir), _part_dirname(part_dirname))
     if not safe_str(download_dir) or not os.path.isdir(root):
         return (0, 0)
@@ -1254,7 +1264,7 @@ def _clean_part_root(download_dir: str, part_dirname: str,
     for name in os.listdir(root):
         sub = os.path.join(root, name)
         if (not _PART_ID_RE.fullmatch(name) or not os.path.isdir(sub)
-                or os.path.abspath(sub) in exclude):
+                or os.path.normcase(os.path.abspath(sub)) in exclude):
             continue
         size = _dir_size(sub)
         shutil.rmtree(sub, ignore_errors=True)

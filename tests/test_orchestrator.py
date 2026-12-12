@@ -322,3 +322,38 @@ def test_submit_reports_the_first_failing_check_in_a_fixed_order():
         url, "aria2c").status == "already_active"
     assert make_orch(db=FakeDB(completed=object()))[0].submit(
         url, "aria2c").status == "duplicate"
+
+
+@pytest.mark.parametrize("dm, status", [
+    (lambda: FakeDM(active_url="https://a/b.zip"), "already_active"),
+    (lambda: FakeDM(at_capacity=True), "at_capacity"),
+], ids=["already-active", "at-capacity"])
+def test_confirmed_redownload_still_checks_activity_and_slots(dm, status):
+    """Подтверждение повтора (start_anyway) идёт мимо submit: два диалога и
+    два «Скачать» запускали два процесса на одну .part (R58)."""
+    fake = dm()
+    orch, _ = make_orch(dm=fake)
+    assert orch.start_anyway("https://a/b.zip", "aria2c").status == status
+    assert fake.added == []
+
+
+def test_paused_task_is_parked_once_its_process_finally_exits(monkeypatch):
+    """Процесс паузы завершается медленно (taskkill, антивирус): выгрузка в
+    историю повторяется, пока задача на паузе, а не сдаётся с первой
+    попытки (R63)."""
+    from events import DownloadParkedEvent, DownloadPausedEvent
+    dm = FakeDM(paused_ids={"t"})
+    drops = iter([False, False, True])
+    dm.drop = lambda task_id: next(drops)
+    bus = EventBus()
+    orch, _ = make_orch(dm=dm, bus=bus)
+    orch._state.timeouts.card_fade = 0
+    orch._PARK_RETRY_SECONDS = 0
+    parked = []
+    bus.on(DownloadParkedEvent, parked.append)
+    tasks = []
+    orch._task_runner = lambda fn, *args: tasks.append((fn, args))
+    bus.emit(DownloadPausedEvent(task_id="t"))
+    fn, args = tasks.pop()
+    asyncio.run(fn(*args))
+    assert [e.task_id for e in parked] == ["t"]

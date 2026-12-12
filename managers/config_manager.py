@@ -21,7 +21,8 @@ from app_logging import get_logger
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
     ToolingConfig,
-    MAX_PARALLEL_CEILING, HISTORY_KEEP_DAYS_MAX, _LEGACY_YT_DLP_ARGS, _LEGACY_ARIA2_ARGS, _LEGACY_ARIA2_SEED_ARGS,
+    MAX_PARALLEL_CEILING, HISTORY_KEEP_DAYS_MAX, _LEGACY_YT_DLP_ARGS,
+    _LEGACY_ARIA2_SEED_ARGS, LEGACY_ARIA2_ARGS_ALL,
     safe_str, safe_int, safe_float, safe_bool, normalize_proxy, dict_diff, redact_proxy,
 )
 from state import AppState, RuntimeCache
@@ -48,8 +49,9 @@ _LEGACY_DEFAULTS: dict[tuple[str, ...], tuple[Any, ...]] = {
 # мигрируя конфиг ≤ 1.2.x (1.3.x записать их не мог — они совпадали с его
 # дефолтом, и dict_diff их опускал).
 _LEGACY_DEFAULTS_ANY_SCHEMA: dict[tuple[str, ...], tuple[Any, ...]] = {
-    # До 1.4.0: флаги aria2c без --follow-torrent=mem.
-    ("tools", "aria2c", "parameters", "download"): (_LEGACY_ARIA2_ARGS,),
+    # Прежние дефолты флагов скачивания aria2c (до 1.4.0 — без
+    # --follow-torrent=mem, 1.4–1.7.1 — без --follow-metalink=mem).
+    ("tools", "aria2c", "parameters", "download"): LEGACY_ARIA2_ARGS_ALL,
     ("tools", "aria2c", "parameters", "seed"):     (_LEGACY_ARIA2_SEED_ARGS,),
 }
 

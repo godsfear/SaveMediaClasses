@@ -214,9 +214,15 @@ class DownloadOrchestrator:
         return None
 
     def _start(self, url: str, tool: str) -> SubmitOutcome:
-        # start_anyway (после диалога повтора) идёт сюда, минуя submit.
+        # start_anyway (после диалога повтора) идёт сюда, минуя submit: пока
+        # был открыт диалог, ссылку могли запустить (второй диалог) или слоты
+        # занять — две загрузки на одну .part недопустимы.
         if blocked := self._blocked():
             return SubmitOutcome(blocked)
+        if self._dm.at_capacity:
+            return SubmitOutcome("at_capacity", limit=self._dm.max_parallel)
+        if self._dm.is_active_url(url):
+            return SubmitOutcome("already_active")
         provider = self._providers.get(tool)
         snapshot = self._snapshot(url, tool)
         if not provider.supports_proxy(snapshot.proxy_url):
@@ -317,16 +323,20 @@ class DownloadOrchestrator:
         gen = self._pause_gen[e.task_id] = self._pause_gen.get(e.task_id, 0) + 1
         self._task_runner(self._park_if_still_paused, e.task_id, gen)
 
+    _PARK_RETRY_SECONDS = 0.5
+
     async def _park_if_still_paused(self, task_id: str, gen: int) -> None:
         """Задача, простоявшая на паузе card_fade секунд, уходит из активных в
         историю (как завершённая карточка): слот и экран не заняты «вечной» паузой."""
         await asyncio.sleep(self._state.timeouts.card_fade)
-        if self._pause_gen.get(task_id) != gen:     # с тех пор была новая пауза
-            return
-        self._pause_gen.pop(task_id, None)
-        # Не возобновили за это время и процесс вышел — карточка уходит в историю.
-        if self._dm.is_paused(task_id) and self._dm.drop(task_id):
-            self._bus.emit(DownloadParkedEvent(task_id))
+        # Не возобновили за это время — карточка уходит в историю, как только
+        # процесс паузы вышел (taskkill, антивирус: бывает не сразу).
+        while self._pause_gen.get(task_id) == gen and self._dm.is_paused(task_id):
+            if self._dm.drop(task_id):
+                self._pause_gen.pop(task_id, None)
+                self._bus.emit(DownloadParkedEvent(task_id))
+                return
+            await asyncio.sleep(self._PARK_RETRY_SECONDS)
 
     def has_running_processes(self) -> bool:
         """Живые загрузки или раздачи — перезапуск и замена бинарников подождут."""

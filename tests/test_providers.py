@@ -896,3 +896,49 @@ def test_single_phase_aria2_downloads_show_progress_from_the_first_readout(paths
     job = p.build_command("aria2c.exe", snap(url, download_path="C:/dl"))
     assert p.parse_progress(job, "[#aaaa11 1MiB/10MiB(10%) CN:1 DL:1MiB]") == 0.10
     assert p.parse_progress(job, "[#aaaa11 5MiB/10MiB(50%) CN:1 DL:1MiB]") == 0.50
+
+
+# ── Повтор, очистка, перенос (план 4, шаг 11.2) ───────────────────────────────
+
+V14_ARIA2_ARGS = ("--summary-interval=0 --console-log-level=warn "
+                  "--continue=true --auto-file-renaming=false "
+                  "--allow-overwrite=true --auto-save-interval=1 --seed-time=0 "
+                  "--follow-torrent=mem")      # дефолт 1.4.0–1.7.1
+
+
+def test_metalink_by_link_is_kept_in_memory():
+    """.metalink по http(s) aria2c иначе кладёт рядом с результатом —
+    «результат» становится папкой из двух элементов (R62)."""
+    from config import DEFAULT_ARIA2_ARGS
+    assert "--follow-metalink=mem" in DEFAULT_ARIA2_ARGS
+    assert "--follow-torrent=mem" in DEFAULT_ARIA2_ARGS
+
+
+@pytest.mark.parametrize("old", ["legacy-1.3", "1.4-1.7"])
+def test_history_records_of_every_old_default_get_current_aria2_flags(old):
+    from config import DEFAULT_ARIA2_ARGS, _LEGACY_ARIA2_ARGS
+    from managers.providers import Aria2Options
+    value = _LEGACY_ARIA2_ARGS if old == "legacy-1.3" else V14_ARIA2_ARGS
+    assert Aria2Options.from_params({"aria2_args": value}).aria2_args == DEFAULT_ARIA2_ARGS
+
+
+def test_temp_cleanup_compares_paths_case_insensitively_on_windows(tmp_path):
+    """Снимок задачи хранит путь в другом регистре (старая запись, ручная
+    правка) — её папка всё равно активна и не удаляется (R59)."""
+    active = tmp_path / ".part" / ("a" * 16)
+    active.mkdir(parents=True)
+    (active / "x.part").write_bytes(b"12345")
+    exclude = {str(active).upper()} if os.name == "nt" else {str(active)}
+    assert Aria2cProvider.clean_temp(str(tmp_path), exclude, Aria2Options()) == (0, 0)
+    assert active.exists()
+
+
+def test_ytdlp_success_removes_nested_empty_temp_folders(tmp_path, paths):
+    """Шаблон с подпапкой (по источнику, плейлист): yt-dlp создаёт
+    <temp>/<Extractor>/ и не убирает её — после успеха в .part пусто (R57)."""
+    p = YtDlpProvider(paths)
+    job = p.build_command("yt-dlp.exe", snap("https://youtu.be/x", download_path=str(tmp_path),
+                                            save_to_source=True))
+    os.makedirs(os.path.join(job.temp_dir, "Youtube", "PL"))
+    p._remove_empty_temp(job.temp_dir)
+    assert not (tmp_path / ".part").exists()

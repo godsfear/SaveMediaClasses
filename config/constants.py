@@ -71,10 +71,11 @@ DEFAULT_DENO_RELEASE_URL    = "https://api.github.com/repos/denoland/deno/releas
 # загрузки без контрольного .aria2 идёт по хешам кусков, а не с нуля.
 # --follow-torrent=mem: скачанный по http(s) .torrent aria2 держит в памяти, а не
 # кладёт рядом с результатом (иначе «результат» — два элемента и папка загрузки).
+# --follow-metalink=mem — то же для .metalink по ссылке.
 DEFAULT_ARIA2_ARGS          = ("--summary-interval=0 --console-log-level=warn "
                                "--continue=true --auto-file-renaming=false "
                                "--allow-overwrite=true --auto-save-interval=1 --seed-time=0 "
-                               "--follow-torrent=mem")
+                               "--follow-torrent=mem --follow-metalink=mem")
 # Подпапка временных загрузок в папке назначения: <папка>/.part/<id> — общая
 # для загрузчиков (у aria2c имя настраивается, у yt-dlp — всегда это).
 PART_DIRNAME                = ".part"
@@ -87,6 +88,11 @@ DEFAULT_ARIA2_PART_DIRNAME  = PART_DIRNAME
 _LEGACY_ARIA2_ARGS          = ("--summary-interval=0 --console-log-level=warn "
                                "--continue=true --auto-file-renaming=false "
                                "--allow-overwrite=true --auto-save-interval=1 --seed-time=0")
+# Флаги 1.4.0–1.7.1 (без --follow-metalink=mem) — тоже прежний дефолт.
+_LEGACY_ARIA2_ARGS_1_4      = _LEGACY_ARIA2_ARGS + " --follow-torrent=mem"
+# Все прежние дефолты флагов скачивания: в записях истории и в конфиге
+# заменяются текущим.
+LEGACY_ARIA2_ARGS_ALL       = (_LEGACY_ARIA2_ARGS, _LEGACY_ARIA2_ARGS_1_4)
 _LEGACY_ARIA2_SEED_ARGS     = ("--summary-interval=0 --console-log-level=warn "
                                "--check-integrity=true --seed-ratio=0.0 --bt-detach-seed-only=false")
 DEFAULT_ARIA2_SEED_ARGS     = ("--summary-interval=0 --console-log-level=warn "

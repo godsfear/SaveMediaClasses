@@ -673,3 +673,12 @@ def test_huge_history_keep_days_neither_crashes_startup_nor_purge(mgr, tmp_path)
     assert repo.purge_older_than(int(1e308)) == 0
     assert repo.count_older_than(int(1e308)) == 0
     repo.dispose()
+
+
+def test_aria2c_flags_saved_by_1_4_to_1_7_are_dropped_too(mgr):
+    """Ручная правка или конфиг, где вписан дефолт 1.4–1.7 (без
+    --follow-metalink=mem): действует текущий (план 4, шаг 11.2)."""
+    from config import DEFAULT_ARIA2_ARGS
+    from tests.test_providers import V14_ARIA2_ARGS
+    _write(mgr, {"schema": 2, "tools": {"aria2c": {"parameters": {"download": V14_ARIA2_ARGS}}}})
+    assert mgr.load().aria2c.parameters.download == DEFAULT_ARIA2_ARGS
