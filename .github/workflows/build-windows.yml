@@ -1,6 +1,7 @@
 # Сборка Windows: тесты → flet build → zip.
 #   push в master / pull request — zip в артефактах запуска (Actions → запуск → Artifacts);
-#   push тега vX.Y.Z             — ещё и GitHub Release с SaveMedia_win64.zip.
+#   push тега vX.Y.Z             — ещё и черновик GitHub Release с SaveMedia_win64.zip
+#                                  (публикуется вручную после заметок).
 # Номер версии берётся из тега и записывается в pyproject.toml: оттуда его читают
 # и flet build (свойства exe), и окно About.
 # Actions закреплены по SHA (комментарий — версия): тег стороннего action можно
@@ -25,7 +26,10 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
+      # Токен не остаётся в .git: дальше flet build и pip запускают чужой код.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
 
       # Python — из .python-version (та же версия, что упаковывает flet build);
       # кэш uv на хостовых раннерах setup-uv включает сам.
@@ -104,12 +108,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         # Повторный запуск задания по тегу не падает: релиз уже есть — заменяем файлы.
-        # Новый релиз создаётся сразу с архивом и хешем, чтобы самообновление не
-        # увидело «последний» релиз без них.
+        # Новый релиз — ЧЕРНОВИК с архивом и хешем: releases/latest черновиков не
+        # видит, самообновление предложит релиз только после ручной публикации
+        # (gh release edit --draft=false, после заметок) — случайный или чужой
+        # тег v* не уходит всем пользователям сам.
         run: |
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" SaveMedia_win64.zip SaveMedia_win64.zip.sha256 --clobber
           else
             gh release create "$GITHUB_REF_NAME" SaveMedia_win64.zip SaveMedia_win64.zip.sha256 \
-              --title "SaveMedia $GITHUB_REF_NAME" --generate-notes
+              --draft --title "SaveMedia $GITHUB_REF_NAME" --generate-notes
           fi
