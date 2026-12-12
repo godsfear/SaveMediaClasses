@@ -19,6 +19,34 @@ from pathlib import Path
 APP_NAME = "savemediaclasses"
 
 
+def known_downloads_dir() -> str:
+    """Папка «Загрузки» пользователя: на Windows — путь известной папки
+    FOLDERID_Downloads (её переносят на другой диск через «Свойства →
+    Расположение»), иначе или при сбое — %USERPROFILE%\\Downloads."""
+    fallback = os.path.join(os.path.expanduser("~"), "Downloads")
+    if os.name != "nt":
+        return fallback
+    try:
+        import ctypes
+        import uuid
+        folder_id = ctypes.create_string_buffer(
+            uuid.UUID("374DE290-123F-4565-9164-39C4925E467B").bytes_le, 16)
+        path = ctypes.c_wchar_p()
+        if ctypes.windll.shell32.SHGetKnownFolderPath(folder_id, 0, None,
+                                                      ctypes.byref(path)) != 0:
+            return fallback
+        try:
+            return path.value or fallback
+        finally:
+            ctypes.windll.ole32.CoTaskMemFree(path)
+    except (OSError, AttributeError, ValueError):
+        return fallback
+
+
+# Папка загрузки по умолчанию (не сохраняется, пока равна этому значению:
+# перенесённые «Загрузки» подхватываются при следующем запуске).
+DEFAULT_DOWNLOAD_PATH = known_downloads_dir()
+
 @dataclass(frozen=True)
 class AppPaths:
     """Все пути приложения, производные от app_dir.

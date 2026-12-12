@@ -97,6 +97,12 @@ class VersionState:
         )
 
 
+
+def _url(d: Dict[str, Any], key: str) -> str:
+    """Ссылка из конфига — без пробелов и переводов строки по краям
+    (вставленная вместе с ними давала 404)."""
+    return safe_str(d.get(key)).strip()
+
 @dataclass
 class BinaryDef:
     """Статическое описание бинарника: имя файла + команда проверки версии.
@@ -479,17 +485,15 @@ class ToolConfig:
         if def_.release_url:
             # Инструмент с одним URL. Конфиг ≤ 1.2.x хранил его дважды: берём
             # тот из двух, что пользователь изменил (download_url — приоритетнее).
-            legacy = next((u for u in (safe_str(d.get("download_url")),
-                                       safe_str(d.get("version_url")))
+            legacy = next((u for u in (_url(d, "download_url"), _url(d, "version_url"))
                            if u and u != def_.release_url), "")
             urls = dict(version_url=def_.version_url, download_url=def_.download_url,
-                        release_url=safe_str(d.get("release_url")) or legacy
-                                    or def_.release_url)
+                        release_url=_url(d, "release_url") or legacy or def_.release_url)
         else:
             # release_url — только у инструментов, где он задан по умолчанию:
             # иначе API-ответ JSON скачался бы вместо бинарника.
-            urls = dict(version_url  = safe_str(d.get("version_url"))  or def_.version_url,
-                        download_url = safe_str(d.get("download_url")) or def_.download_url)
+            urls = dict(version_url  = _url(d, "version_url")  or def_.version_url,
+                        download_url = _url(d, "download_url") or def_.download_url)
         return dict(
             **urls,
             binaries     = ToolConfig._merge_binaries(d, def_),

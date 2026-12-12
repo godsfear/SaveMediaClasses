@@ -32,6 +32,13 @@ def _is_session_closed(exc: Exception) -> bool:
     return any(marker in msg for marker in _SESSION_CLOSED_MARKERS)
 
 
+
+def tools_check_due(last_check: float, now: float) -> bool:
+    """Пора проверять версии инструментов: интервал прошёл — или время
+    последней проверки из будущего (часы переводили назад, cache.json с
+    другой машины): иначе автопроверка молчала бы до той даты."""
+    return not (0 <= now - last_check < CHECK_INTERVAL_SECONDS)
+
 class SaveMediaApp:
 
     def __init__(self, paths: AppPaths) -> None:
@@ -192,7 +199,7 @@ class SaveMediaApp:
         # ── Фоновая проверка версий ───────────────────────────────────────────
         now         = time.time()
         force_check = not any(vs.has_version for vs in svc.cache.tool_versions.values())
-        tools_due   = force_check or now - svc.cache.last_check_time >= CHECK_INTERVAL_SECONDS
+        tools_due   = force_check or tools_check_due(svc.cache.last_check_time, now)
         if not tools_due:
             mins_left = int(
                 (CHECK_INTERVAL_SECONDS - (now - svc.cache.last_check_time)) / 60

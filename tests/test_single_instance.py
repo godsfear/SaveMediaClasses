@@ -62,3 +62,13 @@ def test_mutex_open_failure(monkeypatch, error, expected):
     monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: Kernel32, raising=False)
     monkeypatch.setattr(ctypes, "get_last_error", lambda: error, raising=False)
     assert single_instance.acquire("x") is expected
+
+
+def test_mutex_is_the_same_for_every_spelling_of_one_folder(tmp_path, monkeypatch):
+    """subst, junction, короткое имя 8.3 — одна папка данных, один mutex (R80)."""
+    real = tmp_path / "data"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    monkeypatch.setattr(single_instance.os.path, "realpath",
+                        lambda p: str(real) if str(p) == str(alias) else str(p))
+    assert single_instance.mutex_name(alias) == single_instance.mutex_name(real)

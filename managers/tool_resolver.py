@@ -148,8 +148,9 @@ class ToolResolver:
     def _detect_resolved_link_parent(path: str, detector: InstallationDetector) -> str:
         """ID пакета берётся из имени папки пакета в пути цели launcher/symlink."""
         normalized = os.path.abspath(path).replace("\\", "/").casefold()
-        fragment = detector.path_fragment.replace("\\", "/").casefold()
-        if not fragment or fragment not in normalized or not detector.target_marker:
+        fragments = [f.replace("\\", "/").casefold()
+                     for f in detector.path_fragment.split("|") if f]   # «|» — несколько
+        if not any(f in normalized for f in fragments) or not detector.target_marker:
             return ""
 
         target = os.path.realpath(path).replace("\\", "/")

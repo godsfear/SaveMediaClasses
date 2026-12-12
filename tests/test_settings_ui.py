@@ -343,3 +343,11 @@ def test_resumed_card_drops_the_paused_status_at_once(ui):
     card.set_paused(False)
     assert card._status.value != s.status_paused and card._status_key is None
     assert card._bar_key == "progress_color"
+
+
+def test_tool_url_typed_with_spaces_is_stored_trimmed(ui):
+    """Ссылка, вставленная с пробелом или переводом строки (R72)."""
+    field = ui.general.aria2_release_input
+    field.value = " https://example.com/aria2/releases\n"
+    field.on_change(None)
+    assert ui.svc.state.aria2c.release_url == "https://example.com/aria2/releases"

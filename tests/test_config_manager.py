@@ -682,3 +682,26 @@ def test_aria2c_flags_saved_by_1_4_to_1_7_are_dropped_too(mgr):
     from tests.test_providers import V14_ARIA2_ARGS
     _write(mgr, {"schema": 2, "tools": {"aria2c": {"parameters": {"download": V14_ARIA2_ARGS}}}})
     assert mgr.load().aria2c.parameters.download == DEFAULT_ARIA2_ARGS
+
+
+def test_tool_urls_are_read_without_surrounding_spaces(mgr):
+    """Пробел, вставленный вместе со ссылкой, давал 404 (R72)."""
+    _write(mgr, {"schema": 2, "tools": {
+        "aria2c": {"release_url": "  https://example.com/aria2/releases \n"},
+        "yt-dlp": {"version_url": " https://example.com/v ",
+                   "download_url": "https://example.com/d\t"}}})
+    state = mgr.load()
+    assert state.aria2c.release_url == "https://example.com/aria2/releases"
+    assert (state.ytdlp.version_url, state.ytdlp.download_url) == (
+        "https://example.com/v", "https://example.com/d")
+
+
+def test_unknown_window_and_timeout_keys_survive_a_save(mgr):
+    """У window и timeouts ключи тоже фиксированные: ключ новой версии той же
+    схемы не пропадает при сохранении (R85)."""
+    _write(mgr, {"schema": 2, "window": {"width": 900, "future_dock": "left"},
+                 "timeouts": {"read": 40, "future_retry": 3}})
+    mgr.save(mgr.load())
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    assert saved["window"]["future_dock"] == "left" and saved["window"]["width"] == 900
+    assert saved["timeouts"]["future_retry"] == 3 and saved["timeouts"]["read"] == 40

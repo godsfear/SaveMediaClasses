@@ -8,6 +8,8 @@ import asyncio
 import dataclasses
 import json
 
+import pytest
+
 import flet as ft
 
 import app as app_module
@@ -125,3 +127,15 @@ def test_settings_change_is_written_on_close(tmp_path, monkeypatch):
     asyncio.run(page.window.on_event(SimpleNamespace(type="close")))
     assert page.window.destroyed
     assert saved_at_close[0]["settings"]["download_tool"] == "aria2c"
+
+
+@pytest.mark.parametrize("ago, due", [
+    (10, False),
+    (app_module.CHECK_INTERVAL_SECONDS, True),
+    (-3600, True),               # время проверки из будущего (часы переводили)
+], ids=["recent", "interval-passed", "future"])
+def test_tool_check_is_due_after_the_interval_or_when_the_last_check_is_in_the_future(ago, due):
+    """last_check_time из будущего отключал автопроверку до той даты
+    (план 4, шаг 11.6; R71)."""
+    now = 1_000_000.0
+    assert app_module.tools_check_due(now - ago, now) is due

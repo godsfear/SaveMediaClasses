@@ -1,8 +1,11 @@
 """AppPaths: пути, которые должны работать и в dev, и в сборке flet build."""
 
+import os
 import sys
 import tomllib
 from pathlib import Path
+
+import pytest
 
 import paths as paths_module
 from paths import AppPaths
@@ -165,3 +168,17 @@ def test_fresher_but_read_only_portable_copy_is_reported(tmp_path, monkeypatch):
                              base_age=60, user_age=3 * 86400)
     paths = AppPaths.detect()
     assert paths.data_dir == user and paths.data_stale_from == base
+
+
+@pytest.mark.skipif(os.name != "nt", reason="известные папки — Windows")
+def test_default_download_folder_follows_a_moved_downloads_folder():
+    """«Загрузки» перенесены на другой диск — по умолчанию туда, а не в
+    %USERPROFILE%\\Downloads (R73): путь Windows для FOLDERID_Downloads."""
+    from paths import DEFAULT_DOWNLOAD_PATH, known_downloads_dir
+    assert DEFAULT_DOWNLOAD_PATH == known_downloads_dir()
+    assert os.path.isabs(DEFAULT_DOWNLOAD_PATH)
+
+
+def test_default_download_folder_falls_back_to_the_profile(monkeypatch):
+    monkeypatch.setattr(paths_module.os, "name", "posix")
+    assert paths_module.known_downloads_dir() == os.path.join(os.path.expanduser("~"), "Downloads")

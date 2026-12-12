@@ -170,3 +170,18 @@ def test_cmd_shim_is_never_a_system_tool(tmp_path, monkeypatch):
 
     monkeypatch.setenv("PATH", str(shim))                 # только .cmd — не найден
     assert ToolResolver(paths).system("yt-dlp").origin == ToolOrigin.MISSING
+
+
+def test_winget_package_folder_on_path_is_identified_as_winget(tmp_path, monkeypatch):
+    """Ссылку в WinGet\\Links создать не удалось (без режима разработчика) —
+    winget добавляет в PATH саму папку пакета (PortableInstaller.cpp): такой
+    ffmpeg тоже обновляется через winget (план 4, шаг 11.6; R74)."""
+    paths = _paths(tmp_path)
+    exe = (r"C:\Users\tester\AppData\Local\Microsoft\WinGet\Packages"
+           r"\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\ffmpeg-8.0-full_build\bin\ffmpeg.exe")
+    monkeypatch.setattr(resolver_module, "find_executable", lambda *a: exe)
+    monkeypatch.setattr(resolver_module.os.path, "realpath", lambda path: exe)
+
+    location = ToolResolver(paths).system("ffmpeg")
+
+    assert (location.manager, location.package_id) == ("winget", "Gyan.FFmpeg")

@@ -26,7 +26,9 @@ def mutex_name(data_dir) -> str:
     """Имя mutex — по папке данных: защищать надо одну БД и один config.json,
     а копия из исходников (своя папка данных) рядом с установленной — законна."""
     import hashlib
-    digest = hashlib.sha1(str(data_dir).casefold().encode("utf-8")).hexdigest()[:12]
+    # realpath: subst, junction и короткое имя 8.3 — одна и та же папка.
+    real = os.path.realpath(str(data_dir))
+    digest = hashlib.sha1(real.casefold().encode("utf-8")).hexdigest()[:12]
     return MUTEX_PREFIX + digest
 
 

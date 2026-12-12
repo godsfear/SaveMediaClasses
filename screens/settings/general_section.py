@@ -201,12 +201,12 @@ class GeneralSettings:
             (self.embed_metadata_switch, lambda v: setattr(p().embed_metadata, "state", bool(v))),
             (self.save_to_source_switch, lambda v: setattr(p().save_to_source, "state", bool(v))),
             (self.notify_switch,         lambda v: setattr(s, "notify_on_complete", bool(v))),
-            (self.yt_api_input,          lambda v: setattr(s.ytdlp, "version_url", safe_str(v))),
-            (self.yt_download_input,     lambda v: setattr(s.ytdlp, "download_url", safe_str(v))),
-            (self.deno_release_input,    lambda v: setattr(s.deno, "release_url", safe_str(v))),
-            (self.ffmpeg_version_input,  lambda v: setattr(s.ffmpeg, "version_url", safe_str(v))),
-            (self.ffmpeg_download_input, lambda v: setattr(s.ffmpeg, "download_url", safe_str(v))),
-            (self.aria2_release_input,   lambda v: setattr(s.aria2c, "release_url", safe_str(v))),
+            (self.yt_api_input,          lambda v: setattr(s.ytdlp, "version_url", safe_str(v).strip())),
+            (self.yt_download_input,     lambda v: setattr(s.ytdlp, "download_url", safe_str(v).strip())),
+            (self.deno_release_input,    lambda v: setattr(s.deno, "release_url", safe_str(v).strip())),
+            (self.ffmpeg_version_input,  lambda v: setattr(s.ffmpeg, "version_url", safe_str(v).strip())),
+            (self.ffmpeg_download_input, lambda v: setattr(s.ffmpeg, "download_url", safe_str(v).strip())),
+            (self.aria2_release_input,   lambda v: setattr(s.aria2c, "release_url", safe_str(v).strip())),
         ):
             bind_field(control, commit, emit)
 

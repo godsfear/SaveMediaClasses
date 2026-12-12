@@ -15,10 +15,11 @@ RuntimeCache — служебное состояние (версии инстр�
 from dataclasses import dataclass, field
 from typing import Any, Dict
 
+from paths import DEFAULT_DOWNLOAD_PATH
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig,
     ToolConfig, YtDlpConfig, Aria2cConfig, VersionState, ToolingConfig,
-    DEFAULT_DOWNLOAD_PATH, DEFAULT_PROXY_ADDRESS, DEFAULT_MAX_PARALLEL,
+    DEFAULT_PROXY_ADDRESS, DEFAULT_MAX_PARALLEL,
     proxy_url, safe_bool, safe_float,
 )
 

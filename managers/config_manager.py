@@ -53,7 +53,14 @@ _LEGACY_DEFAULTS_ANY_SCHEMA: dict[tuple[str, ...], tuple[Any, ...]] = {
     # --follow-torrent=mem, 1.4–1.7.1 — без --follow-metalink=mem).
     ("tools", "aria2c", "parameters", "download"): LEGACY_ARIA2_ARGS_ALL,
     ("tools", "aria2c", "parameters", "seed"):     (_LEGACY_ARIA2_SEED_ARGS,),
+    # До 1.8.0: детектор winget без папки пакетов в PATH.
+    ("tooling", "detectors", "winget", "path_fragment"): ("/microsoft/winget/links/",),
 }
+
+
+# Разделы config.json с фиксированными ключами: неизвестный ключ в них —
+# от более новой версии той же схемы (или ручная правка) и сохраняется.
+_FIXED_SECTIONS = ("settings", "window", "timeouts")
 
 
 def _drop_legacy(raw: Dict[str, Any], table: dict[tuple[str, ...], tuple[Any, ...]]) -> None:
@@ -154,7 +161,8 @@ class ConfigManager:
         # Ключи config.json текущей схемы, которых эта версия не знает (новый
         # выпуск той же схемы, ручная правка): save() возвращает их на место.
         self._unknown: dict[str, Any] = {}
-        self._unknown_settings: dict[str, Any] = {}
+        # Неизвестные ключи разделов с фиксированными ключами (_FIXED_SECTIONS).
+        self._unknown_in: dict[str, dict[str, Any]] = {}
 
     # ── Загрузка ──────────────────────────────────────────────────────────────
 
@@ -166,7 +174,7 @@ class ConfigManager:
         """Читает config.json и возвращает заполненный AppState.
         При любой ошибке возвращает AppState с дефолтами."""
         defaults = self.defaults()
-        self._unknown, self._unknown_settings = {}, {}
+        self._unknown, self._unknown_in = {}, {}
         raw = self._read_raw()
         if raw is None:
             return defaults
@@ -190,12 +198,14 @@ class ConfigManager:
             # удалённое им, и запомнить его значило бы вернуть удалённое.
             # Переходные ключи темы load() ещё читает (_load_themes) — это не
             # «неизвестное»: сохранённые, они вернули бы старые цвета.
-            defaults_settings = settings_to_dict(defaults)
-            known = {*self._serialize(defaults), "schema", "theme_mode", "theme_dark",
+            default_raw = self._serialize(defaults)
+            known = {*default_raw, "schema", "theme_mode", "theme_dark",
                      "theme_light", "saved_themes"}
             self._unknown = {k: v for k, v in raw.items() if k not in known}
-            self._unknown_settings = {k: v for k, v in cfg.items()
-                                      if k not in defaults_settings}
+            self._unknown_in = {
+                section: {k: v for k, v in raw[section].items()
+                          if k not in default_raw[section]}
+                for section in _FIXED_SECTIONS if isinstance(raw.get(section), dict)}
         settings = settings_from_dict(cfg, defaults)
         raw_proxy = settings["proxy_address"]
         try:
@@ -322,8 +332,9 @@ class ConfigManager:
             return True
         diff = dict_diff(self._serialize(state), self._serialize(self.defaults()),
                          atomic={"optional_args"})
-        if self._unknown_settings:
-            diff["settings"] = {**self._unknown_settings, **diff.get("settings", {})}
+        for section, extra in self._unknown_in.items():
+            if extra:
+                diff[section] = {**extra, **diff.get(section, {})}
         # Язык — всегда: его дефолт зависит от языка ОС, и выбор, совпавший с
         # ним, иначе не сохранился бы (смена языка Windows меняла бы и наш).
         return self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **self._unknown,

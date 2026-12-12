@@ -33,7 +33,6 @@ THUMBNAIL_SOCK_TIMEOUT = 10      # секунд — connect-таймаут httpx
 PACKAGE_CHECK_TIMEOUT   = 120.0  # секунд — winget upgrade (список обновлений)
 PACKAGE_UPGRADE_TIMEOUT = 900.0  # секунд — обновление системной копии целиком
 
-DEFAULT_DOWNLOAD_PATH = os.path.join(os.path.expanduser("~"), "Downloads")
 DEFAULT_PROXY_ADDRESS = "socks5://127.0.0.1:1080"
 # Дополнительные аргументы yt-dlp. Формата (-f) здесь больше НЕТ — выбором
 # формата владеют пресеты качества (DEFAULT_QUALITY_PRESETS): при "best" yt-dlp
