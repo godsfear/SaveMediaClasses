@@ -64,15 +64,19 @@ def test_self_update_needs_windows_build_folder(tmp_path):
     assert can_self_update(paths) is (sys.platform == "win32")
 
 
-def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10):
+def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10, ack=True):
     """Прогон установщика той же командой и окружением, что в start_install
-    (prepare_install), но синхронно: тест ждёт конца скрипта."""
+    (prepare_install), но синхронно: тест ждёт конца скрипта. ack — новая
+    версия «отметилась о старте» (в тестах exe — whoami: отметку ставит тест)."""
     import managers.app_updater as app_updater
     monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path / "temp ’x"))
     (tmp_path / "temp ’x").mkdir(exist_ok=True)
     marker = tmp_path / "update_failed.json"
     release = app_updater.DownloadedRelease(work=new.parent.parent, app_dir=new)
-    launch = app_updater.prepare_install(release, install, marker, pid=pid, retries=retries)
+    launch = app_updater.prepare_install(release, install, marker, pid=pid, retries=retries,
+                                         ack_timeout=30)
+    if ack:
+        Path(launch.env["SAVEMEDIA_UPD_ACK"]).write_text("started")
     assert len(subprocess.list2cmdline(launch.argv)) < 32_000      # лимит командной строки
     assert str(install) not in app_updater.build_install_script()  # путей в тексте нет
     done = subprocess.run(launch.argv, env=launch.env, cwd=launch.cwd,
@@ -109,7 +113,8 @@ def test_install_script_updates_program_and_keeps_user_data(tmp_path, monkeypatc
     (new / "app" / "config.json").write_bytes(b"package data")  # то же имя глубже — копируется
     (install / "tools").mkdir()
     (install / "tools" / "yt-dlp.exe").write_bytes(b"user tool")
-    (install / "old-only.dll").write_bytes(b"stale")           # лишнее не удаляется
+    (install / "old-only.dll").write_bytes(b"stale")           # лишнее в корне не удаляется
+    (install / "app" / "removed.pyc").write_bytes(b"gone")     # в папке кода — удаляется
 
     app = subprocess.Popen(["powershell", "-NoProfile", "-Command", "Start-Sleep -Milliseconds 800"])
     done, marker, launch = _run_installer(tmp_path, monkeypatch, new, install, pid=app.pid)
@@ -122,6 +127,7 @@ def test_install_script_updates_program_and_keeps_user_data(tmp_path, monkeypatc
     assert (install / "savemedia.db").read_bytes() == b"user db"
     assert (install / "tools" / "yt-dlp.exe").read_bytes() == b"user tool"
     assert (install / "old-only.dll").exists()
+    assert not (install / "app" / "removed.pyc").exists()      # зеркало папки кода
     assert not work.exists()                                   # вместе с флагом «started»
     assert not marker.exists()                                 # успех — без метки
 
@@ -275,7 +281,7 @@ def test_process_handle_is_taken_before_reporting_start():
     """Увидев «started», приложение выходит — его PID может достаться чужому
     процессу. Дескриптор берётся раньше (и явно: .NET открывает его лениво)."""
     script = build_install_script()
-    assert script.index("$p.Handle") < script.index("WriteAllText($env:SAVEMEDIA_UPD_STARTED")
+    assert script.index("$p.Handle") < script.index("WriteAllText($startedFlag")
     assert script.count("Get-Process -Id") == 1
 
 
@@ -339,3 +345,45 @@ def test_failed_update_download_leaves_no_work_folder(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         asyncio.run(app_updater.download_release(release, None, 5, lambda pct: None))
     assert not list(tmp_path.glob("SaveMedia-update-*"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_new_version_that_does_not_start_is_rolled_back(tmp_path, monkeypatch):
+    """Файлы встали, но новая версия не отметилась о старте (вылетает до окна):
+    прежние файлы — и заменённые, и удалённые зеркалом — возвращены, добавленные
+    убраны, метка not_started, запущена прежняя версия (план 3, шаг 9.5)."""
+    import managers.app_updater as app_updater
+    install, work, new = _prepare_trees(tmp_path)
+    (install / "app" / "removed.pyc").write_bytes(b"old module")
+    (new / "app" / "added.pyc").write_bytes(b"added")
+    (install / "config.json").write_bytes(b"user config")
+
+    done, marker, launch = _run_installer(tmp_path, monkeypatch, new, install,
+                                          pid=999999, ack=False)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (install / "app" / "main.pyc").read_bytes() == b"old"
+    assert (install / "app" / "removed.pyc").read_bytes() == b"old module"
+    assert not (install / "app" / "added.pyc").exists()
+    assert (install / "config.json").read_bytes() == b"user config"
+    failure = app_updater.take_update_failure(SimpleNamespace(update_marker=marker))
+    assert failure["code"] == "not_started"
+    transcript = Path(launch.env["SAVEMEDIA_UPD_TRANSCRIPT"]).read_text(encoding="utf-8",
+                                                                        errors="replace")
+    assert "did not report its start" in transcript and "relaunch:" in transcript
+
+
+def test_main_reports_its_start_before_importing_flet():
+    """Отметка новой версии — до импорта Flet и под тем же именем, что ждёт
+    установщик прежней версии."""
+    from managers.app_updater import UPDATE_ACK_ENV
+    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert f'os.environ.pop("{UPDATE_ACK_ENV}"' in source
+    assert source.index(UPDATE_ACK_ENV) < source.index("import flet")
+
+
+def test_install_script_is_packaged_next_to_the_updater():
+    """Скрипт — ресурс пакета managers (flet build пакует файлы рядом с кодом)."""
+    from managers.app_updater import build_install_script
+    script = build_install_script()
+    assert script.startswith("# ") and "SAVEMEDIA_UPD_ACK" in script

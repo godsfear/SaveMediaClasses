@@ -1,0 +1,199 @@
+﻿# Установщик обновления SaveMedia. Его запускает прежняя версия (скрипт
+# читается из файла и выполняется как scriptblock). Все параметры — переменные
+# окружения SAVEMEDIA_UPD_*: путей в тексте нет, апострофы и [ ] в именах
+# папок не становятся кодом.
+#   1. отметиться «started» — приложение выходит только после этого;
+#   2. дождаться выхода приложения;
+#   3. копия заменяемых и удаляемых файлов — для отката;
+#   4. robocopy: корень — поверх (/E), папки кода — зеркалом (/MIR), лог в
+#      UNILOG (кириллица сохраняется);
+#   5. запустить новую версию и ждать её отметки «стартовала» (main.py ставит
+#      её до окна); нет отметки или копирование не удалось — откат и метка
+#      update_failed.json;
+#   6. после отката — запустить прежнюю версию.
+# Ход работы — в транскрипте (отдельный файл: лог robocopy занят им самим).
+$ErrorActionPreference = 'Stop'
+$new = $env:SAVEMEDIA_UPD_NEW
+$install = $env:SAVEMEDIA_UPD_INSTALL
+$work = $env:SAVEMEDIA_UPD_WORK
+$log = $env:SAVEMEDIA_UPD_LOG
+$transcript = $env:SAVEMEDIA_UPD_TRANSCRIPT
+$marker = $env:SAVEMEDIA_UPD_MARKER
+$retries = $env:SAVEMEDIA_UPD_RETRIES
+$startedFlag = $env:SAVEMEDIA_UPD_STARTED
+$appId = [int]$env:SAVEMEDIA_UPD_PID
+$ack = $env:SAVEMEDIA_UPD_ACK
+$ackEnv = $env:SAVEMEDIA_UPD_ACK_ENV
+$ackTimeout = [double]$env:SAVEMEDIA_UPD_ACK_TIMEOUT
+$exe = [IO.Path]::Combine($install, $env:SAVEMEDIA_UPD_EXE)
+$keepFiles = @($env:SAVEMEDIA_UPD_KEEP_FILES -split '\|' | Where-Object { $_ })
+$keepDirs = @($env:SAVEMEDIA_UPD_KEEP_DIRS -split '\|' | Where-Object { $_ })
+$mirrorDirs = @($env:SAVEMEDIA_UPD_MIRROR_DIRS -split '\|' | Where-Object { $_ })
+# Переменные установщика приложению не нужны — убираем до любого запуска exe
+# (дочерний процесс наследует окружение).
+Get-ChildItem Env: | Where-Object { $_.Name -like 'SAVEMEDIA_UPD_*' } |
+    ForEach-Object { [Environment]::SetEnvironmentVariable($_.Name, $null) }
+
+# Дескриптор процесса приложения — ДО отметки «started»: увидев её, приложение
+# выходит, и его PID может достаться чужому процессу. .NET открывает дескриптор
+# лениво — берём его явно.
+$p = Get-Process -Id $appId -ErrorAction SilentlyContinue
+if ($p) { try { $null = $p.Handle } catch { $p = $null } }
+[IO.File]::WriteAllText($startedFlag, 'started')
+try { Start-Transcript -LiteralPath $transcript -Force | Out-Null }
+catch { Write-Output "transcript unavailable: $($_.Exception.Message)" }
+
+$backup = [IO.Path]::Combine($work, 'backup')
+$replaced = New-Object System.Collections.Generic.List[string]
+$removed = New-Object System.Collections.Generic.List[string]
+$created = New-Object System.Collections.Generic.List[string]
+
+function Save-Backup([string]$source, [string]$rel) {
+    $bak = [IO.Path]::Combine($backup, $rel)
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($bak))
+    [IO.File]::Copy($source, $bak, $true)
+}
+
+function Restore-Previous {
+    # Откат: прежние файлы (заменённые и удалённые зеркалом) — на место,
+    # добавленные — прочь. Каждый файл отдельно: занятый (причина сбоя) не
+    # должен остановить остальные.
+    foreach ($rel in @($replaced) + @($removed)) {
+        try {
+            $dst = [IO.Path]::Combine($install, $rel)
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst))
+            [IO.File]::Copy([IO.Path]::Combine($backup, $rel), $dst, $true)
+        } catch { Write-Output "rollback failed: $rel" }
+    }
+    foreach ($rel in $created) {
+        try {
+            $added = [IO.Path]::Combine($install, $rel)
+            if ([IO.File]::Exists($added)) { [IO.File]::Delete($added) }
+        } catch { Write-Output "rollback failed: $rel" }
+    }
+}
+
+function Write-Failure($code, $shown) {
+    # Метка сбоя — в своём try: занятый файл метки не должен оставить
+    # пользователя без приложения.
+    try {
+        @{ code = $code; log = $shown; robocopy_log = $log; transcript = $transcript } |
+            ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
+    } catch { Write-Output "marker failed: $($_ | Out-String)" }
+}
+
+function Open-App([string]$ackPath) {
+    # Не Start-Process: он разбирает [ ] в пути как шаблон.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exe
+    $psi.WorkingDirectory = $install
+    $psi.UseShellExecute = $false
+    if ($ackPath) { $psi.EnvironmentVariables[$ackEnv] = $ackPath }
+    return [System.Diagnostics.Process]::Start($psi)
+}
+
+# Что бы ни случилось — без приложения пользователь не остаётся.
+$relaunch = $true
+try {
+    $rc = -1; $failure = ''
+    try {
+        # exe и DLL заняты, пока приложение работает: ждём его выхода.
+        if ($p -and -not $p.WaitForExit(60000)) {
+            try { $p.Kill() } catch { Write-Output "kill failed: $($_.Exception.Message)" }
+            $p.WaitForExit(10000) | Out-Null
+        }
+        $newFull = (Get-Item -LiteralPath $new).FullName.TrimEnd('\')
+        $installFull = (Get-Item -LiteralPath $install).FullName.TrimEnd('\')
+        # Время записи новых файлов — «сейчас»: файл с тем же размером и временем
+        # robocopy относит к Same/Modified и пропускает (/IM есть не во всех Windows).
+        $now = Get-Date
+        $files = @(Get-ChildItem -LiteralPath $newFull -Recurse -File -Force)
+        foreach ($f in $files) {
+            try { $f.LastWriteTime = $now } catch { Write-Output "touch failed: $($f.FullName)" }
+        }
+        # Копия заменяемых файлов и список добавляемых — для отката.
+        $incoming = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($f in $files) {
+            $rel = $f.FullName.Substring($newFull.Length).TrimStart('\')
+            [void]$incoming.Add($rel)
+            if ($rel.Contains('\')) {
+                if ($keepDirs -contains $rel.Split('\')[0]) { continue }
+            } elseif ($keepFiles | Where-Object { $rel -like $_ }) { continue }
+            $dst = [IO.Path]::Combine($installFull, $rel)
+            if ([IO.File]::Exists($dst)) {
+                Save-Backup $dst $rel
+                $replaced.Add($rel)
+            } else { $created.Add($rel) }
+        }
+        # Папки кода — зеркалом: модули, которых нет в новой версии, удаляются
+        # (иначе копились бы от версии к версии). Удаляемое — тоже в копию.
+        $mirrored = @($mirrorDirs | Where-Object { [IO.Directory]::Exists([IO.Path]::Combine($newFull, $_)) })
+        foreach ($dir in $mirrored) {
+            $old = [IO.Path]::Combine($installFull, $dir)
+            if (-not [IO.Directory]::Exists($old)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $old -Recurse -File -Force)) {
+                $rel = $f.FullName.Substring($installFull.Length).TrimStart('\')
+                if ($incoming.Contains($rel)) { continue }
+                Save-Backup $f.FullName $rel
+                $removed.Add($rel)
+            }
+        }
+        # Корень — поверх, ничего не удаляя (/E). Исключения — путями ИСТОЧНИКА:
+        # имя без пути совпало бы на любой глубине, путь назначения действует
+        # лишь на /PURGE. Маски robocopy с полным путём не принимает —
+        # разворачиваем по источнику.
+        $xd = @(@($keepDirs) + @($mirrored) | ForEach-Object { [IO.Path]::Combine($newFull, $_) })
+        $xf = @(foreach ($k in $keepFiles) {
+            if ($k.Contains('*')) {
+                Get-ChildItem -LiteralPath $newFull -File -Filter $k | ForEach-Object { $_.FullName }
+            } else { [IO.Path]::Combine($newFull, $k) }
+        })
+        $common = @('/IS', '/IT', "/R:$retries", '/W:1', '/NP', '/NFL', '/NDL')
+        $robo = @($newFull, $installFull, '/E') + $common + @("/UNILOG:$log", '/XD') + $xd + @('/XF') + $xf
+        & robocopy @robo | Out-Null
+        $rc = $LASTEXITCODE
+        foreach ($dir in $mirrored) {
+            if ($rc -ge 8) { break }
+            $robo = @([IO.Path]::Combine($newFull, $dir), [IO.Path]::Combine($installFull, $dir),
+                      '/MIR') + $common + @("/UNILOG+:$log")
+            & robocopy @robo | Out-Null
+            $rc = [Math]::Max($rc, $LASTEXITCODE)
+        }
+    } catch {
+        $failure = ($_ | Out-String)
+        Write-Output $failure
+    }
+    if (($failure -ne '') -or ($rc -ge 8) -or ($rc -lt 0)) {
+        Restore-Previous
+        $code = if ($rc -ge 0) { $rc } else { 'error' }
+        $shown = if ($rc -ge 8) { $log } else { $transcript }
+        Write-Failure $code $shown
+    } else {
+        # Новая версия отмечается первым делом при старте (main.py). Нет
+        # отметки — значит, она не запускается: откат и прежняя версия.
+        Write-Output "start new version: $exe"
+        $app = Open-App $ack
+        $relaunch = $false
+        $deadline = (Get-Date).AddSeconds($ackTimeout)
+        while (-not [IO.File]::Exists($ack) -and -not $app.HasExited -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 200
+        }
+        if ([IO.File]::Exists($ack)) {
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+        } else {
+            Write-Output 'new version did not report its start: rolling back'
+            if (-not $app.HasExited) {
+                try { $app.Kill() } catch { Write-Output "kill failed: $($_.Exception.Message)" }
+                $app.WaitForExit(10000) | Out-Null
+            }
+            Restore-Previous
+            Write-Failure 'not_started' $transcript
+            $relaunch = $true
+        }
+    }
+} finally {
+    if ($relaunch) { Write-Output "relaunch: $exe" }
+    try { Stop-Transcript | Out-Null } catch { Write-Output 'transcript was not running' }
+    if ($relaunch) { Open-App '' | Out-Null }
+}
+exit 0

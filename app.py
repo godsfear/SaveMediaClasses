@@ -245,6 +245,9 @@ class SaveMediaApp:
         failure = take_update_failure(svc.paths)
         if failure is not None:
             s = Locale.load(svc.state.language)
+            # not_started — файлы встали, но новая версия не запустилась:
+            # установщик вернул прежнюю (эту).
+            key = ("update_not_started" if failure.get("code") == "not_started"
+                   else "update_install_failed")
             nav_ctrl.show_notice(s.update_failed_title, s.fmt(
-                "update_install_failed", code=failure.get("code", "?"),
-                log=failure.get("log", "")))
+                key, code=failure.get("code", "?"), log=failure.get("log", "")))

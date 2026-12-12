@@ -5,13 +5,16 @@ CI публикует сборку в GitHub Releases как SaveMedia_win64.zip
 SaveMedia/ с SaveMedia.exe). Самообновление — только для Windows-сборки в
 записываемой папке:
   1. скачать архив релиза и распаковать во временную папку;
-  2. запустить PowerShell-скрипт и дождаться его отметки «started»: он ждёт
-     выхода приложения, копирует новые файлы поверх папки программы (с копией
-     заменяемых и откатом при сбое) и запускает exe заново;
+  2. запустить PowerShell-скрипт (managers/install.ps1) и дождаться его отметки
+     «started»: он ждёт выхода приложения, копирует новые файлы (с копией
+     заменяемых и удаляемых), запускает новую версию и ждёт её отметки о старте —
+     без неё (или при сбое копирования) возвращает прежние файлы и запускает
+     прежнюю версию;
   3. закрыть приложение.
-Копирование — robocopy /E: в папке программы ничего не удаляется, а данные
-пользователя (config.json, база, лог, tools/) исключены явно. В остальных случаях
-(запуск из исходников, папка только на чтение) UI открывает страницу релиза.
+Корень папки программы — robocopy /E (ничего не удаляется), папки кода сборки —
+зеркалом (/MIR): удалённые в новой версии модули не копятся. Данные пользователя
+(config.json, база, лог, tools/) исключены явно. В остальных случаях (запуск из
+исходников, папка только на чтение) UI открывает страницу релиза.
 """
 
 from __future__ import annotations
@@ -42,6 +45,14 @@ EXE_NAME     = "SaveMedia.exe"
 _KEEP_FILES = ("config.json", "savemedia.db", "savemedia.db-wal", "savemedia.db-shm",
                "savemedia.log*", "update_failed.json", "cache.json", "config.json.v1.bak")
 _KEEP_DIRS  = ("tools",)
+# Папки кода сборки flet: зеркалируются (лишнее удаляется, с копией для отката).
+_MIRROR_DIRS = ("app", "Lib", "DLLs", "site-packages", "data")
+# Новая версия отмечается при старте (main.py пишет файл из этой переменной
+# окружения первым делом, до Flet). Это контракт со скриптом установщика
+# ПРЕЖНЕЙ версии: будущие версии обязаны его сохранять.
+UPDATE_ACK_ENV = "SAVEMEDIA_UPDATE_ACK"
+# Секунд ждём отметки новой версии: холодный старт под антивирусом бывает долгим.
+_ACK_TIMEOUT = 120.0
 
 
 @dataclass(frozen=True)
@@ -181,119 +192,13 @@ _ENV_PREFIX = "SAVEMEDIA_UPD_"
 _STARTED_TIMEOUT = 15.0
 
 
+_SCRIPT = Path(__file__).with_name("install.ps1")
+
+
 def build_install_script() -> str:
-    """PowerShell-скрипт установки (параметры — переменные SAVEMEDIA_UPD_*):
-      1. отметиться «started» — приложение выходит только после этого;
-      2. дождаться выхода приложения;
-      3. сохранить копию заменяемых файлов, скопировать новые поверх (robocopy,
-         лог в UNILOG — кириллица сохраняется);
-      4. при коде robocopy ≥ 8 — вернуть прежние файлы и удалить добавленные;
-      5. всегда — запустить приложение; при сбое — метка update_failed.json.
-    Ход работы — в транскрипте (отдельный файл: лог robocopy занят им самим)."""
-    keep_files = ", ".join(f"'{name}'" for name in _KEEP_FILES)
-    keep_dirs = ", ".join(f"'{name}'" for name in _KEEP_DIRS)
-    return f"""$ErrorActionPreference = 'Stop'
-$new = $env:SAVEMEDIA_UPD_NEW; $install = $env:SAVEMEDIA_UPD_INSTALL
-$work = $env:SAVEMEDIA_UPD_WORK; $log = $env:SAVEMEDIA_UPD_LOG
-$transcript = $env:SAVEMEDIA_UPD_TRANSCRIPT; $marker = $env:SAVEMEDIA_UPD_MARKER
-$retries = $env:SAVEMEDIA_UPD_RETRIES; $exe = [IO.Path]::Combine($install, '{EXE_NAME}')
-# Дескриптор процесса приложения — ДО отметки «started»: увидев её, приложение
-# выходит, и его PID может достаться чужому процессу. .NET открывает дескриптор
-# лениво — берём его явно.
-$p = Get-Process -Id ([int]$env:SAVEMEDIA_UPD_PID) -ErrorAction SilentlyContinue
-if ($p) {{ try {{ $null = $p.Handle }} catch {{ $p = $null }} }}
-[IO.File]::WriteAllText($env:SAVEMEDIA_UPD_STARTED, 'started')
-try {{ Start-Transcript -LiteralPath $transcript -Force | Out-Null }} catch {{}}
-try {{
-$keepFiles = @({keep_files}); $keepDirs = @({keep_dirs})
-$rc = -1; $failure = ''
-$replaced = New-Object System.Collections.Generic.List[string]
-$created = New-Object System.Collections.Generic.List[string]
-$backup = [IO.Path]::Combine($work, 'backup')
-try {{
-    # exe и DLL заняты, пока приложение работает: ждём его выхода.
-    if ($p -and -not $p.WaitForExit(60000)) {{
-        try {{ $p.Kill() }} catch {{}}
-        $p.WaitForExit(10000) | Out-Null
-    }}
-    $newFull = (Get-Item -LiteralPath $new).FullName.TrimEnd('\\')
-    # Время записи новых файлов — «сейчас»: файл с тем же размером и временем
-    # robocopy относит к Same/Modified и пропускает (/IM есть не во всех Windows).
-    $now = Get-Date
-    $files = @(Get-ChildItem -LiteralPath $newFull -Recurse -File -Force)
-    foreach ($f in $files) {{ try {{ $f.LastWriteTime = $now }} catch {{}} }}
-    # Копия заменяемых файлов и список добавляемых — для отката.
-    foreach ($f in $files) {{
-        $rel = $f.FullName.Substring($newFull.Length).TrimStart('\\')
-        if ($rel.Contains('\\')) {{
-            if ($keepDirs -contains $rel.Split('\\')[0]) {{ continue }}
-        }} elseif ($keepFiles | Where-Object {{ $rel -like $_ }}) {{ continue }}
-        $dst = [IO.Path]::Combine($install, $rel)
-        if ([IO.File]::Exists($dst)) {{
-            $bak = [IO.Path]::Combine($backup, $rel)
-            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($bak))
-            [IO.File]::Copy($dst, $bak, $true)
-            $replaced.Add($rel)
-        }} else {{ $created.Add($rel) }}
-    }}
-    # /E — поверх, ничего не удаляя. Исключения — путями ИСТОЧНИКА: имя без
-    # пути совпало бы на любой глубине, путь назначения действует лишь на /PURGE.
-    $xd = @($keepDirs | ForEach-Object {{ [IO.Path]::Combine($newFull, $_) }})
-    # Маски robocopy с полным путём не принимает — разворачиваем по источнику.
-    $xf = @(foreach ($k in $keepFiles) {{
-        if ($k.Contains('*')) {{
-            Get-ChildItem -LiteralPath $newFull -File -Filter $k | ForEach-Object {{ $_.FullName }}
-        }} else {{ [IO.Path]::Combine($newFull, $k) }}
-    }})
-    $robo = @($newFull, $install, '/E', '/IS', '/IT', "/R:$retries", '/W:1', '/NP', '/NFL',
-              '/NDL', "/UNILOG:$log", '/XD') + $xd + @('/XF') + $xf
-    & robocopy @robo | Out-Null
-    $rc = $LASTEXITCODE
-}} catch {{
-    $failure = ($_ | Out-String)
-    Write-Output $failure
-}}
-$failed = ($failure -ne '') -or ($rc -ge 8) -or ($rc -lt 0)
-if ($failed) {{
-    # Откат: прежние файлы — на место, добавленные — прочь. Каждый файл
-    # отдельно: занятый (причина сбоя) не должен остановить остальные.
-    foreach ($rel in $replaced) {{
-        try {{ [IO.File]::Copy([IO.Path]::Combine($backup, $rel),
-                               [IO.Path]::Combine($install, $rel), $true) }}
-        catch {{ Write-Output "rollback failed: $rel" }}
-    }}
-    foreach ($rel in $created) {{
-        try {{ $added = [IO.Path]::Combine($install, $rel)
-               if ([IO.File]::Exists($added)) {{ [IO.File]::Delete($added) }} }}
-        catch {{ Write-Output "rollback failed: $rel" }}
-    }}
-    $code = if ($rc -ge 0) {{ $rc }} else {{ 'error' }}
-    $shown = if ($rc -ge 8) {{ $log }} else {{ $transcript }}
-    # Метка сбоя — в своём try: занятый файл метки не должен оставить
-    # пользователя без приложения.
-    try {{
-        @{{ code = $code; log = $shown; robocopy_log = $log; transcript = $transcript }} |
-            ConvertTo-Json | Set-Content -LiteralPath $marker -Encoding UTF8
-    }} catch {{ Write-Output "marker failed: $($_ | Out-String)" }}
-}} else {{
-    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-}}
-}} finally {{
-    # Перезапуск — всегда, что бы ни случилось выше; переменные установщика
-    # приложению не нужны.
-    Write-Output "relaunch: $exe"
-    try {{ Stop-Transcript | Out-Null }} catch {{}}
-    Get-ChildItem Env: | Where-Object {{ $_.Name -like '{_ENV_PREFIX}*' }} |
-        ForEach-Object {{ [Environment]::SetEnvironmentVariable($_.Name, $null) }}
-    # Не Start-Process: он разбирает [ ] в пути как шаблон.
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $exe
-    $psi.WorkingDirectory = $install
-    $psi.UseShellExecute = $false
-    [System.Diagnostics.Process]::Start($psi) | Out-Null
-}}
-exit 0
-"""
+    """Текст скрипта установщика (managers/install.ps1; параметры — переменные
+    SAVEMEDIA_UPD_*, путей в тексте нет)."""
+    return _SCRIPT.read_text(encoding="utf-8-sig")
 
 
 def _launch_env() -> dict[str, str]:
@@ -321,7 +226,8 @@ class InstallLaunch:
 
 
 def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: Path, *,
-                    pid: int | None = None, retries: int = 10) -> InstallLaunch:
+                    pid: int | None = None, retries: int = 10,
+                    ack_timeout: float = _ACK_TIMEOUT) -> InstallLaunch:
     """Записать скрипт в рабочую папку релиза и собрать команду запуска.
     Логи — в %TEMP%: SaveMedia-update.log (robocopy) и
     SaveMedia-update-transcript.log."""
@@ -330,6 +236,8 @@ def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: 
     work.mkdir(parents=True, exist_ok=True)
     started = work / "started"
     started.unlink(missing_ok=True)
+    ack = work / "alive"              # отметка новой версии о старте
+    ack.unlink(missing_ok=True)
     script = work / "install.ps1"
     script.write_text(build_install_script(), encoding="utf-8-sig")  # BOM: PS 5.1 иначе ANSI
     env = _launch_env()
@@ -339,6 +247,9 @@ def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: 
         "LOG": temp / "SaveMedia-update.log",
         "TRANSCRIPT": temp / "SaveMedia-update-transcript.log",
         "MARKER": marker_path, "STARTED": started,
+        "EXE": EXE_NAME, "KEEP_FILES": "|".join(_KEEP_FILES),
+        "KEEP_DIRS": "|".join(_KEEP_DIRS), "MIRROR_DIRS": "|".join(_MIRROR_DIRS),
+        "ACK": ack, "ACK_ENV": UPDATE_ACK_ENV, "ACK_TIMEOUT": ack_timeout,
     }.items()})
     # Код читается из файла внутри -Command: политика выполнения (в т.ч. заданная
     # групповой политикой) действует на -File, но не на scriptblock.

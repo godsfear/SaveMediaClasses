@@ -284,6 +284,7 @@ class Strings:
     update_install_now_confirm: str = ""
     update_failed_title:  str = ""
     update_install_failed: str = ""  # {code}, {log}
+    update_not_started:   str = ""  # {log}
     close_confirm_text:   str = ""
     btn_exit_anyway:      str = ""
     config_issue_title:   str = ""
