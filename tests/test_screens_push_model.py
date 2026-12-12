@@ -368,3 +368,25 @@ def test_main_screen_does_not_change_cookies_state(svc):
     screen.update_cookies_ui()
     assert screen.cookies_enabled_switch.value is True
     assert screen.cookies_enabled_switch.disabled is False
+
+
+def test_history_reuses_cards_when_the_search_narrows_the_list(svc, monkeypatch):
+    """Поиск и фильтр сужают список — оставшиеся карточки не пересоздаются
+    (характеризация перед шагом 11.4)."""
+    from managers.models import DownloadRecord
+    from screens.history_screen import HistoryScreen
+    recs = [DownloadRecord(task_id=t, url=f"https://x/{t}", source="yt-dlp", status="failed",
+                           started_at=1.0, finished_at=2.0, error_message="x")
+            for t in ("a", "b")]
+    shown = list(recs)
+    history = SimpleNamespace(search=lambda text, status=None: shown, stats=lambda: {})
+    screen = HistoryScreen(_page(), state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                           history=history, safe_update=svc.safe_update)
+    screen.layout.visible = True
+    made = []
+    real = screen._make_card
+    monkeypatch.setattr(screen, "_make_card", lambda rec: made.append(rec.task_id) or real(rec))
+    screen.refresh()
+    shown[:] = recs[:1]
+    screen.refresh()
+    assert made == ["a", "b"]

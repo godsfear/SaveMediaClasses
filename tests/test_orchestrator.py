@@ -308,3 +308,17 @@ def test_no_downloads_start_while_temp_folders_are_cleaned(monkeypatch):
     from managers.download_orchestrator import SubmitOutcome
     assert SubmitOutcome("cleaning_temp").msg().key == "err_cleaning_temp"
     assert orch.submit("https://a/b.zip", "aria2c").status == "started"
+
+
+def test_submit_reports_the_first_failing_check_in_a_fixed_order():
+    """Порядок проверок submit: неверная ссылка → слоты заняты → уже идёт →
+    повтор по истории (характеризация перед шагом 11.2)."""
+    url = "https://a/b.zip"
+    full = FakeDM(at_capacity=True, active_url=url)
+    assert make_orch(dm=full)[0].submit("   ", "aria2c").status == "invalid"
+    assert make_orch(dm=full)[0].submit(url, "aria2c").status == "at_capacity"
+    busy = FakeDM(active_url=url)
+    assert make_orch(dm=busy, db=FakeDB(completed=object()))[0].submit(
+        url, "aria2c").status == "already_active"
+    assert make_orch(db=FakeDB(completed=object()))[0].submit(
+        url, "aria2c").status == "duplicate"

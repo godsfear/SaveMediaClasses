@@ -842,3 +842,16 @@ def test_aria2c_never_reads_its_config_file(paths, seed):
     argv = Aria2cProvider(paths, FakeResolver()).build_command(
         "aria2c.exe", snap("magnet:?xt=urn:btih:abc", download_path="C:/dl", seed=seed)).argv
     assert "--no-conf=true" in argv
+
+
+# ── Характеризация неизменного (план 4, шаг 11.0) ─────────────────────────────
+
+@pytest.mark.parametrize("url", ["https://ex.com/f.zip", "C:/films/movie.torrent"],
+                         ids=["http", "local-torrent"])
+def test_single_phase_aria2_downloads_show_progress_from_the_first_readout(paths, url):
+    """Обычная http-загрузка и локальный .torrent — одна фаза: прогресс виден
+    с первой же сводки (это не должно измениться при правке фазы метаданных)."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap(url, download_path="C:/dl"))
+    assert p.parse_progress(job, "[#aaaa11 1MiB/10MiB(10%) CN:1 DL:1MiB]") == 0.10
+    assert p.parse_progress(job, "[#aaaa11 5MiB/10MiB(50%) CN:1 DL:1MiB]") == 0.50
