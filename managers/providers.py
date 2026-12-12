@@ -1406,6 +1406,10 @@ def _bdecode(data: bytes, i: int = 0):
         return out, i + 1
     colon = data.index(b":", i)                    # string: <len>:<bytes>
     n = int(data[i:colon]); start = colon + 1
+    # Длина — от файла извне: отрицательная вернула бы индекс назад (разбор
+    # «d-3:» не завершался — R130), слишком большая — читала бы мимо конца.
+    if n < 0 or start + n > len(data):
+        raise ValueError(f"bad bencode string length {n} at {i}")
     return data[start:start + n], start + n
 
 

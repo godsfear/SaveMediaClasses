@@ -79,6 +79,9 @@ def parse_url_lines(raw: str) -> list:
     urls = []
     for line in (raw or "").splitlines():
         u = line.strip()
+        # «Копировать как путь» Проводника берёт путь в кавычки (R142).
+        if len(u) >= 2 and u[0] == u[-1] == '"':
+            u = u[1:-1].strip()
         if u and u not in seen:
             seen.add(u)
             urls.append(u)

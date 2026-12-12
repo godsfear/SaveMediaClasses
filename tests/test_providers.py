@@ -1394,3 +1394,41 @@ def test_real_torrents_give_their_name_and_infohash(tmp_path):
     utf8.write_bytes(bencode({b"announce": b"http://127.0.0.1:9/a", b"info": info}))
     assert torrent_name(str(utf8)) == "Юникод"
     assert torrent_infohash(str(utf8)) == hashlib.sha1(bencode(info)).hexdigest()
+
+
+# ── Разбор .torrent и ссылок (план 6, шаг 15.1) ───────────────────────────────
+
+@pytest.mark.parametrize("data", [b"d-3:", b"l-3:", b"d4:info999999999:x", b"d3:abc"],
+                         ids=["negative-in-dict", "negative-in-list", "too-long", "truncated"])
+def test_broken_torrent_is_rejected_quickly(tmp_path, data):
+    """R130: «.torrent» из 4 байт (d-3:) вешал разбор навсегда — в потоке
+    интерфейса после «Скачать». Испорченный файл — пустой ответ за миг."""
+    import threading
+    path = tmp_path / "bad.torrent"
+    path.write_bytes(data)
+    results = []
+
+    def parse():
+        results.extend([torrent_name(str(path)), torrent_infohash(str(path)),
+                        content_hash(str(path))])
+
+    thread = threading.Thread(target=parse, daemon=True)
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive() and results == ["", "", ""]
+
+
+@pytest.mark.parametrize("pasted, url", [
+    ('"C:\\Users\\me\\film.torrent"', "C:\\Users\\me\\film.torrent"),
+    ('  "https://ex.com/a b.iso"  ', "https://ex.com/a b.iso"),
+    ('C:\\x\\"odd".torrent', 'C:\\x\\"odd".torrent'),
+])
+def test_quoted_path_from_copy_as_path_is_recognised(pasted, url):
+    """R142: «Копировать как путь» в Проводнике даёт путь в кавычках —
+    распознаётся (и в буфере обмена) как .torrent, а не уходит в yt-dlp."""
+    from config import parse_url_lines
+    assert parse_url_lines(pasted) == [url]
+    registry = ProviderRegistry(None)
+    if url.endswith(".torrent") and url.startswith("C:\\Users"):
+        assert registry.resolve_for_url(parse_url_lines(pasted)[0]) == "aria2c"
+        assert registry.extract_urls(pasted) == [url]
