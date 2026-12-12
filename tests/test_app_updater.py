@@ -465,3 +465,47 @@ def test_release_lists_its_checksum_asset():
     bare = app_release(Release(tag="v1.7.0", page_url="p",
                                assets={"SaveMedia_win64.zip": "https://h/z"}))
     assert bare.asset_url == "" and bare.page_url == "p"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_new_exe_that_cannot_start_at_all_is_rolled_back(tmp_path, monkeypatch):
+    """Новый SaveMedia.exe не запускается вовсе (антивирус, битый файл —
+    Process.Start бросает): тот же откат, что при отсутствии отметки, и
+    прежняя версия запущена (план 4, шаг 10.3)."""
+    import managers.app_updater as app_updater
+    install, work, new = _prepare_trees(tmp_path)
+    (new / EXE_NAME).write_bytes(b"not a PE file")
+    old_exe = (install / EXE_NAME).read_bytes()
+
+    done, marker, launch = _run_installer(tmp_path, monkeypatch, new, install,
+                                          pid=999999, ack=False)
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (install / EXE_NAME).read_bytes() == old_exe
+    assert (install / "app" / "main.pyc").read_bytes() == b"old"
+    assert app_updater.take_update_failure(SimpleNamespace(update_marker=marker))["code"] \
+        == "not_started"
+    transcript = Path(launch.env["SAVEMEDIA_UPD_TRANSCRIPT"]).read_text(encoding="utf-8",
+                                                                        errors="replace")
+    assert "relaunch:" in transcript
+
+
+def test_relaunched_app_does_not_inherit_the_installer_execution_policy():
+    """-ExecutionPolicy Bypass установщика PowerShell кладёт в окружение
+    (PSExecutionPolicyPreference) — запускаемое приложение и его дочерние
+    процессы её не наследуют; PSModulePath — исходный (план 4, шаг 10.3)."""
+    script = build_install_script()
+    assert "EnvironmentVariables.Remove('PSExecutionPolicyPreference')" in script
+    assert "$env:SAVEMEDIA_UPD_PSMODULEPATH" in script
+    source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
+    assert 'os.environ.pop("PSExecutionPolicyPreference", None)' in source
+
+
+def test_installer_gets_the_original_module_path(tmp_path, monkeypatch):
+    import managers.app_updater as app_updater
+    monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setenv("PSModulePath", r"C:\mods")
+    launch = app_updater.prepare_install(
+        app_updater.DownloadedRelease(work=tmp_path / "work", app_dir=tmp_path / "new"),
+        tmp_path / "install", tmp_path / "marker.json")
+    assert launch.env["SAVEMEDIA_UPD_PSMODULEPATH"] == r"C:\mods"

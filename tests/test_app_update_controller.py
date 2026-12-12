@@ -3,6 +3,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 import controllers.app_update_controller as module
 from controllers.app_update_controller import AppUpdateController
 from events import EventBus, StatusMessageEvent
@@ -288,11 +290,22 @@ def test_tool_update_started_during_the_download_delays_the_install(monkeypatch)
     assert ctrl._ready is not None and statuses[-1].msg.key == "update_wait_tools"
 
 
-def test_app_installing_is_cleared_if_the_app_did_not_exit(monkeypatch):
+@pytest.mark.parametrize("exit_fails", [False, True], ids=["exit-returned", "exit-raised"])
+def test_app_stays_closing_once_the_installer_has_started(monkeypatch, exit_fails):
+    """Установщик стартовал — он закроет приложение (через 60 с — силой), даже
+    если наш выход не удался: новые загрузки не принимаются, пользователь
+    предупреждён (план 4, шаг 10.3; раньше флаг снимался — R78)."""
     from managers.app_activity import AppActivity
-    ctrl, _views, _statuses = _controller(monkeypatch, _release("1.3.0"))
+    ctrl, _views, statuses = _controller(monkeypatch, _release("1.3.0"))
     _stub_install(monkeypatch, ctrl)
     ctrl._activity = AppActivity(lambda: False)
+
+    async def broken_exit():
+        raise RuntimeError("window is gone")
+
+    if exit_fails:
+        ctrl._exit_app = broken_exit
     asyncio.run(ctrl.check())
-    asyncio.run(ctrl.install())                     # exit_app-заглушка вернулась
-    assert ctrl._activity.app_installing is False
+    asyncio.run(ctrl.install())
+    assert ctrl._activity.app_installing is True
+    assert statuses[-1].msg.key == "update_closing"

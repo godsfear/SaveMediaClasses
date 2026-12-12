@@ -177,6 +177,7 @@
     "update_install_now_confirm": "Downloads and seeding will be interrupted (unfinished ones can be resumed from History). Install the update now?",
     "update_redownload": "The downloaded update was removed by temporary file cleanup — download it again.",
     "update_wait_tools": "Wait for the tool update to finish — installing SaveMedia closes the program.",
+    "update_closing": "SaveMedia will close to install the update.",
     "err_app_installing": "A SaveMedia update is being installed — new downloads are not started.",
     "err_cleaning_temp": "Temporary folders are being cleaned — start the download after that.",
     "close_confirm_tools_title": "Tools are being updated",

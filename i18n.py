@@ -278,6 +278,7 @@ class Strings:
     update_install_now:       str = ""
     update_redownload:       str = ""
     update_wait_tools:       str = ""
+    update_closing:          str = ""
     err_app_installing:      str = ""
     close_confirm_tools_title: str = ""
     close_confirm_tools:     str = ""

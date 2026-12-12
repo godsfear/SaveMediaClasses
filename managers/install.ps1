@@ -29,6 +29,9 @@ $exe = [IO.Path]::Combine($install, $env:SAVEMEDIA_UPD_EXE)
 $keepFiles = @($env:SAVEMEDIA_UPD_KEEP_FILES -split '\|' | Where-Object { $_ })
 $keepDirs = @($env:SAVEMEDIA_UPD_KEEP_DIRS -split '\|' | Where-Object { $_ })
 $mirrorDirs = @($env:SAVEMEDIA_UPD_MIRROR_DIRS -split '\|' | Where-Object { $_ })
+# PSModulePath приложения до запуска PowerShell (Windows PowerShell дописывает
+# свои пути) — запускаемому exe возвращаем исходный.
+$modulePath = $env:SAVEMEDIA_UPD_PSMODULEPATH
 # Переменные установщика приложению не нужны — убираем до любого запуска exe
 # (дочерний процесс наследует окружение).
 Get-ChildItem Env: | Where-Object { $_.Name -like 'SAVEMEDIA_UPD_*' } |
@@ -85,12 +88,18 @@ function Write-Failure($Code, [string]$Shown, [string]$Marker, [string]$Log,
     } catch { Write-Output "marker failed: $($_ | Out-String)" }
 }
 
-function Open-App([string]$Exe, [string]$Install, [string]$AckEnv, [string]$AckPath) {
+function Open-App([string]$Exe, [string]$Install, [string]$AckEnv, [string]$AckPath,
+                  [string]$ModulePath) {
     # Не Start-Process: он разбирает [ ] в пути как шаблон.
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $Exe
     $psi.WorkingDirectory = $Install
     $psi.UseShellExecute = $false
+    # -ExecutionPolicy Bypass этого скрипта PowerShell держит в окружении —
+    # приложению и его дочерним процессам он не достаётся.
+    $psi.EnvironmentVariables.Remove('PSExecutionPolicyPreference')
+    if ($ModulePath) { $psi.EnvironmentVariables['PSModulePath'] = $ModulePath }
+    else { $psi.EnvironmentVariables.Remove('PSModulePath') }
     if ($AckPath) { $psi.EnvironmentVariables[$AckEnv] = $AckPath }
     return [System.Diagnostics.Process]::Start($psi)
 }
@@ -176,10 +185,15 @@ try {
         # Новая версия отмечается первым делом при старте (main.py). Нет
         # отметки — значит, она не запускается: откат и прежняя версия.
         Write-Output "start new version: $exe"
-        $app = Open-App -Exe $exe -Install $install -AckEnv $ackEnv -AckPath $ack
+        # Не запустилась вовсе (антивирус, SmartScreen, битый файл) — то же,
+        # что «не отметилась»: откат ниже.
+        $app = $null
+        $launch = @{ Exe = $exe; Install = $install; AckEnv = $ackEnv; ModulePath = $modulePath }
+        try { $app = Open-App @launch -AckPath $ack } catch { Write-Output "new version did not start: $($_.Exception.Message)" }
         $relaunch = $false
         $deadline = (Get-Date).AddSeconds($ackTimeout)
-        while (-not [IO.File]::Exists($ack) -and -not $app.HasExited -and (Get-Date) -lt $deadline) {
+        while ($app -and -not [IO.File]::Exists($ack) -and -not $app.HasExited -and
+               (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 200
         }
         if ([IO.File]::Exists($ack)) {
@@ -188,7 +202,7 @@ try {
             Write-Output 'new version did not report its start: rolling back'
             # Файлы зависшей версии заняты, пока она жива: снять и дождаться
             # выхода (антивирус может держать процесс) — иначе откат половинчатый.
-            if (-not $app.HasExited) {
+            if ($app -and -not $app.HasExited) {
                 try { $app.Kill() } catch { Write-Output "kill failed: $($_.Exception.Message)" }
                 if (-not $app.WaitForExit(30000)) { Write-Output 'new version is still running' }
             }
@@ -202,6 +216,9 @@ try {
 } finally {
     if ($relaunch) { Write-Output "relaunch: $exe" }
     try { Stop-Transcript | Out-Null } catch { Write-Output 'transcript was not running' }
-    if ($relaunch) { Open-App -Exe $exe -Install $install -AckEnv $ackEnv -AckPath '' | Out-Null }
+    if ($relaunch) {
+        $launch = @{ Exe = $exe; Install = $install; AckEnv = $ackEnv; ModulePath = $modulePath }
+        try { Open-App @launch -AckPath '' | Out-Null } catch { Write-Output "relaunch failed: $($_.Exception.Message)" }
+    }
 }
 exit 0

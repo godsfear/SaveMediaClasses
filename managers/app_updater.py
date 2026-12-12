@@ -261,6 +261,9 @@ def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: 
         "EXE": EXE_NAME, "KEEP_FILES": "|".join(_KEEP_FILES),
         "KEEP_DIRS": "|".join(_KEEP_DIRS), "MIRROR_DIRS": "|".join(_MIRROR_DIRS),
         "ACK": ack, "ACK_ENV": UPDATE_ACK_ENV, "ACK_TIMEOUT": ack_timeout,
+        # Исходный PSModulePath (Windows PowerShell дописывает свои пути) —
+        # установщик вернёт его запускаемому приложению.
+        "PSMODULEPATH": os.environ.get("PSModulePath", ""),
     }.items()})
     # Код читается из файла внутри -Command: политика выполнения (в т.ч. заданная
     # групповой политикой) действует на -File, но не на scriptblock.

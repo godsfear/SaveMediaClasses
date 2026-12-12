@@ -208,12 +208,14 @@ class AppUpdateController:
             self._log.exception("App update failed")
             self._announce(Msg.of("update_failed", "error", detail=str(err)))
             return
+        # Установщик стартовал — он закроет приложение и сам (через 60 с —
+        # силой), даже если наш выход не удастся. Поэтому app_installing не
+        # снимается: новые загрузки оборвались бы; пользователь предупреждён.
         try:
             await self._exit_app()
-        finally:
-            # Приложение не закрылось (сбой выхода) — загрузки не блокируются
-            # навсегда.
-            self._activity.app_installing = False
+        except Exception:
+            self._log.exception("Exit for the update installer failed")
+        self._announce(Msg.of("update_closing", "warning"))
 
     def _on_progress(self, pct: float | None) -> None:
         # Прогресс приходит на каждый чанк — перерисовываем не чаще, чем на 1%.
