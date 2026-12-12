@@ -520,3 +520,17 @@ def test_main_status_says_when_tools_could_not_be_checked(svc):
     svc.bus.on(StatusMessageEvent, shown.append)
     svc.bus.emit(ToolsCheckedEvent(needs_update=False, unchecked=("ffmpeg",)))
     assert shown[-1].msg.key == "status_tools_unchecked"
+
+
+def test_download_anyway_keeps_links_added_while_the_dialog_was_open(svc, monkeypatch):
+    """Пока висел вопрос «уже скачивали», слежение за буфером добавило ссылку
+    B: «Скачать всё равно» для A убирает из поля только A (план 5, шаг 12.5;
+    R92)."""
+    from managers.download_orchestrator import SubmitOutcome
+    screen = _main(svc)
+    screen.url_input.value = "https://a/x.zip\nhttps://b/y.zip"
+    monkeypatch.setattr(svc.downloads, "start_anyway",
+                        lambda url, tool: SubmitOutcome("started"))
+    screen._handle_outcome(svc.downloads.start_anyway("https://a/x.zip", "auto"),
+                           "https://a/x.zip")
+    assert screen.url_input.value == "https://b/y.zip"

@@ -533,7 +533,10 @@ class MainScreen(ThemeTarget, I18nTarget):
         """Реакция UI на исход оркестратора: поле, диалог повтора; текст отказа —
         SubmitOutcome.msg() (один перевод исходов на всё приложение)."""
         if outcome.status == "started":
-            self.url_input.value        = ""
+            # Только запущенную ссылку: пока висел вопрос «уже скачивали»,
+            # слежение за буфером могло добавить в поле другие.
+            rest = [u for u in parse_url_lines(safe_str(self.url_input.value)) if u != url]
+            self.url_input.value        = "\n".join(rest)
             self.url_input.border_color = None
             self._safe_update()
         elif outcome.status == "duplicate":

@@ -61,7 +61,8 @@ class SubmitOutcome:
     "started" | "invalid" | "at_capacity" | "already_active" | "duplicate" | "no_exe"
     | "proxy_unsupported" | "content_missing" (раздача: файлов нет на диске)
     | "no_seeder" | "app_installing" (ставится обновление SaveMedia)
-    | "cleaning_temp" (идёт очистка временных папок).
+    | "cleaning_temp" (идёт очистка временных папок) | "record_gone" (запись
+    удалили, пока шла проверка перед раздачей — без сообщения).
     prev — запись истории для "duplicate" (экран показывает диалог подтверждения);
     tool — провайдер, которому ушла бы ссылка (для сообщения "no_exe")."""
     status:  str
