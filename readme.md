@@ -132,9 +132,10 @@ In settings: proxy, save folder, language, default quality, etc.
 Custom yt-dlp arguments follow the Windows command-line rules (the same ones
 yt-dlp itself uses): backslashes in paths are kept as typed
 (`--cookies C:\Users\me\cookies.txt`), paths with spaces go in double quotes
-(`-P "C:\My Videos"`), and a folder path that ends with a backslash needs it
-doubled before the closing quote (`-P "C:\My Videos\\"`). Single quotes do
-not group words.
+(`--cookies "C:\My Files\cookies.txt"`), and a folder path that ends with a
+backslash needs it doubled before the closing quote
+(`--ffmpeg-location "C:\My Tools\\"`). Single quotes do not group words.
+The download folder is set in the app (`-P` in the arguments is overridden).
 
 ## 🛣️ Roadmap
 
