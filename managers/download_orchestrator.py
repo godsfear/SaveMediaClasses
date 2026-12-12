@@ -358,14 +358,24 @@ class DownloadOrchestrator:
 
     # ── Обслуживание ──────────────────────────────────────────────────────────
 
-    def clean_temp(self) -> tuple[int, int]:
+    async def clean_temp(self) -> tuple[int, int]:
         """Удалить брошенные временные папки всех провайдеров, кроме активных
-        загрузок. Возвращает (удалено папок, освобождено байт)."""
+        загрузок. Возвращает (удалено папок, освобождено байт).
+
+        Список активных снимается здесь, в цикле событий (задачи добавляются и
+        снимаются только в нём), а обход и удаление гигабайт — в потоке: окно
+        и вывод идущих загрузок не замирают."""
         exclude = self._dm.active_temp_dirs()
+        providers = [(cls, cls.Options.from_state(self._state))
+                     for cls in (self._providers.get(key) for key in self._providers.keys)]
+        return await asyncio.to_thread(self._clean_temp_files, exclude,
+                                       self._state.download_path, providers)
+
+    @staticmethod
+    def _clean_temp_files(exclude: set[str], download_path: str,
+                          providers: list) -> tuple[int, int]:
         removed = freed = 0
-        for key in self._providers.keys:
-            cls = self._providers.get(key)
-            r, f = cls.clean_temp(self._state.download_path, exclude,
-                                  cls.Options.from_state(self._state))
+        for cls, options in providers:
+            r, f = cls.clean_temp(download_path, exclude, options)
             removed, freed = removed + r, freed + f
         return removed, freed

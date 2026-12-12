@@ -116,13 +116,24 @@ def test_color_row_palette_sample_sets_the_color(ui):
 
 # ── Очистка временных папок ───────────────────────────────────────────────────
 
-def test_clean_temp_asks_then_reports(ui, monkeypatch):
-    monkeypatch.setattr(ui.svc.downloads, "clean_temp", lambda: (2, 2048))
+def test_clean_temp_asks_then_works_off_the_ui_thread(ui, monkeypatch):
+    """Обход и удаление гигабайт — в потоке; кнопка выключена, пока идёт
+    очистка (план 3, шаг 8.5)."""
+    import threading
+    seen = []
+
+    def clean(exclude, download_path, providers):
+        seen.append((threading.current_thread() is threading.main_thread(),
+                     ui.general.aria2_clean_btn.disabled))
+        return 2, 2048
+
+    monkeypatch.setattr(ui.svc.downloads, "_clean_temp_files", staticmethod(clean))
     ui.general._clean_temp(None)
     confirm = ui.page.dialogs[-1]
-    confirm.actions[1].on_click(None)                     # «Очистить»
-    result = ui.page.dialogs[-1]
-    assert "2" in result.content.value
+    asyncio.run(confirm.actions[1].on_click(None))         # «Очистить»
+    assert seen == [(False, True)]
+    assert ui.general.aria2_clean_btn.disabled is False
+    assert "2" in ui.page.dialogs[-1].content.value
 
 
 # ── Действия истории ──────────────────────────────────────────────────────────

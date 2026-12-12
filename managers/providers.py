@@ -16,6 +16,7 @@ DownloadProvider (ABC) — контракт одного загрузчика; �
 from __future__ import annotations
 
 import hashlib
+import functools
 import locale
 import os
 import re
@@ -1029,14 +1030,28 @@ def _bdecode(data: bytes, i: int = 0):
     return data[start:start + n], start + n
 
 
+@functools.lru_cache(maxsize=16)
+def _torrent_bytes(path: str, _mtime_ns: int, _size: int) -> bytes:
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _read_torrent(path: str) -> bytes:
+    """Содержимое .torrent — одно чтение на файл: имя и ключ контента нужны
+    при одном запуске несколько раз (проверка повтора, заголовок, запись
+    истории), а чтение идёт в потоке интерфейса. Кеш — по пути, времени
+    изменения и размеру: изменённый файл читается заново."""
+    st = os.stat(path)
+    return _torrent_bytes(path, st.st_mtime_ns, st.st_size)
+
+
 def torrent_name(path: str) -> str:
     """Настоящее имя содержимого из .torrent (info.name) — оно в метаданных торрента
     и не зависит от того, как назван сам .torrent-файл. '' если прочитать не удалось."""
     if "://" in path:
         return ""   # ссылка на .torrent, а не файл: читать нечего (aria2c скачает сам)
     try:
-        with open(path, "rb") as f:
-            meta, _ = _bdecode(f.read())
+        meta, _ = _bdecode(_read_torrent(path))
         info = meta.get(b"info", {}) if isinstance(meta, dict) else {}
         name = info.get(b"name.utf-8") or info.get(b"name")
         if isinstance(name, bytes):
@@ -1053,8 +1068,7 @@ def torrent_infohash(path: str) -> str:
     if "://" in path:
         return ""   # ссылка на .torrent, а не файл
     try:
-        with open(path, "rb") as f:
-            data = f.read()
+        data = _read_torrent(path)
         if data[:1] != b"d":
             return ""
         i = 1

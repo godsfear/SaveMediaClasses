@@ -332,9 +332,14 @@ class GeneralSettings:
         """Спросить подтверждение и удалить брошенные временные папки (кроме активных загрузок)."""
         s = self._s
 
-        def do_clean(_e) -> None:
+        async def do_clean(_e) -> None:
             self._page.pop_dialog()
-            removed, freed = self._downloads.clean_temp()
+            self.aria2_clean_btn.disabled = True          # идёт очистка
+            self._safe_update()
+            try:
+                removed, freed = await self._downloads.clean_temp()
+            finally:
+                self.aria2_clean_btn.disabled = False
             msg = (s.fmt("clean_temp_result", n=removed, size=_fmt_size(freed))
                    if removed else s.clean_temp_empty)
             self._page.show_dialog(ft.AlertDialog(

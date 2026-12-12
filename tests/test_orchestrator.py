@@ -266,3 +266,25 @@ def test_no_new_downloads_while_the_app_update_is_installing():
     batch = orch.submit_batch(["https://a/b.zip"], "aria2c")
     assert batch.started == 0 and batch.refusal.status == "app_installing"
     assert batch.refusal.msg().key == "err_app_installing"
+
+
+def test_torrent_file_is_read_once_per_launch(tmp_path, monkeypatch):
+    """Имя и ключ контента одного .torrent — одно чтение файла, а не три в
+    потоке интерфейса (план 3, шаг 8.5)."""
+    import builtins
+    import managers.providers as providers
+    torrent = tmp_path / "film.torrent"
+    torrent.write_bytes(b"d4:infod4:name4:Filmee")
+    opened = []
+    real_open = builtins.open
+
+    def counting_open(path, *args, **kwargs):
+        if str(path) == str(torrent):
+            opened.append(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(providers, "open", counting_open, raising=False)
+    providers._torrent_bytes.cache_clear()
+    orch, _ = make_orch()
+    assert orch.submit(str(torrent), "aria2c").status == "started"
+    assert len(opened) == 1
