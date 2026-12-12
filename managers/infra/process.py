@@ -51,10 +51,115 @@ async def spawn(cmd: Sequence[str], *, env: Mapping[str, str] | None,
                 stdout: int = asyncio.subprocess.PIPE,
                 stderr: int = subprocess.STDOUT,
                 stdin: int = subprocess.DEVNULL) -> asyncio.subprocess.Process:
-    """Запустить процесс по общей политике (вывод читает вызывающий)."""
-    return await asyncio.create_subprocess_exec(
+    """Запустить процесс по общей политике (вывод читает вызывающий). На
+    Windows процесс (и всё, что он запустит) попадает в Job Object
+    приложения — умирает вместе с ним, даже при падении или снятии задачи."""
+    proc = await asyncio.create_subprocess_exec(
         *cmd, stdout=stdout, stderr=stderr, stdin=stdin,
         env=dict(env) if env is not None else None, **platform_kwargs())
+    _assign_to_job(proc.pid)
+    return proc
+
+
+# ── Job Object: дочерние процессы не переживают приложение ────────────────────
+# В job попадают только процессы из spawn() (загрузчики, проверки версий). Сам
+# процесс приложения — нет: плеер, Блокнот или браузер, открытые из SaveMedia,
+# и установщик обновления должны жить после её закрытия.
+
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_PROCESS_SET_QUOTA, _PROCESS_TERMINATE = 0x0100, 0x0001
+_job_handle: int | None = None   # 0 — создать не удалось (не пытаться снова)
+
+
+def _job() -> int | None:
+    global _job_handle
+    if os.name != "nt":
+        return None
+    if _job_handle is None:
+        _job_handle = _create_kill_on_close_job() or 0
+    return _job_handle or None
+
+
+def _create_kill_on_close_job() -> int | None:
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class BASIC(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                        ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", wintypes.DWORD),
+                        ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t),
+                        ("ActiveProcessLimit", wintypes.DWORD),
+                        ("Affinity", ctypes.c_size_t),
+                        ("PriorityClass", wintypes.DWORD),
+                        ("SchedulingClass", wintypes.DWORD)]
+
+        class EXTENDED(ctypes.Structure):
+            _fields_ = [("BasicLimitInformation", BASIC),
+                        ("IoInfo", ctypes.c_uint64 * 6),
+                        ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            raise OSError(ctypes.get_last_error(), "CreateJobObjectW")
+        info = EXTENDED()
+        info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not kernel32.SetInformationJobObject(
+                wintypes.HANDLE(job), _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
+                ctypes.byref(info), ctypes.sizeof(info)):
+            kernel32.CloseHandle(wintypes.HANDLE(job))
+            raise OSError(ctypes.get_last_error(), "SetInformationJobObject")
+        return job
+    except (OSError, AttributeError):
+        _log.warning("Job Object unavailable: child processes may outlive the app",
+                     exc_info=True)
+        return None
+
+
+def _assign_to_job(pid: int) -> None:
+    """Включить процесс в job приложения; не вышло — работаем как раньше.
+    ponytail: процесс назначается сразу после старта, а не из CREATE_SUSPENDED
+    (asyncio его не умеет) — дети, запущенные в первые миллисекунды, мимо job;
+    наши загрузчики запускают ffmpeg много позже."""
+    job = _job()
+    if not job:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        handle = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+        if not handle:
+            return    # процесс уже вышел
+        try:
+            if not kernel32.AssignProcessToJobObject(wintypes.HANDLE(job),
+                                                     wintypes.HANDLE(handle)):
+                _log.debug("AssignProcessToJobObject failed for %s: %s",
+                           pid, ctypes.get_last_error())
+        finally:
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
+    except (OSError, AttributeError):
+        _log.debug("Failed to assign %s to the job", pid, exc_info=True)
+
+
+def _close_job() -> None:
+    """Закрыть job (все его процессы завершаются) — для тестов; приложение
+    закрывает его, просто завершаясь."""
+    global _job_handle
+    if _job_handle:
+        import ctypes
+        from ctypes import wintypes
+        ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(_job_handle))
+    _job_handle = None
 
 
 async def run_process(cmd: Sequence[str], *, timeout: float,

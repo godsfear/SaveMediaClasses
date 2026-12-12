@@ -125,3 +125,23 @@ def test_progress_throttle_passes_one_percent_steps_and_edges():
     assert t.should_emit(None)              # неопределённый — всегда
     t.reset()
     assert t.should_emit(0.5)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Job Object — Windows")
+def test_spawned_processes_die_with_the_job(tmp_path):
+    """Процессы из spawn() — в Job Object с KILL_ON_JOB_CLOSE: закрытие job
+    (как при падении приложения) завершает их (план 2, шаг 5.6)."""
+    from managers.infra import process
+
+    async def run():
+        proc = await process.spawn(
+            [sys.executable, "-c", "import time; time.sleep(60)"], env=None)
+        await asyncio.sleep(0.2)
+        assert proc.returncode is None
+        process._close_job()
+        return await asyncio.wait_for(proc.wait(), timeout=10)
+
+    try:
+        assert asyncio.run(run()) is not None      # завершён, а не ждёт 60 с
+    finally:
+        process._close_job()
