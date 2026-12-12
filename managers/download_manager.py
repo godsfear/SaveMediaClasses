@@ -36,7 +36,7 @@ from events import (
 )
 
 if TYPE_CHECKING:
-    from managers.providers import DownloadProvider, ProviderRegistry
+    from managers.providers import Attempt, DownloadProvider, ProviderRegistry
 
 # (async_fn, *args) — в Flet: page.run_task
 TaskRunner = Callable[..., Any]
@@ -293,14 +293,15 @@ class DownloadManager:
                 self._log.exception("Failed to create download directory: %s", snap.download_path)
 
         returncode = 0
+        job: Attempt | None = None    # попытка провайдера: argv и её состояние
 
         def on_line(line: str) -> None:
             if attempt != task.attempt:
                 return
             # Провайдер собирает своё (итоговый путь и т.п.) до конца: процесс
             # мог успеть завершиться успешно и после паузы/отмены.
-            provider.observe_line(line)
-            pct = provider.parse_progress(line)
+            provider.observe_line(job, line)
+            pct = provider.parse_progress(job, line)
             if pct is None:
                 # Строки-сводки без процента (~1/с: раздача, фаза метаданных
                 # magnet, торрент без пиров) логируем редко — иначе застрявший
@@ -333,8 +334,8 @@ class DownloadManager:
         try:
             # Сборка команды — тоже внутри: её сбой должен финализировать задачу,
             # иначе она навсегда осталась бы в _active.
-            cmd_args = provider.build_command(provider.resolve_exe(), snap)
-            await provider.run(cmd_args, on_line, on_finish)
+            job = provider.build_command(provider.resolve_exe(), snap)
+            await provider.run(job, on_line, on_finish)
         except Exception as err:
             if attempt != task.attempt:
                 return
@@ -397,7 +398,7 @@ class DownloadManager:
             error_code=returncode if not success else None,
             error_kind=error_kind,
             output_tail=output_tail,
-            file_path=provider.final_path() if success else "",
+            file_path=job.final_path if success else "",
         ))
 
     def _finish(self, task: DownloadTask) -> bool:

@@ -24,7 +24,7 @@ import shlex
 import shutil
 import subprocess
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
 
 from app_logging import get_logger
@@ -105,6 +105,23 @@ def is_playlist_url(url: str) -> bool:
 
 # ── Контракт ──────────────────────────────────────────────────────────────────
 
+@dataclass
+class Attempt:
+    """Одна попытка загрузки: argv и то, что провайдер узнаёт о ней по ходу.
+
+    Создаёт build_command; run, observe_line и parse_progress работают с ней,
+    итог читается из final_path. Состояния попытки у экземпляра провайдера
+    нет — порядок вызовов ничего не настраивает неявно, а повтор (пауза →
+    продолжить) начинает с чистой попытки."""
+    argv:       list[str]
+    temp_dir:   str = ""     # временная папка (yt-dlp: -P temp; aria2c: .part/<id>)
+    final_dir:  str = ""     # aria2c: куда перенести результат из temp_dir
+    playlist:   bool = False # yt-dlp: файлов много — итогового пути нет
+    magnet:     bool = False # aria2c: первый GID — фаза метаданных, её 100% не прогресс
+    gids:       list[str] = field(default_factory=list)
+    final_path: str = ""     # скачанный файл или папка после успеха; '' — неизвестен
+
+
 class DownloadProvider(ABC):
     """Контракт одного загрузчика. Ядро работает только с ним и с реестром."""
 
@@ -128,11 +145,11 @@ class DownloadProvider(ABC):
         """Путь к исполняемому файлу или '' если не найден."""
 
     @abstractmethod
-    def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
-        """Аргументы командной строки для запуска."""
+    def build_command(self, exe: str, snapshot: DownloadSnapshot) -> Attempt:
+        """Попытка: аргументы командной строки и её состояние."""
 
     @abstractmethod
-    async def run(self, cmd_args: list[str],
+    async def run(self, attempt: Attempt,
                   on_line: Callable[[str], None],
                   on_finish: Callable[[int], None]) -> None:
         """Запустить процесс: on_line на каждую строку вывода, on_finish(код)."""
@@ -142,7 +159,7 @@ class DownloadProvider(ABC):
         """Остановить текущий процесс (без ожидания)."""
 
     @abstractmethod
-    def parse_progress(self, line: str) -> float | None:
+    def parse_progress(self, attempt: Attempt, line: str) -> float | None:
         """Прогресс 0.0–1.0 из строки вывода или None."""
 
     @classmethod
@@ -177,12 +194,8 @@ class DownloadProvider(ABC):
         """Опции снимка; чужие (снимок другого провайдера) — дефолты, а не сбой."""
         return snapshot.options if isinstance(snapshot.options, cls.Options) else cls.Options()
 
-    def observe_line(self, line: str) -> None:
-        """Собрать своё из КАЖДОЙ строки вывода (например, финальный путь)."""
-
-    def final_path(self) -> str:
-        """Скачанный файл после успеха; '' — неизвестен (плейлист: остаётся папка)."""
-        return ""
+    def observe_line(self, attempt: Attempt, line: str) -> None:
+        """Собрать своё из КАЖДОЙ строки вывода (например, итоговый путь)."""
 
     def failure_reason(self, output: str) -> str:
         """Семантическая причина сбоя или '' для общего случая."""
@@ -274,11 +287,11 @@ class SubprocessProvider(DownloadProvider):
             except ProcessLookupError:
                 pass
 
-    async def run(self, cmd_args: list[str],
+    async def run(self, attempt: Attempt,
                   on_line: Callable[[str], None],
                   on_finish: Callable[[int], None]) -> None:
         self._cancel_requested = False
-        self._proc = await spawn(cmd_args, env=self._resolver.process_env())
+        self._proc = await spawn(attempt.argv, env=self._resolver.process_env())
         if self._cancel_requested:
             # pause/cancel пришли во время создания процесса, когда _proc был пуст.
             self.cancel()
@@ -405,12 +418,6 @@ class YtDlpProvider(SubprocessProvider):
         re.compile(r'^\[MoveFiles] Moving file "(?:.+)" to "(.+)"$'),
     )
 
-    def __init__(self, paths, resolver: ToolResolver | None = None) -> None:
-        super().__init__(paths, resolver)
-        self._final_path = ""
-        self._is_playlist = False
-        self._temp_dir = ""
-
     def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
         """Временные файлы yt-dlp (.part, .ytdl, фрагменты, промежуточные
         форматы до склейки) — в <download>/.part/<id>, как у aria2c: после
@@ -427,19 +434,20 @@ class YtDlpProvider(SubprocessProvider):
                    options: ProviderOptions) -> tuple[int, int]:
         return _clean_part_root(download_dir, PART_DIRNAME, exclude)
 
-    async def run(self, cmd_args: list[str],
+    async def run(self, attempt: Attempt,
                   on_line: Callable[[str], None],
                   on_finish: Callable[[int], None]) -> None:
         def finished(rc: int) -> None:
             if rc == 0:
-                self._remove_empty_temp()
+                self._remove_empty_temp(attempt.temp_dir)
             on_finish(rc)
-        await super().run(cmd_args, on_line, finished)
+        await super().run(attempt, on_line, finished)
 
-    def _remove_empty_temp(self) -> None:
+    @staticmethod
+    def _remove_empty_temp(temp_dir: str) -> None:
         """После успеха: пустую временную папку задания и опустевший .part —
         прочь (готовый файл yt-dlp уже перенёс в папку загрузки)."""
-        for folder in (self._temp_dir, os.path.dirname(self._temp_dir)):
+        for folder in (temp_dir, os.path.dirname(temp_dir)):
             if folder:
                 try:
                     os.rmdir(folder)
@@ -448,15 +456,15 @@ class YtDlpProvider(SubprocessProvider):
 
     # ── DownloadProvider protocol ─────────────────────────────────────────────
 
-    def observe_line(self, line: str) -> None:
+    def observe_line(self, attempt: Attempt, line: str) -> None:
+        # Плейлист даёт много файлов — «итогового пути» у него нет.
+        if attempt.playlist:
+            return
         for rx in self._PATH_RES:
             m = rx.match(line)
             if m:
-                self._final_path = m.group(1).strip()
+                attempt.final_path = m.group(1).strip()
                 return
-
-    def final_path(self) -> str:
-        return "" if self._is_playlist else self._final_path
 
     def resolve_exe(self) -> str:
         return self._resolver.resolve("yt-dlp").path
@@ -493,15 +501,10 @@ class YtDlpProvider(SubprocessProvider):
         не совпадал с реальным файлом и «Открыть файл» не появлялась."""
         return ["--encoding", "utf-8", *self._network_args(s), *self._tool_args()]
 
-    def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
+    def build_command(self, exe: str, snapshot: DownloadSnapshot) -> Attempt:
         s    = snapshot
         o    = self.options_of(s)
         args = [exe, *self._common_args(s)]
-        # Плейлист даёт много файлов — «итоговый путь» у него не один (LSP:
-        # final_path — файл одиночной загрузки или пусто). Решаем по снимку:
-        # склейка bv+ba тоже печатает несколько строк Destination.
-        self._is_playlist = bool(o.playlist_enabled and is_playlist_url(s.url))
-        self._final_path = ""
 
         args.append(o.playlist_flag_on if o.playlist_enabled else o.playlist_flag_off)
 
@@ -528,16 +531,20 @@ class YtDlpProvider(SubprocessProvider):
         # Готовый файл — в папку загрузки, временные — в .part/<id>. -P — после
         # доп. аргументов: у yt-dlp действует последний -P того же типа; шаблон
         # -o — относительный (при абсолютном yt-dlp игнорирует -P).
-        self._temp_dir = self.temp_dir_for(s)
-        if self._temp_dir:
-            args.extend(["-P", f"home:{s.download_path}", "-P", f"temp:{self._temp_dir}"])
+        temp_dir = self.temp_dir_for(s)
+        if temp_dir:
+            args.extend(["-P", f"home:{s.download_path}", "-P", f"temp:{temp_dir}"])
 
         # «--»: дальше только позиционные аргументы — URL не станет опцией.
         args.extend(["-o", t_path, "--newline", "--", self._url_arg(s.url)])
-        return args
+        # Плейлист даёт много файлов — «итогового пути» у него нет (только
+        # файл одиночной загрузки). Решаем по снимку: склейка bv+ba тоже
+        # печатает несколько строк Destination.
+        return Attempt(args, temp_dir=temp_dir,
+                       playlist=bool(o.playlist_enabled and is_pl))
 
     @classmethod
-    def parse_progress(cls, line: str) -> float | None:
+    def parse_progress(cls, attempt: Attempt | None, line: str) -> float | None:
         if "[download]" in line and "%" in line:
             m = re.search(r"([0-9.]+)%", line)
             if m:
@@ -737,19 +744,13 @@ class Aria2cProvider(SubprocessProvider):
     _ETA_RE      = re.compile(r"ETA:([^\s\]]+)")
     _GID_RE      = re.compile(r"\[#(\w+)")
 
-    def __init__(self, paths, resolver: ToolResolver | None = None) -> None:
-        super().__init__(paths, resolver)
-        # У magnet первая под-загрузка — это метаданные (.torrent): свой GID,
-        # доходит до 100% на ~десятках КиБ. Реальный контент идёт под СЛЕДУЮЩИМ
-        # GID. Чтобы бар не прыгал 100%→0%, прогресс метаданных подавляем.
-        self._is_magnet = False
-        self._gids: list[str] = []
-        # aria2 пишет сразу в финальные имена. Чтобы папка загрузки не засорялась
-        # недокачанным, качаем во временную <download>/.part/<id>, а по успеху
-        # переносим содержимое в саму папку загрузки.
-        self._part_dir   = ""
-        self._final_dir  = ""
-        self._final_path = ""   # заполняется в _move_to_final
+    # У magnet первая под-загрузка — это метаданные (.torrent): свой GID,
+    # доходит до 100% на ~десятках КиБ. Реальный контент идёт под СЛЕДУЮЩИМ
+    # GID. Чтобы бар не прыгал 100%→0%, прогресс метаданных подавляется
+    # (Attempt.magnet/gids). aria2 пишет сразу в финальные имена: чтобы папка
+    # загрузки не засорялась недокачанным, качаем во временную
+    # <download>/.part/<id> (Attempt.temp_dir), а по успеху переносим
+    # содержимое в саму папку загрузки (Attempt.final_dir).
 
     # ── DownloadProvider protocol ─────────────────────────────────────────────
 
@@ -767,13 +768,10 @@ class Aria2cProvider(SubprocessProvider):
             return ""
         return _job_dir(final_dir, cls.options_of(snapshot).aria2_part_dirname, snapshot.url)
 
-    def final_path(self) -> str:
-        return self._final_path
-
     def resolve_exe(self) -> str:
         return self._resolver.resolve("aria2c").path
 
-    def build_command(self, exe: str, snapshot: DownloadSnapshot) -> list[str]:
+    def build_command(self, exe: str, snapshot: DownloadSnapshot) -> Attempt:
         s    = snapshot
         o    = self.options_of(s)
         # Страховка для путей мимо оркестратора (возобновление, раздача из
@@ -781,23 +779,19 @@ class Aria2cProvider(SubprocessProvider):
         if not self.supports_proxy(s.proxy_url):
             # Текст уходит в лог и запись истории — без пароля прокси.
             raise ValueError(f"aria2c does not support SOCKS proxies: {redact_url(s.proxy_url)}")
-        low  = safe_str(s.url).strip().lower()
-        self._is_magnet = low.startswith("magnet:")
-        self._gids = []   # сброс на каждый запуск: важно для resume (иначе фаза
-                          # метаданных magnet не подавится — _gids уже был ≥2)
+        low    = safe_str(s.url).strip().lower()
+        magnet = low.startswith("magnet:")
 
         # Режим РАЗДАЧИ: файлы уже в папке загрузки (без .part, без перемещения),
         # aria2 проверит их и начнёт сидировать (флаги из конфига, seed_args).
         if s.seed:
-            self._final_dir = ""
-            self._part_dir  = ""
             args = [exe, *_split_args(o.aria2_seed_args)]
             if safe_str(s.download_path):
                 args.append(f"--dir={safe_str(s.download_path)}")
             if s.proxy_url:
                 args.append(f"--all-proxy={s.proxy_url}")
             args.append(self._url_arg(s.url))
-            return args
+            return Attempt(args, magnet=magnet)
 
         # Фиксированные флаги aria2c — из конфига (Aria2Options), а не из кода.
         args = [exe, *_split_args(o.aria2_args)]
@@ -809,14 +803,14 @@ class Aria2cProvider(SubprocessProvider):
         # aria2 хеширует имеющееся и докачивает только недостающие куски.
         # Для http/ftp без контрольных сумм флаг эффекта не имеет — добавляем
         # структурно и только там, где он работает (как --dir/--all-proxy).
-        if (self._is_magnet or low.startswith("metalink:")
+        if (magnet or low.startswith("metalink:")
                 or low.endswith((".torrent", ".metalink"))):
             args.append("--check-integrity=true")
 
         # Качаем во временную подпапку <part_dirname>/<id>; финал — папка загрузки.
-        self._final_dir = safe_str(s.download_path)
-        self._part_dir  = self.part_dir_for(s)
-        dl_dir = self._part_dir or self._final_dir
+        final_dir = safe_str(s.download_path)
+        part_dir  = self.part_dir_for(s)
+        dl_dir = part_dir or final_dir
         if dl_dir:
             args.append(f"--dir={dl_dir}")
 
@@ -824,9 +818,9 @@ class Aria2cProvider(SubprocessProvider):
             args.append(f"--all-proxy={s.proxy_url}")
 
         args.append(self._url_arg(s.url))
-        return args
+        return Attempt(args, temp_dir=part_dir, final_dir=final_dir, magnet=magnet)
 
-    async def run(self, cmd_args: list[str],
+    async def run(self, attempt: Attempt,
                   on_line: Callable[[str], None],
                   on_finish: Callable[[int], None]) -> None:
         """Запуск aria2c во временную папку + перенос результата по успеху.
@@ -834,16 +828,16 @@ class Aria2cProvider(SubprocessProvider):
         Перехватываем код возврата базового run(): при rc==0 переносим
         содержимое .part/<id> в папку загрузки; провал переноса → код ошибки.
         """
-        if self._part_dir:
-            os.makedirs(self._part_dir, exist_ok=True)
+        if attempt.temp_dir:
+            os.makedirs(attempt.temp_dir, exist_ok=True)
 
         captured: dict[str, int] = {}
-        await super().run(cmd_args, on_line, lambda rc: captured.__setitem__("rc", rc))
+        await super().run(attempt, on_line, lambda rc: captured.__setitem__("rc", rc))
         rc = captured.get("rc", 1)
 
-        if rc == 0 and self._part_dir and self._part_dir != self._final_dir:
+        if rc == 0 and attempt.temp_dir and attempt.temp_dir != attempt.final_dir:
             try:
-                self._move_to_final()
+                self._move_to_final(attempt)
             except Exception:
                 get_logger(self.SOURCE_NAME).exception("Failed to move from .part to download dir")
                 on_finish(1)
@@ -851,7 +845,8 @@ class Aria2cProvider(SubprocessProvider):
 
         on_finish(rc)
 
-    def _move_to_final(self) -> None:
+    @staticmethod
+    def _move_to_final(attempt: Attempt) -> None:
         """Перенести готовые файлы из .part/<id> в папку загрузки.
 
         Остаточные .aria2 (контрольные) пропускаем. Существующее в папке загрузки
@@ -860,23 +855,23 @@ class Aria2cProvider(SubprocessProvider):
         раздача ищет его по имени из торрента (см. seed_dir) и иначе дописывала бы
         куски в одноимённый чужой файл. В конце убираем временную подпапку и, если
         опустела, родительский .part."""
-        names = [n for n in os.listdir(self._part_dir) if not n.endswith(".aria2")]
-        target = self._final_dir
+        names = [n for n in os.listdir(attempt.temp_dir) if not n.endswith(".aria2")]
+        target = attempt.final_dir
         if any(os.path.exists(os.path.join(target, n)) for n in names):
-            first = os.path.join(self._part_dir, names[0])
+            first = os.path.join(attempt.temp_dir, names[0])
             base = names[0] if os.path.isdir(first) else os.path.splitext(names[0])[0]
-            target = _free_dir(os.path.join(self._final_dir, base))
+            target = _free_dir(os.path.join(attempt.final_dir, base))
         os.makedirs(target, exist_ok=True)
         moved: list[str] = []
         for name in names:
             dst = os.path.join(target, name)
-            shutil.move(os.path.join(self._part_dir, name), dst)
+            shutil.move(os.path.join(attempt.temp_dir, name), dst)
             moved.append(dst)
         # Один файл/папка торрента → это и есть результат; несколько — папка.
-        self._final_path = moved[0] if len(moved) == 1 else (target if moved else "")
-        shutil.rmtree(self._part_dir, ignore_errors=True)
+        attempt.final_path = moved[0] if len(moved) == 1 else (target if moved else "")
+        shutil.rmtree(attempt.temp_dir, ignore_errors=True)
         try:
-            os.rmdir(os.path.dirname(self._part_dir))   # .part — только если пуста
+            os.rmdir(os.path.dirname(attempt.temp_dir))   # .part — только если пуста
         except OSError:
             pass  # не пуста (другие докачки) — так и задумано
 
@@ -917,18 +912,18 @@ class Aria2cProvider(SubprocessProvider):
             return False
         return cls._PROGRESS_RE.search(line) is not None
 
-    def parse_progress(self, line: str) -> float | None:
+    def parse_progress(self, attempt: Attempt, line: str) -> float | None:
         # Строка прогресса вида: [#7d2e8c 4.5MiB/10MiB(45%) CN:5 DL:2.3MiB ETA:2s]
         if not self._is_real_progress(line):
             return None
         # magnet: пока не появился ВТОРОЙ GID, идёт фаза метаданных — её 100%
         # к прогрессу файла не относится, поэтому подавляем.
-        if self._is_magnet:
+        if attempt.magnet:
             m = self._GID_RE.search(line)
             gid = m.group(1) if m else ""
-            if gid and gid not in self._gids:
-                self._gids.append(gid)
-            if len(self._gids) < 2:
+            if gid and gid not in attempt.gids:
+                attempt.gids.append(gid)
+            if len(attempt.gids) < 2:
                 return None
         try:
             return min(int(self._PROGRESS_RE.search(line).group(1)) / 100.0, 1.0)

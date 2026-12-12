@@ -97,13 +97,13 @@ def test_aria2c_refuses_socks_instead_of_going_direct(tmp_path):
     assert not Aria2cProvider.supports_proxy("socks5://h:1080")
     with pytest.raises(ValueError):
         provider.build_command("aria2c.exe", _snap("https://x/f.zip", "socks5://h:1080",
-                                                   download_path=str(tmp_path)))
+                                                   download_path=str(tmp_path))).argv
 
 
 def test_aria2c_http_proxy_and_legacy_address_without_scheme(tmp_path):
     provider = Aria2cProvider(SimpleNamespace())
     cmd = provider.build_command(
-        "aria2c.exe", _snap("https://x/f.zip", "10.0.0.1:3128", download_path=str(tmp_path)))
+        "aria2c.exe", _snap("https://x/f.zip", "10.0.0.1:3128", download_path=str(tmp_path))).argv
     assert "--all-proxy=http://10.0.0.1:3128" in cmd
 
 
@@ -262,7 +262,7 @@ def test_socks_refusal_text_has_no_password():
     snap = DownloadSnapshot.from_params("https://x/f.zip", {
         "proxy_enabled": True, "proxy_address": "socks5://user:secret@h:1080"})
     with pytest.raises(ValueError) as err:
-        Aria2cProvider(SimpleNamespace()).build_command("aria2c.exe", snap)
+        Aria2cProvider(SimpleNamespace()).build_command("aria2c.exe", snap).argv
     assert "secret" not in str(err.value)
 
 

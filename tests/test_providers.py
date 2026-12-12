@@ -11,7 +11,7 @@ import pytest
 
 import managers.providers as providers_module
 from managers.providers import (
-    DEFAULT_PROVIDER_CLASSES, DownloadProvider,
+    DEFAULT_PROVIDER_CLASSES, Attempt, DownloadProvider,
     ProviderRegistry, YtDlpProvider, Aria2cProvider, Aria2Options,
     content_hash, torrent_name, torrent_infohash, _bdecode, _decode_cli_output,
 )
@@ -75,7 +75,7 @@ def test_resolve_provider_for_url(url, expected):
     ("random text 50%",                       None),   # без [download]
 ])
 def test_ytdlp_parse_progress(line, expected):
-    assert YtDlpProvider.parse_progress(line) == expected
+    assert YtDlpProvider.parse_progress(None, line) == expected
 
 
 def test_ytdlp_format_status_strips_tag():
@@ -102,7 +102,7 @@ def test_cli_output_falls_back_from_utf8_to_windows_codepage():
 def test_ytdlp_build_command_basic(paths):
     p = YtDlpProvider(paths)
     s = snap("https://youtu.be/x")
-    cmd = p.build_command("yt-dlp.exe", s)
+    cmd = p.build_command("yt-dlp.exe", s).argv
     assert cmd[0] == "yt-dlp.exe"
     assert cmd[-1] == "https://youtu.be/x"
     assert "--newline" in cmd
@@ -116,7 +116,7 @@ def test_ytdlp_build_command_proxy_cookies_audio(paths):
              proxy_enabled=True, proxy_address="socks5://127.0.0.1:1080",
              cookies_enabled=True, cookies_browser="firefox",
              audio_only=True)
-    cmd = p.build_command("yt-dlp.exe", s)
+    cmd = p.build_command("yt-dlp.exe", s).argv
     assert ["--proxy", "socks5://127.0.0.1:1080"] == cmd[3:5]   # после --encoding utf-8
     assert "--cookies-from-browser" in cmd and "firefox" in cmd
     assert "-x" in cmd                       # audio_flags вместо extra_args
@@ -129,7 +129,7 @@ def test_ytdlp_quality_preset_appended_after_extra_args(paths):
     s = snap("https://youtu.be/x",
              yt_dlp_args="-f bestvideo+bestaudio/best --merge-output-format mp4",
              quality_args="-f bestvideo[height<=1080]+bestaudio/best[height<=1080]")
-    cmd = p.build_command("yt-dlp.exe", s)
+    cmd = p.build_command("yt-dlp.exe", s).argv
     f_positions = [i for i, a in enumerate(cmd) if a == "-f"]
     assert len(f_positions) == 2
     assert cmd[f_positions[-1] + 1].startswith("bestvideo[height<=1080]")  # последний -f — пресет
@@ -140,7 +140,7 @@ def test_ytdlp_best_preserves_custom_format(paths):
     """Пресет "best" (пустые args) не перебивает пользовательский -f из extra_args."""
     p = YtDlpProvider(paths)
     s = snap("https://youtu.be/x", yt_dlp_args="-f mycustom", quality_args="")
-    cmd = p.build_command("yt-dlp.exe", s)
+    cmd = p.build_command("yt-dlp.exe", s).argv
     assert cmd.count("-f") == 1
     assert cmd[cmd.index("-f") + 1] == "mycustom"
 
@@ -148,7 +148,7 @@ def test_ytdlp_best_preserves_custom_format(paths):
 def test_ytdlp_default_command_has_single_format_source(paths):
     """С дефолтными настройками формат не задаётся вовсе (yt-dlp сам берёт best)."""
     p = YtDlpProvider(paths)
-    cmd = p.build_command("yt-dlp.exe", snap("https://youtu.be/x"))
+    cmd = p.build_command("yt-dlp.exe", snap("https://youtu.be/x")).argv
     assert "-f" not in cmd
     assert "--merge-output-format" in cmd
 
@@ -157,7 +157,7 @@ def test_ytdlp_quality_ignored_in_audio_mode(paths):
     p = YtDlpProvider(paths)
     s = snap("https://youtu.be/x", audio_only=True,
              quality_args="-f bestvideo[height<=1080]")
-    cmd = p.build_command("yt-dlp.exe", s)
+    cmd = p.build_command("yt-dlp.exe", s).argv
     assert not any("height<=1080" in a for a in cmd)
     assert "-x" in cmd
 
@@ -165,11 +165,11 @@ def test_ytdlp_quality_ignored_in_audio_mode(paths):
 def test_ytdlp_subtitles_in_video_mode_only(paths):
     p = YtDlpProvider(paths)
     subs = "--embed-subs --sub-langs ru.*"
-    cmd = p.build_command("yt-dlp.exe", snap("https://youtu.be/x", subtitles_args=subs))
+    cmd = p.build_command("yt-dlp.exe", snap("https://youtu.be/x", subtitles_args=subs)).argv
     assert "--embed-subs" in cmd and "ru.*" in cmd
     # В аудио-режиме субтитры не передаются
     cmd_audio = p.build_command(
-        "yt-dlp.exe", snap("https://youtu.be/x", audio_only=True, subtitles_args=subs))
+        "yt-dlp.exe", snap("https://youtu.be/x", audio_only=True, subtitles_args=subs)).argv
     assert "--embed-subs" not in cmd_audio
 
 
@@ -180,7 +180,7 @@ def test_ytdlp_output_goes_home_and_temp_files_to_part(paths):
     p = YtDlpProvider(paths)
     s = snap("https://youtu.be/x", download_path="C:/dl", clean_titles=True,
              yt_dlp_args="-P C:/elsewhere")
-    cmd = p.build_command("yt-dlp.exe", s)
+    cmd = p.build_command("yt-dlp.exe", s).argv
     temp = p.temp_dir_for(s)
     assert temp == os.path.join("C:/dl", ".part", temp[-16:]) and len(temp[-16:]) == 16
     assert cmd[cmd.index("-o") + 1] == "%(title)s.%(ext)s"            # относительный
@@ -203,9 +203,9 @@ def test_ytdlp_clean_temp_removes_inactive_job_dirs_only(tmp_path):
 def test_ytdlp_removes_its_empty_temp_dir_after_success(tmp_path, paths):
     p = YtDlpProvider(paths)
     s = snap("https://youtu.be/x", download_path=str(tmp_path))
-    p.build_command("yt-dlp.exe", s)
-    os.makedirs(p.temp_dir_for(s))
-    p._remove_empty_temp()
+    job = p.build_command("yt-dlp.exe", s)
+    os.makedirs(job.temp_dir)
+    p._remove_empty_temp(job.temp_dir)
     assert not (tmp_path / ".part").exists()
 
 
@@ -232,7 +232,7 @@ class FakeResolver:
 def test_ytdlp_passes_managed_fallbacks_shadowed_by_system_path(paths):
     """PATH нашёл бы устаревшие системные ffmpeg/deno — пути передаются явно."""
     resolver = FakeResolver(managed={"ffmpeg", "deno"}, system={"ffmpeg", "deno"})
-    cmd = YtDlpProvider(paths, resolver).build_command("yt-dlp.exe", snap("https://youtu.be/x"))
+    cmd = YtDlpProvider(paths, resolver).build_command("yt-dlp.exe", snap("https://youtu.be/x")).argv
     assert cmd[cmd.index("--ffmpeg-location") + 1] == "C:/tools/ffmpeg.exe"
     assert cmd[cmd.index("--js-runtimes") + 1] == "deno:C:/tools/deno.exe"
 
@@ -242,7 +242,7 @@ def test_ytdlp_passes_managed_fallbacks_shadowed_by_system_path(paths):
     FakeResolver(managed={"ffmpeg", "deno"}),   # системных нет — PATH найдёт tools
 ])
 def test_ytdlp_leaves_tool_lookup_to_path_when_it_matches(paths, resolver):
-    cmd = YtDlpProvider(paths, resolver).build_command("yt-dlp.exe", snap("https://youtu.be/x"))
+    cmd = YtDlpProvider(paths, resolver).build_command("yt-dlp.exe", snap("https://youtu.be/x")).argv
     assert "--ffmpeg-location" not in cmd and "--js-runtimes" not in cmd
 
 
@@ -289,7 +289,7 @@ def test_cancel_during_process_start_still_kills_process(paths, monkeypatch):
     monkeypatch.setattr(providers_module, "request_kill_tree",
                         lambda pid: kills.append(pid) or True)
 
-    asyncio.run(provider.run(["yt-dlp.exe"], lambda line: None, lambda rc: None))
+    asyncio.run(provider.run(Attempt(["yt-dlp.exe"]), lambda line: None, lambda rc: None))
 
     assert kills == [4242]
 
@@ -298,26 +298,26 @@ def test_cancel_during_process_start_still_kills_process(paths, monkeypatch):
 
 def test_aria2_parse_progress_plain(paths):
     p = Aria2cProvider(paths)
-    p.build_command("aria2c.exe", snap("https://ex.com/f.zip", download_path="C:/dl"))
-    assert p.parse_progress("[#7d2e8c 4.5MiB/10MiB(45%) CN:5 DL:2.3MiB ETA:2s]") == 0.45
-    assert p.parse_progress("[#7d2e8c SEED(0.0) CN:2]") is None       # сидинг
-    assert p.parse_progress("plain notice line") is None              # не сводка
+    job = p.build_command("aria2c.exe", snap("https://ex.com/f.zip", download_path="C:/dl"))
+    assert p.parse_progress(job, "[#7d2e8c 4.5MiB/10MiB(45%) CN:5 DL:2.3MiB ETA:2s]") == 0.45
+    assert p.parse_progress(job, "[#7d2e8c SEED(0.0) CN:2]") is None       # сидинг
+    assert p.parse_progress(job, "plain notice line") is None              # не сводка
 
 
 def test_aria2_magnet_metadata_phase_suppressed(paths):
     p = Aria2cProvider(paths)
-    p.build_command("aria2c.exe", snap("magnet:?xt=urn:btih:abc", download_path="C:/dl"))
+    job = p.build_command("aria2c.exe", snap("magnet:?xt=urn:btih:abc", download_path="C:/dl"))
     # Первый GID — метаданные: его 100% подавляется
-    assert p.parse_progress("[#aaaa11 15KiB/15KiB(100%)]") is None
+    assert p.parse_progress(job, "[#aaaa11 15KiB/15KiB(100%)]") is None
     # Второй GID — контент: прогресс идёт
-    assert p.parse_progress("[#bbbb22 1MiB/10MiB(10%)]") == 0.10
+    assert p.parse_progress(job, "[#bbbb22 1MiB/10MiB(10%)]") == 0.10
 
 
 def test_aria2_build_command_uses_part_dir(paths):
     p = Aria2cProvider(paths)
     url = "https://ex.com/f.zip"
     s = snap(url, download_path="C:/dl")
-    cmd = p.build_command("aria2c.exe", s)
+    cmd = p.build_command("aria2c.exe", s).argv
     part_id = hashlib.sha256(url.encode()).hexdigest()[:16]
     assert p.temp_dir_for(s) == os.path.join("C:/dl", ".part", part_id)
     assert f"--dir={p.temp_dir_for(s)}" in cmd
@@ -333,14 +333,14 @@ def test_aria2_check_integrity_only_for_hashed_content(paths, url, expected):
     """Брошенная торрент-загрузка без .aria2 сверяется по хешам, а не качается
     заново; http-ссылкам флаг не добавляется (он там не имеет эффекта)."""
     p = Aria2cProvider(paths)
-    cmd = p.build_command("aria2c.exe", snap(url, download_path="C:/dl"))
+    cmd = p.build_command("aria2c.exe", snap(url, download_path="C:/dl")).argv
     assert ("--check-integrity=true" in cmd) is expected
 
 
 def test_aria2_seed_mode_no_part_dir(paths):
     p = Aria2cProvider(paths)
     s = snap("magnet:?xt=urn:btih:abc", download_path="C:/dl", seed=True)
-    cmd = p.build_command("aria2c.exe", s)
+    cmd = p.build_command("aria2c.exe", s).argv
     assert p.temp_dir_for(s) == ""                  # раздача идёт из самой папки
     assert "--dir=C:/dl" in cmd
     assert any("--check-integrity=true" in a for a in cmd)
@@ -365,47 +365,46 @@ def test_aria2_is_valid_url(url, valid):
 
 def test_ytdlp_observe_line_tracks_final_path(paths):
     p = YtDlpProvider(paths)
-    assert p.final_path() == ""
-    p.observe_line(r"[download] Destination: C:\dl\video.f137.mp4")
-    p.observe_line("[download]  45.0% of 10MiB")              # прогресс не путает
-    p.observe_line(r'[Merger] Merging formats into "C:\dl\video.mp4"')
-    assert p.final_path() == r"C:\dl\video.mp4"               # последняя фаза побеждает
+    job = Attempt([])
+    p.observe_line(job, r"[download] Destination: C:\dl\video.f137.mp4")
+    p.observe_line(job, "[download]  45.0% of 10MiB")              # прогресс не путает
+    p.observe_line(job, r'[Merger] Merging formats into "C:\dl\video.mp4"')
+    assert job.final_path == r"C:\dl\video.mp4"               # последняя фаза побеждает
 
 
 def test_ytdlp_merged_video_keeps_final_path_but_playlist_has_none(paths):
     """Склейка bv+ba печатает ДВЕ строки Destination — путь при этом один.
     У плейлиста файлов много — «итогового пути» нет (контракт final_path)."""
     single = YtDlpProvider(paths, FakeResolver())
-    single.build_command("yt-dlp.exe", snap("https://youtu.be/x"))
+    job = single.build_command("yt-dlp.exe", snap("https://youtu.be/x"))
     for line in (r"[download] Destination: C:\dl\v.f137.mp4",
                  r"[download] Destination: C:\dl\v.f140.m4a",
                  r'[Merger] Merging formats into "C:\dl\v.mp4"'):
-        single.observe_line(line)
-    assert single.final_path() == r"C:\dl\v.mp4"
+        single.observe_line(job, line)
+    assert job.final_path == r"C:\dl\v.mp4"
 
     playlist = YtDlpProvider(paths, FakeResolver())
-    playlist.build_command("yt-dlp.exe", snap(
+    job = playlist.build_command("yt-dlp.exe", snap(
         "https://www.youtube.com/playlist?list=PL1", playlist_enabled=True))
-    playlist.observe_line(r"[download] Destination: C:\dl\PL\02 - b.mp4")
-    assert playlist.final_path() == ""
+    playlist.observe_line(job, r"[download] Destination: C:\dl\PL\02 - b.mp4")
+    assert job.final_path == ""
 
 
 def test_ytdlp_output_is_utf8_for_download_and_metadata(paths):
     """Без --encoding utf-8 yt-dlp пишет в pipe в cp1251 и теряет эмодзи/｜ из путей."""
     p = YtDlpProvider(paths, FakeResolver())
-    cmd = p.build_command("yt-dlp.exe", snap("https://youtu.be/x"))
+    cmd = p.build_command("yt-dlp.exe", snap("https://youtu.be/x")).argv
     assert cmd[1:3] == ["--encoding", "utf-8"]
     assert p._common_args(snap("https://youtu.be/x"))[:2] == \
         ["--encoding", "utf-8"]
 
 
 def test_ytdlp_observe_line_audio_and_existing(paths):
-    p = YtDlpProvider(paths)
-    p.observe_line(r"[ExtractAudio] Destination: C:\dl\song.mp3")
-    assert p.final_path() == r"C:\dl\song.mp3"
-    p2 = YtDlpProvider(paths)
-    p2.observe_line(r"[download] C:\dl\old.mp4 has already been downloaded")
-    assert p2.final_path() == r"C:\dl\old.mp4"
+    p, job, job2 = YtDlpProvider(paths), Attempt([]), Attempt([])
+    p.observe_line(job, r"[ExtractAudio] Destination: C:\dl\song.mp3")
+    assert job.final_path == r"C:\dl\song.mp3"
+    p.observe_line(job2, r"[download] C:\dl\old.mp4 has already been downloaded")
+    assert job2.final_path == r"C:\dl\old.mp4"
 
 
 def test_aria2_move_to_final_sets_path(paths, tmp_path):
@@ -414,9 +413,9 @@ def test_aria2_move_to_final_sets_path(paths, tmp_path):
     final = tmp_path / "dl";   final.mkdir()
     (part / "movie.mkv").write_bytes(b"data")
     (part / "movie.mkv.aria2").write_bytes(b"ctrl")           # контрольный пропускается
-    p._part_dir, p._final_dir = str(part), str(final)
-    p._move_to_final()
-    assert p.final_path() == str(final / "movie.mkv")
+    job = Attempt([], temp_dir=str(part), final_dir=str(final))
+    p._move_to_final(job)
+    assert job.final_path == str(final / "movie.mkv")
     assert (final / "movie.mkv").exists()
     assert not (final / "movie.mkv.aria2").exists()
 
@@ -427,9 +426,9 @@ def test_aria2_move_multiple_files_points_to_dir(paths, tmp_path):
     final = tmp_path / "dl";   final.mkdir()
     (part / "a.bin").write_bytes(b"1")
     (part / "b.bin").write_bytes(b"2")
-    p._part_dir, p._final_dir = str(part), str(final)
-    p._move_to_final()
-    assert p.final_path() == str(final)                       # несколько → папка
+    job = Attempt([], temp_dir=str(part), final_dir=str(final))
+    p._move_to_final(job)
+    assert job.final_path == str(final)                       # несколько → папка
 
 
 @pytest.mark.parametrize("name,container", [
@@ -446,15 +445,14 @@ def test_aria2_name_conflict_keeps_user_data_and_seedable_layout(
     for root, payload in ((final, b"user"), (part, b"torrent")):
         (root / rel).parent.mkdir(parents=True, exist_ok=True)
         (root / rel).write_bytes(payload)
-    p = Aria2cProvider(paths)
-    p._part_dir, p._final_dir = str(part), str(final)
+    job = Attempt([], temp_dir=str(part), final_dir=str(final))
 
-    p._move_to_final()
+    Aria2cProvider._move_to_final(job)
 
     assert (final / rel).read_bytes() == b"user"
     assert (final / container / rel).read_bytes() == b"torrent"
-    assert p.final_path() == str(final / container / name)
-    assert Aria2cProvider.seed_dir(str(final), p.final_path()) == str(final / container)
+    assert job.final_path == str(final / container / name)
+    assert Aria2cProvider.seed_dir(str(final), job.final_path) == str(final / container)
 
 
 def test_aria2_seed_dir_without_conflict_is_download_dir(tmp_path):
@@ -546,13 +544,15 @@ def test_provider_contract(cls, paths, tmp_path):
     provider = cls(paths, FakeResolver())
     url = "https://ex.com/f.zip"
     snapshot = DownloadSnapshot.from_state(AppState(), url, cls.Options)
-    assert isinstance(provider.build_command("tool.exe", snapshot), list)
+    job = provider.build_command("tool.exe", snapshot)
+    assert isinstance(job, Attempt) and isinstance(job.argv, list)
     # Снимок чужого провайдера — дефолтные опции, а не AttributeError.
-    assert isinstance(provider.build_command("tool.exe", DownloadSnapshot(url)), list)
-    assert provider.parse_progress("not a progress line") is None
+    assert isinstance(provider.build_command("tool.exe", DownloadSnapshot(url)).argv, list)
+    assert provider.parse_progress(job, "not a progress line") is None
+    provider.observe_line(job, "not a path line")
     assert isinstance(provider.format_status("line"), str)
     assert isinstance(provider.temp_dir_for(snapshot), str)
-    assert isinstance(provider.final_path(), str)
+    assert job.final_path == ""
     assert isinstance(provider.failure_reason("output"), str)
     assert cls.supports_proxy(None) is True
     assert cls.display_name(url)
@@ -588,14 +588,14 @@ def test_option_like_url_never_reaches_argv(cls, value, paths):
     provider = cls(paths, FakeResolver())
     snapshot = DownloadSnapshot.from_state(AppState(), value, cls.Options)
     with pytest.raises(ValueError):
-        provider.build_command("tool.exe", snapshot)
+        provider.build_command("tool.exe", snapshot).argv
     with pytest.raises(ValueError):
-        provider.build_command("tool.exe", dataclasses.replace(snapshot, seed=True))
+        provider.build_command("tool.exe", dataclasses.replace(snapshot, seed=True)).argv
 
 
 def test_ytdlp_download_url_follows_end_of_options(paths):
     cmd = YtDlpProvider(paths, FakeResolver()).build_command(
-        "yt-dlp.exe", snap("https://youtu.be/x"))
+        "yt-dlp.exe", snap("https://youtu.be/x")).argv
     assert cmd[-2:] == ["--", "https://youtu.be/x"]
 
 
@@ -642,7 +642,7 @@ def test_aria2_keeps_downloaded_torrent_file_in_memory(paths):
     """http(s)-ссылка на .torrent: сам файл .torrent не остаётся рядом с результатом."""
     for seed in (False, True):
         cmd = Aria2cProvider(paths).build_command(
-            "aria2c.exe", snap("https://ex.com/movie.torrent", download_path="C:/dl", seed=seed))
+            "aria2c.exe", snap("https://ex.com/movie.torrent", download_path="C:/dl", seed=seed)).argv
         assert "--follow-torrent=mem" in cmd
 
 
@@ -742,14 +742,14 @@ def _attempt(provider, snapshot, exe):
     """Попытка как у DownloadManager: команда → запуск → построчно наблюдение
     и прогресс → итоговый путь."""
     progress, codes = [], []
-    cmd = provider.build_command(exe, snapshot)
+    job = provider.build_command(exe, snapshot)
 
     def on_line(line):
-        provider.observe_line(line)
-        progress.append(provider.parse_progress(line))
+        provider.observe_line(job, line)
+        progress.append(provider.parse_progress(job, line))
 
-    asyncio.run(provider.run(cmd, on_line, codes.append))
-    return progress, codes, provider.final_path()
+    asyncio.run(provider.run(job, on_line, codes.append))
+    return progress, codes, job.final_path
 
 
 def test_magnet_attempt_moves_the_result_and_hides_metadata_progress(paths, tmp_path,
@@ -797,3 +797,13 @@ def test_ytdlp_attempt_takes_the_moved_file_and_drops_its_temp_dir(paths, tmp_pa
     assert progress == [None, 0.5, None] and codes == [0]
     assert path == str(final)
     assert not os.path.exists(os.path.dirname(temp))   # пустые <id> и .part убраны
+
+
+@pytest.mark.parametrize("cls", DEFAULT_PROVIDER_CLASSES, ids=lambda c: c.__name__)
+def test_build_command_leaves_no_attempt_state_on_the_provider(cls, paths):
+    """Всё о попытке — в Attempt: экземпляр хранит только зависимости и
+    процесс (план 3, шаг 9.1)."""
+    provider = cls(paths, FakeResolver())
+    before = set(vars(provider))
+    provider.build_command("tool.exe", snap("magnet:?xt=urn:btih:abc", download_path="C:/dl"))
+    assert set(vars(provider)) == before

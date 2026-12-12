@@ -4,7 +4,7 @@ import asyncio
 
 from events import EventBus
 from managers.download_orchestrator import DownloadOrchestrator
-from managers.providers import DownloadProvider, ProviderRegistry
+from managers.providers import Attempt, DownloadProvider, ProviderRegistry
 from state import AppState
 
 
@@ -106,22 +106,22 @@ class FakeProvider(DownloadProvider):
     def build_command(self, exe, snapshot):
         if self.fail_build:
             raise ValueError("bad args")
-        return [exe]
+        return Attempt([exe])
 
     def cancel(self):
         self.cancels += 1
 
-    def parse_progress(self, line):
+    def parse_progress(self, attempt, line):
         return None
 
-    def observe_line(self, line):
+    def observe_line(self, attempt, line):
         self.observed.append(line)
 
     @classmethod
     def is_valid_url(cls, url):
         return bool(url.strip())
 
-    async def run(self, cmd_args, on_line, on_finish):
+    async def run(self, attempt, on_line, on_finish):
         self.runs += 1
         self.running += 1
         self.max_running = max(self.max_running, self.running)
