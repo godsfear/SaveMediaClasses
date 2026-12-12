@@ -96,6 +96,23 @@ def _decode_cli_output(raw: bytes) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
+def user_ytdlp_config() -> str:
+    """Общий конфиг yt-dlp пользователя — первый существующий в порядке yt-dlp
+    («User Configuration» в README yt-dlp), без файлов в корне домашней папки
+    (~/yt-dlp.conf): её могут выбрать папкой загрузки. '' — конфига нет."""
+    home = os.path.expanduser("~")
+    dirs = [os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")]
+    if os.environ.get("APPDATA"):
+        dirs.append(os.environ["APPDATA"])
+    candidates = [path for base in dirs for path in (
+        os.path.join(base, "yt-dlp.conf"),
+        os.path.join(base, "yt-dlp", "config"),
+        os.path.join(base, "yt-dlp", "config.txt"))]
+    candidates += [os.path.join(home, ".yt-dlp", "config"),
+                   os.path.join(home, ".yt-dlp", "config.txt")]
+    return next((path for path in candidates if os.path.isfile(path)), "")
+
+
 def is_playlist_url(url: str) -> bool:
     """Эвристика «ссылка на плейлист» — для шаблона пути загрузки и пометки
     в метаданных (yt-dlp с --no-playlist сам этого не сообщает)."""
@@ -498,8 +515,16 @@ class YtDlpProvider(SubprocessProvider):
         """Общее для загрузки и запроса метаданных. --encoding utf-8: без него
         yt-dlp пишет в pipe в кодировке ANSI (cp1251) и молча выбрасывает
         непредставимые символы (эмодзи, ｜：？ из имён файлов) — путь из вывода
-        не совпадал с реальным файлом и «Открыть файл» не появлялась."""
-        return ["--encoding", "utf-8", *self._network_args(s), *self._tool_args()]
+        не совпадал с реальным файлом и «Открыть файл» не появлялась.
+
+        --ignore-config: yt-dlp читает «домашний» yt-dlp.conf из папки -P home
+        (это папка загрузки — её наполняют торренты и браузер; строка --exec
+        из подброшенного файла выполнялась бы при каждой загрузке) и
+        переносной рядом с exe. Общий конфиг пользователя — явным
+        --config-locations: он действует, как раньше, во всех режимах."""
+        user_config = user_ytdlp_config()
+        return ["--encoding", "utf-8", *self._network_args(s), *self._tool_args(),
+                "--ignore-config", *(["--config-locations", user_config] if user_config else [])]
 
     def build_command(self, exe: str, snapshot: DownloadSnapshot) -> Attempt:
         s    = snapshot
@@ -785,7 +810,7 @@ class Aria2cProvider(SubprocessProvider):
         # Режим РАЗДАЧИ: файлы уже в папке загрузки (без .part, без перемещения),
         # aria2 проверит их и начнёт сидировать (флаги из конфига, seed_args).
         if s.seed:
-            args = [exe, *_split_args(o.aria2_seed_args)]
+            args = [exe, "--no-conf=true", *_split_args(o.aria2_seed_args)]
             if safe_str(s.download_path):
                 args.append(f"--dir={safe_str(s.download_path)}")
             if s.proxy_url:
@@ -794,7 +819,9 @@ class Aria2cProvider(SubprocessProvider):
             return Attempt(args, magnet=magnet)
 
         # Фиксированные флаги aria2c — из конфига (Aria2Options), а не из кода.
-        args = [exe, *_split_args(o.aria2_args)]
+        # --no-conf: aria2c читал бы %USERPROFILE%\.aria2\aria2.conf — его
+        # настройки (в т.ч. on-download-complete) не должны действовать.
+        args = [exe, "--no-conf=true", *_split_args(o.aria2_args)]
 
         # Контент с хешами кусков (торрент/metalink): сверить уже лежащие в
         # .part файлы. Без этого брошенная загрузка без контрольного .aria2

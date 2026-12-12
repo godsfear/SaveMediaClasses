@@ -807,3 +807,38 @@ def test_build_command_leaves_no_attempt_state_on_the_provider(cls, paths):
     before = set(vars(provider))
     provider.build_command("tool.exe", snap("magnet:?xt=urn:btih:abc", download_path="C:/dl"))
     assert set(vars(provider)) == before
+
+
+# ── Конфиг инструментов — только из известного места (план 4, шаг 10.1) ──────
+
+@pytest.mark.parametrize("audio_only", [False, True], ids=["video", "mp3"])
+def test_ytdlp_never_reads_configs_from_the_download_folder(paths, tmp_path, monkeypatch,
+                                                             audio_only):
+    """yt-dlp.conf в папке загрузки (её наполняют торренты и браузер) не должен
+    стать конфигом: --ignore-config во всех режимах и в запросе метаданных;
+    общий конфиг пользователя — явным --config-locations."""
+    appdata = tmp_path / "appdata"
+    (appdata / "yt-dlp").mkdir(parents=True)
+    (appdata / "yt-dlp" / "config").write_text("--no-mtime")
+    monkeypatch.setenv("APPDATA", str(appdata))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "no-xdg"))
+    p = YtDlpProvider(paths, FakeResolver())
+    s = snap("https://youtu.be/x", download_path=str(tmp_path / "dl"), audio_only=audio_only)
+    for argv in (p.build_command("yt-dlp.exe", s).argv, p._common_args(s)):
+        assert "--ignore-config" in argv
+        assert argv[argv.index("--config-locations") + 1] == str(appdata / "yt-dlp" / "config")
+
+
+def test_ytdlp_without_a_user_config_only_ignores_configs(paths, tmp_path, monkeypatch):
+    monkeypatch.setenv("APPDATA", str(tmp_path / "empty"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "empty"))
+    monkeypatch.setattr(os.path, "expanduser", lambda path: str(tmp_path / "home"))
+    argv = YtDlpProvider(paths, FakeResolver())._common_args(snap("https://youtu.be/x"))
+    assert "--ignore-config" in argv and "--config-locations" not in argv
+
+
+@pytest.mark.parametrize("seed", [False, True], ids=["download", "seed"])
+def test_aria2c_never_reads_its_config_file(paths, seed):
+    argv = Aria2cProvider(paths, FakeResolver()).build_command(
+        "aria2c.exe", snap("magnet:?xt=urn:btih:abc", download_path="C:/dl", seed=seed)).argv
+    assert "--no-conf=true" in argv

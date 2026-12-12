@@ -142,6 +142,14 @@ backslash needs it doubled before the closing quote
 (`--ffmpeg-location "C:\My Tools\\"`). Single quotes do not group words.
 The download folder is set in the app (`-P` in the arguments is overridden).
 
+yt-dlp configuration files: the app passes `--ignore-config`, so a
+`yt-dlp.conf` in the download folder or next to `yt-dlp.exe` is never read (a
+torrent or a browser could drop one there). Your personal config is still
+used: the first of `%APPDATA%\yt-dlp.conf`, `%APPDATA%\yt-dlp\config`,
+`%APPDATA%\yt-dlp\config.txt` (and the XDG / `~/.yt-dlp` locations yt-dlp
+documents) is passed explicitly with `--config-locations`. aria2c runs with
+`--no-conf=true`.
+
 ## 🛣️ Roadmap
 
 Settings presets (music / 4K / audiobook, etc.)
