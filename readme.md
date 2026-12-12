@@ -129,6 +129,13 @@ Paste a link → choose a format → click "Download"
 You can add several links at once
 In settings: proxy, save folder, language, default quality, etc.
 
+Custom yt-dlp arguments follow the Windows command-line rules (the same ones
+yt-dlp itself uses): backslashes in paths are kept as typed
+(`--cookies C:\Users\me\cookies.txt`), paths with spaces go in double quotes
+(`-P "C:\My Videos"`), and a folder path that ends with a backslash needs it
+doubled before the closing quote (`-P "C:\My Videos\\"`). Single quotes do
+not group words.
+
 ## 🛣️ Roadmap
 
 Settings presets (music / 4K / audiobook, etc.)

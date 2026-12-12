@@ -41,15 +41,42 @@ if TYPE_CHECKING:
 
 
 def _split_args(raw: str) -> list[str]:
-    """CLI-строка из конфига → список аргументов. Кривые кавычки пользователя
-    не роняют запуск: фолбэк — наивный split по пробелам. '' → []."""
+    """CLI-строка из конфига → список аргументов. '' → [].
+
+    Windows — по правилам самой Windows (CommandLineToArgvW), как разбирают
+    командную строку yt-dlp и aria2c: обратная косая в путях — обычный символ
+    (C:\\Users\\me), «\\"» — кавычка внутри аргумента. POSIX-разбор shlex
+    съедал «\\» в путях. Другие ОС — shlex; кривые кавычки пользователя не
+    роняют запуск: фолбэк — наивный split по пробелам."""
     raw = safe_str(raw).strip()
     if not raw:
         return []
+    if os.name == "nt":
+        return _windows_split(raw)
     try:
         return shlex.split(raw)
     except ValueError:
         return raw.split()
+
+
+def _windows_split(raw: str) -> list[str]:
+    import ctypes
+    from ctypes import wintypes
+    shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    shell32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+    shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    count = ctypes.c_int()
+    # Первый токен Windows разбирает по правилам имени программы — подставляем
+    # своё имя и отбрасываем его.
+    argv = shell32.CommandLineToArgvW("x " + raw, ctypes.byref(count))
+    if not argv:
+        return raw.split()
+    try:
+        return [argv[i] for i in range(1, count.value)]
+    finally:
+        kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
 
 
 def _decode_cli_output(raw: bytes) -> str:

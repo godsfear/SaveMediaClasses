@@ -4,6 +4,7 @@ import asyncio
 import dataclasses
 import hashlib
 import os
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -642,3 +643,24 @@ def test_history_records_with_old_aria2_flags_get_current_ones():
     assert Aria2Options.from_params({"aria2_args": _LEGACY_ARIA2_ARGS}).aria2_args \
         == DEFAULT_ARIA2_ARGS
     assert Aria2Options.from_params({"aria2_args": "--my"}).aria2_args == "--my"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="правила командной строки Windows")
+@pytest.mark.parametrize("raw, expected", [
+    (r"--cookies C:\Users\me\c.txt -P C:\Video\Temp",
+     ["--cookies", r"C:\Users\me\c.txt", "-P", r"C:\Video\Temp"]),
+    (r'-P "C:\Video Temp" --embed-thumbnail', ["-P", r"C:\Video Temp", "--embed-thumbnail"]),
+    (r'-o "%(title)s.%(ext)s"', ["-o", "%(title)s.%(ext)s"]),
+    # \" — кавычка внутри аргумента (так разбирают командную строку yt-dlp и
+    # aria2c); перед закрывающей кавычкой каталога нужно \\ (README).
+    (r'-P "C:\dir\" --foo', ["-P", 'C:\\dir" --foo']),
+    (r'-P "C:\dir\\" --foo', ["-P", "C:\\dir\\", "--foo"]),
+    ("", []),
+    ("   ", []),
+], ids=["paths", "quoted-space", "template", "escaped-quote", "trailing-backslash",
+        "empty", "blank"])
+def test_extra_args_keep_windows_paths(raw, expected):
+    """Пути Windows в доп. аргументах теряли «\\» (POSIX-разбор shlex):
+    --cookies C:\\Users\\me\\c.txt превращался в C:Usersmec.txt (план 3, 8.2)."""
+    from managers.providers import _split_args
+    assert _split_args(raw) == expected
