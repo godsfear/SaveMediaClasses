@@ -1,7 +1,7 @@
 [project]
 name = "SaveMedia"
 version = "1.0.0"
-requires-python = ">=3.12"
+requires-python = ">=3.14"   # как .python-version и сборка; другие версии CI не проверяет
 dependencies = [
     # CLI, Flutter shell и Python runtime обязаны быть одной версии: flet build
     # разрешает runtime-зависимости отдельно и при диапазоне может упаковать

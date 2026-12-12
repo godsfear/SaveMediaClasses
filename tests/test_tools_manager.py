@@ -310,11 +310,16 @@ def test_ytdlp_update_replaces_a_running_exe(tmp_path):
 
     try:
         asyncio.run(run())
-        assert (tools / "yt-dlp.exe").read_bytes() == new_exe
-        assert running.poll() is None                       # прежний процесс жив
-        assert not list(tools.glob(".staging-*"))
+        assert (tools / "yt-dlp.exe").read_bytes() == new_exe, "новый exe не встал на место"
+        assert running.poll() is None, "прежний процесс завершился"
+        assert not list(tools.glob(".staging-*")), _staging_report(tools)
     finally:
         running.kill()
+
+
+def _staging_report(tools):
+    """Что осталось от staging — чтобы редкое падение (антивирус) было понятно."""
+    return f"staging остался: {[str(p) for p in tools.rglob('*') if '.staging-' in str(p)]}"
 
 
 def test_html_instead_of_binary_is_rejected_and_old_copy_kept(tmp_path):
@@ -337,8 +342,8 @@ def test_html_instead_of_binary_is_rejected_and_old_copy_kept(tmp_path):
 
     with pytest.raises(RuntimeError):
         asyncio.run(run())
-    assert exe.read_bytes() == b"working build"
-    assert not list(tools.glob(".staging-*"))
+    assert exe.read_bytes() == b"working build", "рабочая копия затёрта"
+    assert not list(tools.glob(".staging-*")), _staging_report(tools)
 
 
 # ── Пакетные менеджеры (план 2, шаг 5.4) ──────────────────────────────────────

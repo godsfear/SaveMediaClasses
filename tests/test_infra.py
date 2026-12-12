@@ -145,3 +145,20 @@ def test_spawned_processes_die_with_the_job(tmp_path):
         assert asyncio.run(run()) is not None      # завершён, а не ждёт 60 с
     finally:
         process._close_job()
+
+
+def test_remove_tree_retries_and_reports_a_locked_folder(tmp_path):
+    """Папку держат ненадолго (антивирус) — повтор её удаляет; держат всё
+    время — False, без исключения (её уберёт следующее обновление)."""
+    from managers.infra.archive import remove_tree
+    free = tmp_path / "free"
+    (free / "sub").mkdir(parents=True)
+    (free / "sub" / "a.exe").write_bytes(b"x")
+    assert remove_tree(str(free)) and not free.exists()
+
+    if sys.platform == "win32":
+        locked = tmp_path / "locked"
+        locked.mkdir()
+        with open(locked / "a.exe", "wb"):         # открытый файл Windows не удалит
+            assert remove_tree(str(locked), attempts=2, pause=0.01) is False
+        assert remove_tree(str(locked)) is True

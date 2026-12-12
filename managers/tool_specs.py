@@ -25,7 +25,6 @@ import abc
 import asyncio
 import os
 import re
-import shutil
 import tempfile
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Awaitable, Callable, Optional
@@ -34,7 +33,7 @@ from app_logging import get_logger
 from config import (
     BinaryDef, ToolConfig, Version, VersionError,
 )
-from managers.infra.archive import install_members_from_zip, install_staged
+from managers.infra.archive import install_members_from_zip, install_staged, remove_tree
 from managers.infra.github import Release, latest_release
 from managers.infra.http import stream_to_file
 
@@ -267,7 +266,7 @@ async def install_binary(ctx: "InstallContext", url: str, binary: BinaryDef) -> 
         [installed] = await asyncio.to_thread(install_staged, {name: staged}, ctx.tools_dir)
         return installed
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        await asyncio.to_thread(remove_tree, staging)
 
 
 async def install_zip(ctx: "InstallContext", url: str, members: set[str],

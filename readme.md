@@ -78,7 +78,7 @@ never overwritten.
 
 ## 🛠 Requirements
 
-Python 3.12+
+Python 3.14+ (the version the release build and CI use)
 
 The app first uses tools already installed on the system. Missing or
 non-updatable dependencies (yt-dlp, Deno, ffmpeg and aria2c) are installed into

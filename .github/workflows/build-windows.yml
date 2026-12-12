@@ -3,6 +3,8 @@
 #   push тега vX.Y.Z             — ещё и GitHub Release с SaveMedia_win64.zip.
 # Номер версии берётся из тега и записывается в pyproject.toml: оттуда его читают
 # и flet build (свойства exe), и окно About.
+# Actions закреплены по SHA (комментарий — версия): тег стороннего action можно
+# переписать, коммит — нет. Право на запись — только у задания публикации.
 name: Build Windows
 
 on:
@@ -16,17 +18,18 @@ env:
   PYTHONUTF8: 1               # кириллица в выводе flet/pytest на консоли раннера
   FLET_CLI_NO_RICH_OUTPUT: 1
 
+permissions:
+  contents: read
+
 jobs:
   windows:
     runs-on: windows-latest
-    permissions:
-      contents: write         # gh release create
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
 
       # Python — из .python-version (та же версия, что упаковывает flet build);
       # кэш uv на хостовых раннерах setup-uv включает сам.
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
 
       - name: Version from tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -59,17 +62,29 @@ jobs:
           uv run --extra dev python .github/scripts/check_build_deps.py \
             build/SaveMedia/site-packages locked-requirements.txt
 
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4  # v5
         with:
           name: SaveMedia_win64
           path: SaveMedia_win64.zip
           if-no-files-found: error
 
+  # Публикация — отдельное задание: только ему (и только для тегов) нужно право
+  # записи; сборка и тесты, включая pull request, идут с правом чтения.
+  release:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write         # gh release create / upload
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0  # v5
+        with:
+          name: SaveMedia_win64
+
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         # Повторный запуск задания по тегу не падает: релиз уже есть — заменяем архив.
         # Новый релиз создаётся сразу с архивом, чтобы самообновление не увидело
         # «последний» релиз без ассета.

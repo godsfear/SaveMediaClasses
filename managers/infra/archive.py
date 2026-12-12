@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 import zipfile
 from typing import Iterable
 
@@ -45,7 +46,21 @@ def install_members_from_zip(zip_path: str, dest_dir: str,
             raise RuntimeError(f"Not found in archive: {', '.join(sorted(missing))}")
         return install_staged(found, dest_dir)
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        remove_tree(staging)
+
+
+def remove_tree(path: str, attempts: int = 5, pause: float = 0.1) -> bool:
+    """Удалить папку с несколькими попытками: антивирус ненадолго держит только
+    что записанный или запущенный exe. False — папка осталась (её уберёт
+    следующее обновление)."""
+    for attempt in range(attempts):
+        shutil.rmtree(path, ignore_errors=True)
+        if not os.path.exists(path):
+            return True
+        if attempt + 1 < attempts:
+            time.sleep(pause)
+    _log.debug("Could not remove %s (in use?)", path)
+    return False
 
 
 def install_staged(staged: dict[str, str], dest_dir: str) -> list[str]:
