@@ -24,12 +24,13 @@ import shutil
 import subprocess
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Callable, ClassVar, Iterable
+from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
 
 from app_logging import get_logger
 from config import (
     safe_str, magnet_btih, THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
-    DEFAULT_ARIA2_PART_DIRNAME, download_display_name, parse_url_lines,
+    DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, _LEGACY_ARIA2_ARGS,
+    download_display_name, parse_url_lines,
 )
 from managers.infra.process import request_kill_tree, run_process, spawn
 from managers.snapshot import DownloadSnapshot, ProviderOptions
@@ -605,6 +606,15 @@ class Aria2Options(ProviderOptions):
     aria2_args:         str = ""
     aria2_seed_args:    str = ""
     aria2_part_dirname: str = DEFAULT_ARIA2_PART_DIRNAME
+
+    @classmethod
+    def from_params(cls, raw: Any) -> "Aria2Options":
+        opts = super().from_params(raw)
+        # Записи ≤ 1.3.1 хранят старый дефолт (без --follow-torrent=mem): повтор
+        # и докачка берут текущий. Свои флаги пользователя не трогаем.
+        if opts.aria2_args == _LEGACY_ARIA2_ARGS:
+            opts = replace(opts, aria2_args=DEFAULT_ARIA2_ARGS)
+        return opts
 
     @classmethod
     def from_state(cls, state: "AppState") -> "Aria2Options":

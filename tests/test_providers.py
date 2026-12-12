@@ -631,3 +631,14 @@ def test_content_key_belongs_to_the_provider():
     from managers.providers import YtDlpProvider
     assert Aria2cProvider.content_key("magnet:?xt=urn:btih:DEAD") == "dead"
     assert YtDlpProvider.content_key("magnet:?xt=urn:btih:DEAD") == ""
+
+
+
+def test_history_records_with_old_aria2_flags_get_current_ones():
+    """Повтор и докачка записей ≤ 1.3.1: старый дефолт без --follow-torrent=mem
+    заменяется текущим; свои флаги пользователя — как были."""
+    from config import DEFAULT_ARIA2_ARGS, _LEGACY_ARIA2_ARGS
+    from managers.providers import Aria2Options
+    assert Aria2Options.from_params({"aria2_args": _LEGACY_ARIA2_ARGS}).aria2_args \
+        == DEFAULT_ARIA2_ARGS
+    assert Aria2Options.from_params({"aria2_args": "--my"}).aria2_args == "--my"

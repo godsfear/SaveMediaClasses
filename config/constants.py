@@ -76,6 +76,13 @@ DEFAULT_ARIA2_PART_DIRNAME  = ".part"   # подпапка временных з
 # Флаги РАЗДАЧИ (seed): проверить уже скачанные файлы и раздавать без лимита по
 # ratio (0.0 = без лимита), пока пользователь не остановит. --check-integrity нужен,
 # т.к. контрольный .aria2 удаляется после докачки (его перемещаем/чистим).
+# Флаги 1.0.0–1.3.1 (без --follow-torrent=mem): снимок старого дефолта в
+# конфиге и записях истории — не выбор пользователя.
+_LEGACY_ARIA2_ARGS          = ("--summary-interval=0 --console-log-level=warn "
+                               "--continue=true --auto-file-renaming=false "
+                               "--allow-overwrite=true --auto-save-interval=1 --seed-time=0")
+_LEGACY_ARIA2_SEED_ARGS     = ("--summary-interval=0 --console-log-level=warn "
+                               "--check-integrity=true --seed-ratio=0.0 --bt-detach-seed-only=false")
 DEFAULT_ARIA2_SEED_ARGS     = ("--summary-interval=0 --console-log-level=warn "
                                "--check-integrity=true --seed-ratio=0.0 --bt-detach-seed-only=false "
                                "--follow-torrent=mem")

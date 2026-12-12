@@ -383,6 +383,8 @@ def test_schema_1_config_migrates_without_losing_choices(mgr):
     assert saved["schema"] == 2
     assert "tool_versions" not in saved and "tooling" not in saved
     assert "last_check_time" not in saved.get("settings", {})
+    # Старые флаги aria2c (без --follow-torrent=mem) — снимок дефолта, а не выбор.
+    assert "aria2c" not in saved.get("tools", {}), saved["tools"].get("aria2c")
     assert len(json.dumps(saved)) < len(json.dumps(original)) / 3
     assert mgr._serialize(mgr.load()) == mgr._serialize(state)   # ничего не потеряно
     assert mgr.load_cache() == cache
@@ -531,3 +533,18 @@ def test_app_state_does_not_need_configured_locale(monkeypatch):
     from state import AppState
     monkeypatch.setattr(Locale, "_paths", None)           # Locale.configure не вызван
     assert AppState().language == "en"
+
+
+def test_old_aria2c_flags_written_by_1_4_or_1_5_are_dropped_from_schema_2(mgr):
+    """1.4.0/1.5.0 при миграции с ≤ 1.2.x записали старые флаги aria2c в
+    схему 2 — они тоже снимаются (план 3, шаг 7.3); свои флаги остаются."""
+    from config import DEFAULT_ARIA2_ARGS, _LEGACY_ARIA2_ARGS, _LEGACY_ARIA2_SEED_ARGS
+    _write(mgr, {"schema": 2, "tools": {"aria2c": {"parameters": {
+        "download": _LEGACY_ARIA2_ARGS, "seed": _LEGACY_ARIA2_SEED_ARGS}}}})
+    state = mgr.load()
+    assert state.aria2c.parameters.download == DEFAULT_ARIA2_ARGS
+    mgr.save(state)
+    assert "tools" not in json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+
+    _write(mgr, {"schema": 2, "tools": {"aria2c": {"parameters": {"download": "--my-flags"}}}})
+    assert mgr.load().aria2c.parameters.download == "--my-flags"

@@ -21,7 +21,7 @@ from app_logging import get_logger
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
     ToolingConfig,
-    MAX_PARALLEL_CEILING, _LEGACY_YT_DLP_ARGS,
+    MAX_PARALLEL_CEILING, _LEGACY_YT_DLP_ARGS, _LEGACY_ARIA2_ARGS, _LEGACY_ARIA2_SEED_ARGS,
     safe_str, safe_int, safe_float, safe_bool, normalize_proxy, dict_diff,
 )
 from i18n import Locale
@@ -42,6 +42,25 @@ _LEGACY_DEFAULTS: dict[tuple[str, ...], tuple[Any, ...]] = {
     ("tooling", "package_managers", "winget", "check", "optional_args"):
         ({"proxy_url": ["--proxy", "{proxy_url}"]},),
 }
+
+# Старые дефолты, которые надо снимать и в схеме 2: их туда записали 1.4.0/1.5.0,
+# мигрируя конфиг ≤ 1.2.x (1.3.x записать их не мог — они совпадали с его
+# дефолтом, и dict_diff их опускал).
+_LEGACY_DEFAULTS_ANY_SCHEMA: dict[tuple[str, ...], tuple[Any, ...]] = {
+    # До 1.4.0: флаги aria2c без --follow-torrent=mem.
+    ("tools", "aria2c", "parameters", "download"): (_LEGACY_ARIA2_ARGS,),
+    ("tools", "aria2c", "parameters", "seed"):     (_LEGACY_ARIA2_SEED_ARGS,),
+}
+
+
+def _drop_legacy(raw: Dict[str, Any], table: dict[tuple[str, ...], tuple[Any, ...]]) -> None:
+    """Убрать из сырого конфига значения, равные старым дефолтам (действует текущий)."""
+    for path, old_values in table.items():
+        node: Any = raw
+        for key in path[:-1]:
+            node = node.get(key) if isinstance(node, dict) else None
+        if isinstance(node, dict) and node.get(path[-1]) in old_values:
+            del node[path[-1]]
 
 
 def _registry_tool_defaults() -> Dict[str, ToolConfig]:
@@ -130,6 +149,8 @@ class ConfigManager:
         if raw is None:
             return defaults
         schema = safe_int(raw.get("schema"), 1)
+        if schema <= CONFIG_SCHEMA:
+            _drop_legacy(raw, _LEGACY_DEFAULTS_ANY_SCHEMA)
         if schema < CONFIG_SCHEMA:
             self._migrate_v1(raw)
         elif schema > CONFIG_SCHEMA:
@@ -340,12 +361,7 @@ class ConfigManager:
             managed_overrides=[n for n in overrides if isinstance(n, str)]
                               if isinstance(overrides, list) else [],
         )
-        for path, old_values in _LEGACY_DEFAULTS.items():
-            node: Any = raw
-            for key in path[:-1]:
-                node = node.get(key) if isinstance(node, dict) else None
-            if isinstance(node, dict) and node.get(path[-1]) in old_values:
-                del node[path[-1]]
+        _drop_legacy(raw, _LEGACY_DEFAULTS)
 
     # ── Приватное ─────────────────────────────────────────────────────────────
 
