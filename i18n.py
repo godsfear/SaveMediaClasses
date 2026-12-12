@@ -298,6 +298,7 @@ class Strings:
     btn_exit_anyway:      str = ""
     btn_close_unsaved:    str = ""
     folder_missing:       str = ""  # {path}
+    size_units:           str = ""  # пять единиц через пробел: байт … ТБ
     exit_save_failed:     str = ""  # {detail} — путь к config.json
     config_issue_title:   str = ""
     config_broken:        str = ""  # {detail}

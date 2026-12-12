@@ -465,8 +465,9 @@ def test_proxy_field_error_follows_the_language(svc):
     ("Exit code 1 (youtube_auth_required)", "download_error_youtube_auth", {}),
     ("Exit code 2", "download_error_code", {"code": "2"}),
     ("Exit code -1073741510", "download_error_code", {"code": "-1073741510"}),
-    ("OS error: [WinError 2]", None, None),
-], ids=["auth", "code", "negative", "other"])
+    ("OS error: [WinError 2]", "download_error_os", {"detail": "[WinError 2]"}),
+    ("aria2c does not support SOCKS proxies", None, None),
+], ids=["auth", "code", "negative", "os-error", "other"])
 def test_history_error_line_is_translated(svc, stored, key, params):
     """Технический текст из БД («Exit code N (kind)», и у старых записей) —
     на языке интерфейса; иной текст — как есть (R70)."""
@@ -548,3 +549,61 @@ def test_open_log_button_opens_the_log_file(svc, monkeypatch):
     fn, args = tasks.pop()
     args[0](*args[1:])
     assert opened and opened[0][0][0] == screen._log_file
+
+
+@pytest.mark.parametrize("value, presets", [
+    ("en+ru", {"en+ru": "--write-subs --embed-subs --sub-langs en,ru"}),
+    ("de", {}),
+], ids=["own-preset", "language-code"])
+def test_subtitles_dropdown_shows_the_value_that_is_really_used(svc, value, presets):
+    """Своё значение субтитров (пресет из config.json, код языка) — в списке
+    и выбрано, а не «Выкл» при встраивании субтитров (план 5, шаг 13.3; R109)."""
+    p = svc.state.ytdlp.parameters.subtitles
+    p.presets.update(presets)
+    p.value = value
+    screen = _main(svc)
+    screen.sync_from_state()
+    assert screen.subtitles_dropdown.value == value
+    assert value in [o.key for o in screen.subtitles_dropdown.options]
+    assert "lang" not in [o.key for o in screen.subtitles_dropdown.options]
+
+
+@pytest.mark.parametrize("error, expected", [
+    ("Exit code 1", ("download_error_code", {"code": "1"})),
+    ("OS error: [WinError 5] Access is denied", ("download_error_os",
+                                                 {"detail": "[WinError 5] Access is denied"})),
+])
+def test_seed_error_in_the_status_bar_is_translated(svc, monkeypatch, error, expected):
+    """Ошибка раздачи — на языке интерфейса, а не сырой английский (R110)."""
+    from events import SeedStoppedEvent, StatusMessageEvent
+    from screens.history_screen import HistoryScreen
+    history = SimpleNamespace(search=lambda text, status=None: [], stats=lambda: {},
+                              get=lambda task_id: SimpleNamespace(display_name="Movie"))
+    HistoryScreen(_page(), state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                  history=history, safe_update=svc.safe_update)
+    shown = []
+    svc.bus.on(StatusMessageEvent, shown.append)
+    svc.bus.emit(SeedStoppedEvent(task_id="t", error=error))
+    nested = dict(shown[-1].msg.params)["error"]
+    assert (nested.key, dict(nested.params)) == expected
+
+
+def test_finished_download_into_a_path_known_as_missing_gets_its_open_button(svc, tmp_path):
+    """Путь числился «нет файла» (удалили раньше) — загрузка снова его
+    создала: кнопка «Открыть файл» появляется без повторного открытия
+    истории (R112)."""
+    from events import DownloadCompletedEvent
+    from screens.history_screen import HistoryScreen
+    video = tmp_path / "v.mp4"
+    history = SimpleNamespace(search=lambda text, status=None: [], stats=lambda: {})
+    tasks = []
+    page = _page()
+    page.run_task = lambda fn, *args: tasks.append((fn, args))
+    screen = HistoryScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                           history=history, safe_update=svc.safe_update)
+    screen.layout.visible = True
+    screen._file_exists[str(video)] = ""
+    video.write_bytes(b"x")
+    svc.bus.emit(DownloadCompletedEvent(task_id="t", success=True, message="",
+                                        file_path=str(video)))
+    assert str(video) not in screen._file_exists

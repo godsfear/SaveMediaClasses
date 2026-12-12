@@ -385,3 +385,13 @@ def test_tool_url_typed_with_spaces_is_stored_trimmed(ui):
     field.value = " https://example.com/aria2/releases\n"
     field.on_change(None)
     assert ui.svc.state.aria2c.release_url == "https://example.com/aria2/releases"
+
+
+def test_russian_texts_have_no_english_leftovers():
+    """«Авто» вместо «auto» в подсказке, единицы размера по-русски (R113)."""
+    from i18n import Locale
+    from screens.settings.general_section import _fmt_size
+    s = Locale.load("ru")
+    assert "auto" not in s.err_check_downloader and "Авто" in s.err_check_downloader
+    assert _fmt_size(12_900_000, s) == "12.3 МБ" and _fmt_size(512, s) == "512 Б"
+    assert _fmt_size(512, Locale.load("en")) == "512 B"

@@ -6,7 +6,6 @@ Pull-модель: данные читаются из БД при открыти
 """
 
 import asyncio
-import re
 from typing import TYPE_CHECKING, Callable, Optional
 
 import flet as ft
@@ -16,6 +15,7 @@ from config import (
 )
 from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
+from screens.messages import error_msg, error_text
 from screens.widgets.common import confirm, thumbnail_image
 from ui_utils import fmt_ts, fmt_duration, open_path
 
@@ -49,21 +49,6 @@ _STATUS_ICON = {
 # перегружал цикл событий (а с ним и прогресс загрузок).
 _SEARCH_DEBOUNCE_SECONDS = 0.3
 
-
-
-# Технический текст ошибки в БД (DownloadManager): «Exit code N» или
-# «Exit code N (вид сбоя)» — так и у записей прежних версий.
-_EXIT_CODE_RE = re.compile(r"^Exit code (-?\d+)(?: \((\w+)\))?$")
-
-
-def error_text(message: str, s: Strings) -> str:
-    """Строка ошибки записи на языке интерфейса; иной текст — как есть."""
-    m = _EXIT_CODE_RE.match(message)
-    if not m:
-        return message
-    if m.group(2) == "youtube_auth_required":
-        return s.download_error_youtube_auth
-    return s.fmt("download_error_code", code=m.group(1))
 
 class HistoryScreen(ThemeTarget, I18nTarget):
     title_key = "appbar_history"
@@ -113,8 +98,12 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         for unsub in getattr(self, "_unsubs", []):
             unsub()
 
-    def _on_download_finalized(self, _e) -> None:
+    def _on_download_finalized(self, e) -> None:
         """Загрузка завершилась/отменена — обновить список, только если экран открыт."""
+        # Файл записи появился (мог числиться «нет файла» — тот же путь удаляли
+        # раньше): перепроверить, иначе кнопки «Открыть файл» не было бы.
+        if getattr(e, "file_path", ""):
+            self._file_exists.pop(e.file_path, None)
         if getattr(self, "layout", None) is not None and self.layout.visible:
             self.refresh()
 
@@ -123,8 +112,10 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         if e.error:
             rec = self._history.get(e.task_id)
             name = rec.display_name if rec is not None else e.task_id
+            # Технический текст («Exit code 1», «OS error: …») — на языке интерфейса.
+            error = error_msg(e.error) or e.error
             self._bus.emit(StatusMessageEvent(
-                Msg.of("seed_failed", "error", name=name, error=e.error)))
+                Msg.of("seed_failed", "error", name=name, error=error)))
         self._on_download_finalized(e)
 
     # ── Виджеты ───────────────────────────────────────────────────────────────

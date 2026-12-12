@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import re
+
 from config import Version, VersionError
 from events import Msg
 from i18n import Strings
@@ -36,3 +38,28 @@ def msg_text(msg: Msg, s: Strings) -> str:
             value = resolve_version(value, s)
         params[name] = value
     return s.fmt(msg.key, **params)
+
+
+# Технический текст ошибки в БД и событиях (DownloadManager): «Exit code N»,
+# «Exit code N (вид сбоя)», «OS error: …» — так и у записей прежних версий.
+_EXIT_CODE_RE = re.compile(r"^Exit code (-?\d+)(?: \((\w+)\))?$")
+_OS_ERROR_RE = re.compile(r"^OS error: (.*)$", re.DOTALL)
+
+
+def error_msg(message: str) -> Msg | None:
+    """Технический текст ошибки → сообщение для перевода; None — иной текст."""
+    m = _EXIT_CODE_RE.match(message)
+    if m:
+        if m.group(2) == "youtube_auth_required":
+            return Msg.of("download_error_youtube_auth")
+        return Msg.of("download_error_code", code=m.group(1))
+    m = _OS_ERROR_RE.match(message)
+    if m:
+        return Msg.of("download_error_os", detail=m.group(1))
+    return None
+
+
+def error_text(message: str, s: Strings) -> str:
+    """Строка ошибки на языке интерфейса; иной текст — как есть."""
+    msg = error_msg(message)
+    return msg_text(msg, s) if msg is not None else message

@@ -24,14 +24,17 @@ if TYPE_CHECKING:
     from state import AppState
 
 
-def _fmt_size(num: int) -> str:
-    """Размер в байтах → читаемая строка (B/KB/MB/GB/TB)."""
+def _fmt_size(num: int, s: Strings) -> str:
+    """Размер в байтах → читаемая строка; единицы — из перевода (size_units)."""
+    units = s.size_units.split()
+    if len(units) != 5:
+        units = ["B", "KB", "MB", "GB", "TB"]
     size = float(num)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024 or unit == "TB":
-            return f"{int(size)} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+    for i, unit in enumerate(units):
+        if size < 1024 or i == len(units) - 1:
+            return f"{int(size)} {unit}" if i == 0 else f"{size:.1f} {unit}"
         size /= 1024
-    return f"{int(num)} B"
+    return f"{int(num)} {units[0]}"
 
 
 def _field(target, s: Strings, label_key: str) -> ft.TextField:
@@ -348,7 +351,7 @@ class GeneralSettings:
             finally:
                 self.aria2_clean_btn.disabled = False
                 self._safe_update()
-            msg = (s.fmt("clean_temp_result", n=removed, size=_fmt_size(freed))
+            msg = (s.fmt("clean_temp_result", n=removed, size=_fmt_size(freed, s))
                    if removed else s.clean_temp_empty)
             self._page.show_dialog(ft.AlertDialog(
                 modal=True, title=ft.Text(s.btn_clean_temp), content=ft.Text(msg),

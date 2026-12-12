@@ -440,8 +440,15 @@ class MainScreen(ThemeTarget, I18nTarget):
     # ── Субтитры ──────────────────────────────────────────────────────────────
 
     def _subs_option_keys(self) -> list:
-        """Ключи дропдауна: off + языки локализации + auto + all."""
-        return ["off", *(code for code, _ in Locale.available()), "auto", "all"]
+        """Ключи дропдауна: off + языки локализации + auto + all, а также свои
+        пресеты и текущее значение из config.json (иначе список показывал бы
+        «Выкл», а субтитры встраивались бы). "lang" — шаблон, не пункт."""
+        sub = self._state.ytdlp.parameters.subtitles
+        keys = ["off", *(code for code, _ in Locale.available()), "auto", "all"]
+        for key in (*sub.presets, sub.value):
+            if key and key != "lang" and key not in keys:
+                keys.append(key)
+        return keys
 
     def _subs_options(self, s: Strings) -> list:
         """Пункты дропдауна; языки подписываются их именами из locale-файлов."""
