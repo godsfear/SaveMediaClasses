@@ -500,6 +500,8 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         elif outcome.status == "no_exe":
             self._bus.emit(StatusMessageEvent(
                 s.fmt("status_tool_missing", tool=outcome.tool), "warning"))
+        elif outcome.status == "content_missing":
+            self._bus.emit(StatusMessageEvent(s.seed_content_missing, "warning"))
         self.refresh()
 
     def _seed_stop(self, rec: DownloadRecord) -> None:

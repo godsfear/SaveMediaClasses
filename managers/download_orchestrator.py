@@ -19,6 +19,7 @@ managers/download_orchestrator.py — оркестрация запуска за
 from __future__ import annotations
 
 import asyncio
+import os
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -54,7 +55,7 @@ class BatchOutcome:
 class SubmitOutcome:
     """Исход постановки загрузки. status:
     "started" | "invalid" | "at_capacity" | "already_active" | "duplicate" | "no_exe"
-    | "proxy_unsupported".
+    | "proxy_unsupported" | "content_missing" (раздача: файлов нет на диске).
     prev — запись истории для "duplicate" (экран показывает диалог подтверждения);
     tool — провайдер, которому ушла бы ссылка (для сообщения "no_exe")."""
     status:  str
@@ -281,6 +282,10 @@ class DownloadOrchestrator:
                      if k in self._providers and self._providers.get(k).SUPPORTS_SEED), "")
         if not tool:
             return SubmitOutcome("no_exe", tool="aria2c")
+        # Контента нет на диске (удалён, перемещён): с проверкой целостности
+        # aria2c молча скачал бы торрент заново целиком — без карточки и слота.
+        if not rec.file_path or not os.path.exists(rec.file_path):
+            return SubmitOutcome("content_missing", tool=tool)
         provider = self._providers.get(tool)
         snapshot = DownloadSnapshot.from_params(
             rec.url, rec.params, provider.Options).with_live(self._state)

@@ -174,40 +174,60 @@ def test_resume_refused_by_proxy_keeps_history_record():
     assert [m.severity for m in messages] == ["error"]
 
 
-def _torrent_record(params):
+@pytest.fixture
+def content(tmp_path):
+    """Скачанный контент раздачи: при конфликте имён он лежит в «name (N)»."""
+    path = tmp_path / "dl" / "Film (1)" / "Film"
+    path.mkdir(parents=True)
+    return path
+
+
+def _torrent_record(params, file_path):
     return DownloadRecord(task_id="t1", url="magnet:?xt=urn:btih:a", source="aria2c",
-                          params=json.dumps(params), file_path=r"D:\dl\Film (1)\Film")
+                          params=json.dumps(params), file_path=str(file_path))
 
 
-def test_seed_uses_current_proxy_not_the_one_saved_with_download():
+def test_seed_uses_current_proxy_not_the_one_saved_with_download(content):
     dm = FakeDM()
     orch, _ = make_orch(dm=dm, state=AppState(proxy_enabled=True,
                                               proxy_address="http://10.0.0.1:3128"))
 
     outcome = orch.seed(_torrent_record({"proxy_enabled": True,
                                          "proxy_address": "socks5://old:1080",
-                                         "download_path": r"D:\dl"}))
+                                         "download_path": str(content.parent.parent)},
+                                        content))
 
     assert outcome.status == "started"
     [(snapshot, tool)] = dm.added
     assert tool == "aria2c" and snapshot.seed
     assert snapshot.proxy_url == "http://10.0.0.1:3128"
-    assert snapshot.download_path == r"D:\dl\Film (1)"     # там, где лежит контент
+    assert snapshot.download_path == str(content.parent)    # там, где лежит контент
 
 
-def test_seed_of_unknown_source_goes_to_a_seeding_provider():
+def test_seed_of_unknown_source_goes_to_a_seeding_provider(content):
     """Запись от неизвестного провайдера раздаёт aria2c, а не загрузчик по
     умолчанию (yt-dlp скачал бы ссылку заново вместо раздачи)."""
     dm = FakeDM()
     orch, _ = make_orch(dm=dm)
-    rec = _torrent_record({"download_path": r"D:\dl"})
+    rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
     rec.source = "old-tool"
     assert orch.seed(rec).status == "started"
     assert [tool for _, tool in dm.added] == ["aria2c"]
 
 
-def test_seed_refused_with_socks_proxy():
+def test_seed_refused_with_socks_proxy(content):
     dm = FakeDM()
     orch, _ = make_orch(dm=dm, state=_socks_state())
-    assert orch.seed(_torrent_record({})).status == "proxy_unsupported"
+    assert orch.seed(_torrent_record({}, content)).status == "proxy_unsupported"
+    assert dm.added == []
+
+
+@pytest.mark.parametrize("file_path", ["", "missing"])
+def test_seed_without_content_on_disk_is_refused(tmp_path, file_path):
+    """Файлы удалены или перемещены: aria2c с --check-integrity скачал бы
+    торрент заново целиком (без карточки и слота) — отказ, а не раздача."""
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm)
+    rec = _torrent_record({}, tmp_path / file_path if file_path else "")
+    assert orch.seed(rec).status == "content_missing"
     assert dm.added == []
