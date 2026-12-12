@@ -278,9 +278,16 @@ class EventBus:
         self._log = get_logger("app")
 
     def on(self, event_type: Type[E], handler: Callable[[E], None]) -> Callable:
-        """Подписаться на событие. Возвращает функцию отписки."""
+        """Подписаться на событие. Возвращает функцию отписки; повторный вызов
+        ничего не делает (иначе снял бы другую подписку того же обработчика)."""
         self._handlers.setdefault(event_type, []).append(handler)
+        done = False
+
         def unsubscribe():
+            nonlocal done
+            if done:
+                return
+            done = True
             try:
                 self._handlers[event_type].remove(handler)
             except (KeyError, ValueError):
