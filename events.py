@@ -43,6 +43,7 @@ class ProgressDetail:
     total: str = ""
     speed: str = ""
     eta:   int | None = None
+    fragment: tuple[int, int] | None = None   # (готово, всего) у потоковых видео
     raw:   str = ""
 
 @dataclass(frozen=True)

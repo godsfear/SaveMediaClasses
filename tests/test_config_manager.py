@@ -888,3 +888,15 @@ def test_profile_root_download_folder_falls_back_to_the_default(mgr, monkeypatch
     _write(mgr, {"schema": 2, "settings": {"download_path": str(home / "Videos")}})
     assert mgr.load().download_path == str(home / "Videos")
     assert not [i for i in mgr.load_issues if i.kind == "download_dir_profile_root"]
+
+
+@pytest.mark.parametrize("sub", ["", "yt-dlp", "yt-dlp-plugins"])
+def test_ytdlp_config_folders_are_refused_as_download_folder(mgr, monkeypatch, tmp_path, sub):
+    """Ревью фазы 15: не только корень профиля — и папки, откуда yt-dlp
+    читает конфиг и плагины (%APPDATA%, %APPDATA%\\yt-dlp, …)."""
+    appdata = tmp_path / "AppData" / "Roaming"
+    appdata.mkdir(parents=True)
+    monkeypatch.setenv("APPDATA", str(appdata))
+    _write(mgr, {"schema": 2, "settings": {"download_path": str(appdata / sub)}})
+    assert mgr.load().download_path == mgr.defaults().download_path
+    assert [i for i in mgr.load_issues if i.kind == "download_dir_profile_root"]

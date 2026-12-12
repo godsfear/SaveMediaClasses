@@ -203,13 +203,15 @@ try {
             if ([IO.File]::Exists($dst)) {
                 Save-Backup -Source $dst -Rel $rel -Backup $backup
                 $replaced.Add($rel)
-            } else {
-                $created.Add($rel)
-                $dir = [IO.Path]::GetDirectoryName($rel)
-                while ($dir -and -not [IO.Directory]::Exists([IO.Path]::Combine($installFull, $dir))) {
-                    [void]$newDirs.Add($dir)
-                    $dir = [IO.Path]::GetDirectoryName($dir)
-                }
+            } else { $created.Add($rel) }
+        }
+        # Папки релиза, которых ещё нет (и пустые: robocopy /E создаёт их тоже), —
+        # для отката.
+        foreach ($d in @(Get-ChildItem -LiteralPath $newFull -Recurse -Directory -Force)) {
+            $rel = $d.FullName.Substring($newFull.Length).TrimStart('\')
+            if ($keepDirs -contains $rel.Split('\')[0]) { continue }
+            if (-not [IO.Directory]::Exists([IO.Path]::Combine($installFull, $rel))) {
+                [void]$newDirs.Add($rel)
             }
         }
         # Файлы прежнего релиза, которых нет в новом дереве, удаляются (иначе

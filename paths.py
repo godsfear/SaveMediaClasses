@@ -30,7 +30,7 @@ def known_downloads_dir() -> str:
     профиля (R143), — %USERPROFILE%\\Downloads."""
     fallback = os.path.join(os.path.expanduser("~"), "Downloads")
     path = _known_downloads_folder() if os.name == "nt" else ""
-    return path if path and not is_profile_root(path) else fallback
+    return path if path and not is_unsafe_download_dir(path) else fallback
 
 
 def _known_downloads_folder() -> str:
@@ -52,14 +52,31 @@ def _known_downloads_folder() -> str:
         return ""
 
 
-def is_profile_root(path) -> bool:
-    """Путь — сам корень профиля пользователя (%USERPROFILE%, в любом
-    написании, через junction или короткое имя). Папкой загрузки он быть не
-    может: торрент положил бы туда .config\\yt-dlp.conf или yt-dlp-plugins,
-    и yt-dlp исполнил бы их (R143)."""
+def is_unsafe_download_dir(path) -> bool:
+    """Путь — корень профиля пользователя или папка, откуда yt-dlp читает
+    конфиг и плагины (в любом написании, через junction или короткое имя).
+    Папкой загрузки такая быть не может: торрент положил бы туда
+    .config\\yt-dlp.conf, yt-dlp\\config или yt-dlp-plugins, и yt-dlp
+    исполнил бы их (R143)."""
     if not isinstance(path, (str, os.PathLike)) or not os.fspath(path).strip():
         return False
-    return _same_dir(os.fspath(path).strip(), os.path.expanduser("~"))
+    path = os.fspath(path).strip()
+    return any(_same_dir(path, folder) for folder in _ytdlp_config_dirs())
+
+
+def _ytdlp_config_dirs() -> list[str]:
+    """Профиль и папки конфига и плагинов yt-dlp («User Configuration» и
+    «Installing Plugins» в README yt-dlp)."""
+    home = os.path.expanduser("~")
+    folders = [home, os.path.join(home, ".yt-dlp"), os.path.join(home, ".yt-dlp", "plugins"),
+               os.path.join(home, "yt-dlp-plugins")]
+    for root in (os.environ.get("APPDATA", ""),
+                 os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")):
+        if root:
+            folders += [root, os.path.join(root, "yt-dlp"),
+                        os.path.join(root, "yt-dlp", "plugins"),
+                        os.path.join(root, "yt-dlp-plugins")]
+    return folders
 
 
 def _discard(path: Path) -> None:

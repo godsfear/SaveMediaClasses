@@ -311,6 +311,7 @@ class Strings:
     decimal_point:        str = ""
     progress_speed:       str = ""  # {speed}
     progress_eta:         str = ""  # {time} — сколько осталось
+    progress_fragment:    str = ""  # {done}, {total} — фрагменты потокового видео
     exit_save_failed:     str = ""  # {detail} — путь к config.json
     config_issue_title:   str = ""
     config_broken:        str = ""  # {detail}

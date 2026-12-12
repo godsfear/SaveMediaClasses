@@ -733,6 +733,7 @@ def test_rollback_removes_folders_the_new_version_added(tmp_path, monkeypatch):
     (new / "site-packages" / "newpkg" / "sub" / "m.py").write_bytes(b"new")
     (new / "site-packages" / "other").mkdir()
     (new / "site-packages" / "other" / "o.py").write_bytes(b"new")
+    (new / "site-packages" / "emptypkg" / "inner").mkdir(parents=True)   # пустые папки релиза
 
     (install / "site-packages" / "other").mkdir(parents=True)
     (install / "site-packages" / "other" / "user.txt").write_bytes(b"mine")
@@ -740,5 +741,6 @@ def test_rollback_removes_folders_the_new_version_added(tmp_path, monkeypatch):
                                             pid=999999, ack=False)
     assert done.returncode == 0, done.stdout + done.stderr
     assert not (install / "site-packages" / "newpkg").exists()
+    assert not (install / "site-packages" / "emptypkg").exists()
     assert (install / "site-packages" / "other" / "user.txt").read_bytes() == b"mine"
     assert not (install / "site-packages" / "other" / "o.py").exists()

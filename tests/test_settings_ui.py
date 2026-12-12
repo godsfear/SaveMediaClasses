@@ -495,7 +495,11 @@ def test_progress_line_is_shown_in_the_interface_language(ui):
     assert card._status.value == "166 МиБ/378 МиБ  •  2,3 МиБ/с  •  осталось 1 мин 2 с"
     card.set_progress(0.37, YtDlpProvider.format_status(
         "[download]  37.5% of ~ 10.00MiB at  1.50MiB/s ETA 00:30 (frag 3/10)"))
-    assert card._status.value == "~10,00 МиБ  •  1,50 МиБ/с  •  осталось 30 с"
+    assert card._status.value == ("~10,00 МиБ  •  1,50 МиБ/с  •  осталось 30 с  •  "
+                                  "фрагмент 3 из 10")
+    card.set_progress(0.12, YtDlpProvider.format_status(
+        "[download]  12.0% of ~ 1.23GiB at Unknown B/s ETA Unknown (frag 15/120)"))
+    assert card._status.value == "~1,23 ГиБ  •  фрагмент 15 из 120"
     card.set_progress(0.5, ProgressDetail(raw="something else"))
     assert card._status.value == "something else"
     card.set_progress(0.44, Aria2cProvider.format_status("[#7d2e8c 1KiB/2KiB(50%) DL:0B]"))

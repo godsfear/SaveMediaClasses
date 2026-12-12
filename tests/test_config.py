@@ -385,7 +385,11 @@ def test_redact_url_hides_credentials_glued_to_other_text(text, expected):
     ("GET https://t/a?Token=abc def", "GET https://t/a?Token=*** def"),
     ("u=https://c/x?sig=1&Signature=2&key=3&auth=4", "u=https://c/x?sig=***&Signature=***&key=***&auth=***"),
     ("https://api/x?access_token=a1;api_key=b2", "https://api/x?access_token=***;api_key=***"),
-    ("https://t/x?monkey=1&keys=2", "https://t/x?monkey=1&keys=2"),
+    ("https://t/x?id=1&t=2&name=a", "https://t/x?id=1&t=2&name=a"),
+    # Имена ключей трекеров (ревью фазы 15): rutracker — pk, Gazelle — authkey/torrent_pass.
+    ("http://bt.t-ru.org/ann?pk=0123abcd&x=1", "http://bt.t-ru.org/ann?pk=***&x=1"),
+    ("https://t/announce.php?uk=u1&authkey=a1&torrent_pass=p1&session_id=s1",
+     "https://t/announce.php?uk=***&authkey=***&torrent_pass=***&session_id=***"),
 ])
 def test_redact_url_hides_secret_query_values(text, expected):
     """R133: passkey частного трекера и токены ссылок не попадают в лог (его

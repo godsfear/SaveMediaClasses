@@ -656,6 +656,7 @@ class YtDlpProvider(SubprocessProvider):
     _TOTAL_RE = re.compile(r"\bof\s+(~?)\s*([\d.]+\s*[KMGTP]?i?B)\b")
     _SPEED_RE = re.compile(r"\bat\s+([\d.]+\s*[KMGTP]?i?B)/s\b")
     _ETA_RE   = re.compile(r"\bETA\s+((?:\d+:)?\d+:\d+)\b")
+    _FRAG_RE  = re.compile(r"\(frag (\d+)/(\d+)\)")
 
     @classmethod
     def format_status(cls, line: str) -> ProgressDetail:
@@ -669,9 +670,11 @@ class YtDlpProvider(SubprocessProvider):
             seconds = 0
             for part in eta.group(1).split(":"):
                 seconds = seconds * 60 + int(part)
+        frag = cls._FRAG_RE.search(line)
         return ProgressDetail(total=total.group(1) + total.group(2).replace(" ", ""),
                               speed=speed.group(1).replace(" ", "") if speed else "",
-                              eta=seconds)
+                              eta=seconds,
+                              fragment=(int(frag.group(1)), int(frag.group(2))) if frag else None)
 
     def failure_reason(self, output: str) -> str:
         normalized = output.casefold().replace("�", "'")

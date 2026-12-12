@@ -94,10 +94,12 @@ def parse_url_lines(raw: str) -> list:
 # Схема — не длиннее 32 знаков: без ограничения поиск с каждой позиции
 # длинного слова через «-» шёл за квадратичное время (URL в 1 МБ — минуты, R144).
 _URL_CREDENTIALS = re.compile(r"\b([a-zA-Z][a-zA-Z0-9+.-]{0,31}://)[^/?#\s'\"]*@")
-# Секреты в параметрах ссылки: passkey частных трекеров (по нему качают от
-# имени пользователя), токены и подписи (R133).
+# Секреты в параметрах ссылки: ключи частных трекеров (passkey, rutracker —
+# pk, uk, Gazelle — authkey/torrent_pass; по ним качают от имени
+# пользователя), токены, подписи, сессии (R133). Имя с pass/key/token/auth/
+# sig/secret/session где угодно — лишняя маска в логе безвредна.
 _SECRET_PARAMS = re.compile(
-    r"([?&;](?:passkey|token|auth|key|sig|signature|access_token|api_key|apikey)=)"
+    r"([?&;](?:pk|uk|[\w.-]*(?:pass|key|token|auth|sig|secret|session)[\w.-]*)=)"
     r"[^&;#\s'\"]*", re.IGNORECASE)
 
 

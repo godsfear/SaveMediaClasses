@@ -27,7 +27,7 @@ from config import (
     _LEGACY_ARIA2_SEED_ARGS, LEGACY_ARIA2_ARGS_ALL,
     safe_str, safe_int, safe_float, safe_bool, normalize_proxy, dict_diff, redact_proxy,
 )
-from paths import is_profile_root
+from paths import is_unsafe_download_dir
 from state import AppState, RuntimeCache
 
 CONFIG_SCHEMA = 2
@@ -248,10 +248,10 @@ class ConfigManager:
                 {k: v for k, v in raw.items() if k not in _ROOT_KNOWN},
                 self._serialize(defaults))
         settings = settings_from_dict(cfg, defaults)
-        if is_profile_root(settings["download_path"]):
-            # Корень профиля папкой загрузки — нельзя (R143): скачанное могло
-            # бы подменить конфиг и плагины yt-dlp.
-            self._log.warning("Download folder is the profile root: %s", settings["download_path"])
+        if is_unsafe_download_dir(settings["download_path"]):
+            # Корень профиля или папка конфига yt-dlp папкой загрузки — нельзя
+            # (R143): скачанное могло бы подменить конфиг и плагины yt-dlp.
+            self._log.warning("Unsafe download folder: %s", settings["download_path"])
             self.load_issues.append(ConfigLoadIssue("download_dir_profile_root",
                                                     settings["download_path"]))
             settings["download_path"] = defaults.download_path

@@ -27,7 +27,7 @@ from config import hex_to_flet
 from controllers.i18n_target import I18nTarget
 from events import DownloadPathChangedEvent, Msg, SettingsChangedEvent, StatusMessageEvent
 from i18n import Locale
-from paths import is_profile_root
+from paths import is_unsafe_download_dir
 from screens.widgets.about_dialog import AboutDialog
 from screens.widgets.quick_toggles import QuickToggles
 from screens.widgets.status_bar import StatusBar
@@ -225,7 +225,7 @@ class NavigationController(I18nTarget):
         path = await self._folder_picker.get_directory_path(dialog_title=s.folder_select_text)
         if not path:
             return
-        if is_profile_root(path):
+        if is_unsafe_download_dir(path):
             # Скачанное могло бы подменить конфиг и плагины yt-dlp (R143).
             self._svc.bus.emit(StatusMessageEvent(
                 Msg.of("download_dir_profile_root", "warning", path=path)))

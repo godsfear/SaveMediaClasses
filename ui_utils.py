@@ -144,4 +144,7 @@ def fmt_progress(detail, s) -> str:
         left = (s.fmt("duration_sec", s=detail.eta) if detail.eta < 60 else
                 s.fmt("duration_min_sec", m=detail.eta // 60, s=detail.eta % 60))
         parts.append(s.fmt("progress_eta", time=left))
+    if detail.fragment is not None:
+        parts.append(s.fmt("progress_fragment", done=detail.fragment[0],
+                           total=detail.fragment[1]))
     return "  •  ".join(parts)
