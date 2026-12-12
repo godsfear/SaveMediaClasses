@@ -1128,3 +1128,33 @@ def test_ytdlp_result_of_many_videos_has_no_single_file(paths, lines, final):
     for line in lines:
         p.observe_line(job, line)
     assert job.final_path == final
+
+
+# ── Характеризация фазы 14 (план 6, шаг 14.0) ─────────────────────────────────
+
+def test_stashed_torrent_is_moved_or_copied_on_the_same_volume(tmp_path):
+    """.torrent magnet из .part — переносится в torrents/; локальный .torrent —
+    копируется, исходный остаётся; уже сохранённый — не перезаписывается."""
+    part, kept = tmp_path / ".part", tmp_path / "data" / "torrents"
+    part.mkdir()
+    src = part / "aa.torrent"
+    src.write_bytes(b"meta")
+    providers_module._stash_torrent(str(src), str(kept / "aa.torrent"), True)
+    assert not src.exists() and (kept / "aa.torrent").read_bytes() == b"meta"
+
+    local = tmp_path / "film.torrent"
+    local.write_bytes(b"local")
+    providers_module._stash_torrent(str(local), str(kept / "bb.torrent"), False)
+    assert local.read_bytes() == b"local" and (kept / "bb.torrent").read_bytes() == b"local"
+    local.write_bytes(b"changed")
+    providers_module._stash_torrent(str(local), str(kept / "bb.torrent"), False)
+    assert (kept / "bb.torrent").read_bytes() == b"local"
+
+
+@pytest.mark.parametrize("browser", ["chrome", "chrome:Profile 2", "firefox::none"])
+def test_cookies_browser_value_is_passed_to_ytdlp_as_is(paths, browser):
+    """Характеризация: значение браузера (с профилем и контейнером) уходит в
+    --cookies-from-browser одним аргументом."""
+    s = snap("https://youtu.be/x", cookies_enabled=True, cookies_browser=browser)
+    cmd = YtDlpProvider(paths).build_command("yt-dlp.exe", s).argv
+    assert cmd[cmd.index("--cookies-from-browser") + 1] == browser

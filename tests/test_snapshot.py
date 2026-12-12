@@ -123,3 +123,13 @@ def test_history_params_never_store_the_proxy_password():
     params = snap.to_params()
     assert "s3cret" not in params["proxy_address"] and params["proxy_address"]
     assert "tag_proxy" in DownloadSnapshot.from_params("https://x", params).tags()
+
+
+def test_http_download_through_aria2c_with_a_proxy_is_tagged_proxy():
+    """Характеризация (план 6, шаг 14.0): http-загрузка aria2c с HTTP-прокси
+    идёт через прокси целиком — тег «Прокси»."""
+    from managers.providers import Aria2Options
+    st = AppState()
+    st.proxy_enabled, st.proxy_address = True, "http://p:1"
+    for url in ("https://ex.com/file.iso", "https://ex.com/list.metalink"):
+        assert DownloadSnapshot.from_state(st, url, Aria2Options).tags() == ["tag_proxy"]

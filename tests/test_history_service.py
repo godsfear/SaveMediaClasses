@@ -95,3 +95,41 @@ def test_saved_torrents_of_deleted_records_are_removed(tmp_path, known, left):
     dm = SimpleNamespace(cancel=lambda task_id: None)
     HistoryService(db, dm, str(tmp_path)).delete_record("t")
     assert sorted(p.name for p in tmp_path.iterdir()) == left
+
+
+def test_deleting_a_record_removes_only_its_own_saved_torrent(tmp_path):
+    """Характеризация (план 6, шаг 14.0): удаление записи и очистка по сроку
+    убирают .torrent удалённых записей; .torrent живых записей остаются."""
+    import sqlite3
+    import time
+
+    from events import DownloadCompletedEvent, DownloadStartedEvent, EventBus
+    from managers.download_repository import DownloadRepository
+    from managers.providers import Aria2Options
+    from managers.snapshot import DownloadSnapshot
+    from state import AppState
+
+    bus = EventBus()
+    repo = DownloadRepository(db_path=str(tmp_path / "h.db"), bus=bus)
+    torrents = tmp_path / "torrents"
+    torrents.mkdir()
+    for task_id, h in (("a", "aa" * 20), ("b", "bb" * 20), ("c", "cc" * 20)):
+        url = f"magnet:?xt=urn:btih:{h}"
+        snap = DownloadSnapshot.from_state(AppState(), url, Aria2Options)
+        bus.emit(DownloadStartedEvent(task_id=task_id, snapshot=snap, source="aria2c",
+                                      content_key=h))
+        bus.emit(DownloadCompletedEvent(task_id=task_id, success=True, message=""))
+        (torrents / f"{h}.torrent").write_bytes(b"x")
+    service = HistoryService(repo, SimpleNamespace(cancel=lambda task_id: None), str(torrents))
+
+    service.delete_record("a")
+    assert sorted(p.name for p in torrents.iterdir()) == [f"{'bb' * 20}.torrent",
+                                                          f"{'cc' * 20}.torrent"]
+    old = time.time() - 90 * 86_400
+    conn = sqlite3.connect(str(tmp_path / "h.db"))
+    conn.execute("UPDATE downloads SET started_at = ?, finished_at = ? WHERE task_id = 'b'",
+                 (old, old))
+    conn.commit()
+    conn.close()
+    service.purge_older_than(30)
+    assert sorted(p.name for p in torrents.iterdir()) == [f"{'cc' * 20}.torrent"]
