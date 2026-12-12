@@ -41,6 +41,10 @@ class HistoryService:
         """Сводка для заголовка истории (всего, успешно, ошибок, средняя длительность)."""
         return self._db.get_stats()
 
+    def count_older_than(self, keep_days: int) -> int:
+        """Сколько записей удалит purge_older_than(keep_days)."""
+        return self._db.count_older_than(keep_days)
+
     def purge_older_than(self, keep_days: int) -> None:
         """Удалить финальные записи старше keep_days (0 — хранить всё)."""
         self._db.purge_older_than(keep_days)

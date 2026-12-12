@@ -10,14 +10,18 @@ from screens.widgets.common import thumbnail_image
 class DownloadCard:
     """Карточка одной загрузки. Только отрисовка — никакой логики.
 
-    Цвета берутся из активной ThemeConfig; apply_theme() позволяет перекрасить
-    живую карточку при смене темы/режима."""
+    Цвета берутся из активной ThemeConfig; apply_theme() и set_strings()
+    перекрашивают и переводят живую карточку при смене темы и языка — для
+    этого карточка помнит, КАКОЙ цвет у полосы и КАКАЯ строка в статусе."""
 
     def __init__(self, task_id: str, title: str, on_cancel, s: Strings, t: ThemeConfig,
                  on_pause=None) -> None:
         self.task_id   = task_id
         self._s        = s
         self._t        = t
+        self._bar_key    = "progress_color"     # поле ThemeConfig цвета полосы
+        self._status_key: str | None = None     # поле Strings статуса; None — текст извне
+        self._paused     = False
         self._pct_text = ft.Text("0%", size=11, color=hex_to_flet(t.text_secondary_color),
                                  width=36, text_align=ft.TextAlign.RIGHT)
         self._bar      = ft.ProgressBar(value=0.0, color=hex_to_flet(t.progress_color),
@@ -73,44 +77,66 @@ class DownloadCard:
         self._cancel_btn.icon_color = hex_to_flet(t.status_error_color)
         if self._pause_btn:
             self._pause_btn.icon_color = hex_to_flet(t.text_secondary_color)
+        self._set_bar(self._bar_key)
+
+    def set_strings(self, s: Strings) -> None:
+        """Перевести подсказки кнопок и статус, взятый из Strings (пауза,
+        обработка, отмена). Текст прогресса и итога приходит извне — его
+        обновит следующее событие (итог живёт до исчезновения карточки)."""
+        self._s = s
+        self._cancel_btn.tooltip = s.btn_clear
+        if self._pause_btn:
+            self._pause_btn.tooltip = s.btn_resume if self._paused else s.btn_pause
+        if self._status_key:
+            self._status.value = getattr(s, self._status_key)
+
+    def _set_bar(self, key: str) -> None:
+        self._bar_key   = key
+        self._bar.color = hex_to_flet(getattr(self._t, key))
+
+    def _set_status_key(self, key: str) -> None:
+        self._status_key   = key
+        self._status.value = getattr(self._s, key)
 
     def set_progress(self, pct: float, status: str) -> None:
         self._bar.value      = pct
-        self._bar.color      = hex_to_flet(self._t.progress_color)
+        self._set_bar("progress_color")
         self._pct_text.value = f"{int(pct * 100)}%"
         self._status.value   = status
+        self._status_key     = None
 
     def set_paused(self, paused: bool) -> None:
         """Переключить вид карточки и кнопку pause↔resume."""
         if not self._pause_btn:
             return
+        self._paused = paused
         self._pause_btn.icon    = ft.Icons.PLAY_ARROW_ROUNDED if paused else ft.Icons.PAUSE_ROUNDED
         self._pause_btn.tooltip = self._s.btn_resume if paused else self._s.btn_pause
         if paused:
-            self._bar.color    = hex_to_flet(self._t.status_warning_color)
-            self._status.value = self._s.status_paused
+            self._set_bar("status_warning_color")
+            self._set_status_key("status_paused")
         # При снятии паузы цвет/статус вернёт следующий set_progress.
 
     def set_postprocessing(self) -> None:
         self._bar.value      = None
-        self._bar.color      = hex_to_flet(self._t.status_running_color)
+        self._set_bar("status_running_color")
         self._pct_text.value = "..."
-        self._status.value   = self._s.status_postprocessing
+        self._set_status_key("status_postprocessing")
 
     def set_done(self, success: bool, message: str) -> None:
         self._bar.value          = 1.0 if success else 0.0
-        self._bar.color          = hex_to_flet(
-            self._t.status_ok_color if success else self._t.status_error_color)
+        self._set_bar("status_ok_color" if success else "status_error_color")
         self._pct_text.value     = "100%" if success else "✗"
         self._status.value       = message
+        self._status_key         = None
         self._cancel_btn.visible = False
         if self._pause_btn: self._pause_btn.visible = False
 
     def set_cancelled(self) -> None:
         self._bar.value          = 0.0
-        self._bar.color          = hex_to_flet(self._t.status_warning_color)
+        self._set_bar("status_warning_color")
         self._pct_text.value     = "—"
-        self._status.value       = self._s.status_cancelled
+        self._set_status_key("status_cancelled")
         self._cancel_btn.visible = False
         if self._pause_btn: self._pause_btn.visible = False
 

@@ -251,10 +251,39 @@ class GeneralSettings:
 
     def _on_history_keep_change(self, _) -> None:
         keep = self.history_keep_dropdown.value
-        if keep is not None and str(keep).isdigit():
-            self._state.history_keep_days = max(0, int(keep))
+        if keep is None or not str(keep).isdigit():
+            return
+        keep = max(0, int(keep))
+        doomed = self._history.count_older_than(keep)
+        if not doomed:
+            self._apply_history_keep(keep)
+            return
+        # Сокращение срока удаляет записи безвозвратно — сначала спросить.
+        s = self._s
+
+        def confirm(_e) -> None:
+            self._page.pop_dialog()
+            self._apply_history_keep(keep)
+
+        def cancel(_e) -> None:
+            self._page.pop_dialog()
+            self.history_keep_dropdown.value = str(self._state.history_keep_days)
+            self._safe_update()
+
+        self._page.show_dialog(ft.AlertDialog(
+            modal=True, title=ft.Text(s.history_keep_label),
+            content=ft.Text(s.fmt("history_shorten_confirm", n=doomed)),
+            bgcolor=hex_to_flet(self._state.theme.card_color),
+            actions=[
+                ft.TextButton(s.btn_cancel, on_click=cancel),
+                ft.TextButton(s.btn_history_shorten, on_click=confirm),
+            ],
+        ))
+
+    def _apply_history_keep(self, keep: int) -> None:
+        self._state.history_keep_days = keep
         # Применяем сразу: старые финальные записи удаляются, не дожидаясь рестарта.
-        self._history.purge_older_than(self._state.history_keep_days)
+        self._history.purge_older_than(keep)
         self._bus.emit(SettingsChangedEvent())
         self._safe_update()
 

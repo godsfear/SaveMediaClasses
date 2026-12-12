@@ -392,6 +392,22 @@ class DownloadRepository:
         except Exception:
             self._log.exception("Failed to delete download record: %s", task_id)
 
+    # Что удаляет purge_older_than (и считает count_older_than) — одно условие.
+    _PURGEABLE = ("WHERE status IN ('completed', 'failed', 'cancelled') "
+                  "AND IFNULL(finished_at, started_at) < ?")
+
+    def count_older_than(self, days: int) -> int:
+        """Сколько записей удалит purge_older_than(days) — для подтверждения."""
+        if days <= 0:
+            return 0
+        try:
+            with self._connect() as conn:
+                return conn.execute(f"SELECT COUNT(*) FROM downloads {self._PURGEABLE}",
+                                    (time.time() - days * 86_400,)).fetchone()[0]
+        except Exception:
+            self._log.exception("History count failed")
+            return 0
+
     def purge_older_than(self, days: int) -> int:
         """Удалить ФИНАЛЬНЫЕ записи (completed/failed/cancelled) старше days дней.
         Возобновляемые статусы (incomplete) и активные (running/seeding) не
@@ -402,12 +418,7 @@ class DownloadRepository:
         cutoff = time.time() - days * 86_400
         try:
             with self._connect() as conn:
-                cur = conn.execute(
-                    "DELETE FROM downloads "
-                    "WHERE status IN ('completed', 'failed', 'cancelled') "
-                    "AND IFNULL(finished_at, started_at) < ?",
-                    (cutoff,),
-                )
+                cur = conn.execute(f"DELETE FROM downloads {self._PURGEABLE}", (cutoff,))
                 removed = cur.rowcount or 0
             if removed:
                 self._log.info("History purge: removed %d records older than %d days",

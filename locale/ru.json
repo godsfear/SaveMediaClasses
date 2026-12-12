@@ -107,6 +107,8 @@
     "history_keep_label": "Хранить записи",
     "history_keep_forever": "Всегда",
     "history_keep_n_days": "{n} дней",
+    "history_shorten_confirm": "Будет удалено записей истории: {n}. Это нельзя отменить.",
+    "btn_history_shorten": "Удалить",
     "notify_label": "Уведомления о завершении загрузок",
     "notify_done": "Загрузка завершена: {name}",
     "notify_failed": "Ошибка загрузки: {name}",

@@ -107,6 +107,8 @@
     "history_keep_label": "Keep records",
     "history_keep_forever": "Forever",
     "history_keep_n_days": "{n} days",
+    "history_shorten_confirm": "{n} history records will be deleted. This cannot be undone.",
+    "btn_history_shorten": "Delete",
     "notify_label": "Notify when downloads finish",
     "notify_done": "Download finished: {name}",
     "notify_failed": "Download failed: {name}",

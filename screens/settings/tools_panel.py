@@ -126,7 +126,7 @@ class ToolsPanel:
             "updating": (ft.Icons.HOURGLASS_TOP_ROUNDED, s.btn_updating),
         }[st.mode]
         self.update_btn.disabled   = st.busy
-        self.update_btn_icon.name  = icon
+        self.update_btn_icon.icon  = icon
         self.update_btn_text.value = label
         self.progress_bar.visible  = st.progress_visible
         self.progress_bar.value    = st.progress

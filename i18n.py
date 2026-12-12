@@ -206,6 +206,8 @@ class Strings:
     history_keep_label:  str = ""
     history_keep_forever: str = ""
     history_keep_n_days: str = ""   # {n}
+    history_shorten_confirm: str = ""   # {n} — сколько записей будет удалено
+    btn_history_shorten:  str = ""
 
     # Системные уведомления о финале загрузки
     notify_label:        str = ""

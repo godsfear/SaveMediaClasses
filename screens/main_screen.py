@@ -461,6 +461,7 @@ class MainScreen(ThemeTarget, I18nTarget):
         )
         for card in self._cards.values():
             card.apply_theme(t)
+        self._refresh_url_border()
 
     # ── Смена языка ───────────────────────────────────────────────────────────
 
@@ -475,10 +476,17 @@ class MainScreen(ThemeTarget, I18nTarget):
         self.update_cookies_ui()      # подпись зависит от выбранного браузера
         self._update_download_btn()   # tooltip зависит от занятости слотов
         self.update_folder_ui()       # текст зависит от выбранности папки
+        for card in self._cards.values():
+            card.set_strings(s)
 
     # ── Валидация URL ─────────────────────────────────────────────────────────
 
     def _on_url_change(self, _) -> None:
+        self._refresh_url_border()
+        self._safe_update()
+
+    def _refresh_url_border(self) -> None:
+        """Рамка поля ссылок — по валидности (и цветам текущей темы)."""
         t    = self._state.theme
         sel  = self._selected_tool()
         urls = parse_url_lines(safe_str(self.url_input.value))
@@ -488,7 +496,6 @@ class MainScreen(ThemeTarget, I18nTarget):
             self.url_input.border_color = hex_to_flet(t.status_ok_color)
         else:
             self.url_input.border_color = hex_to_flet(t.status_error_color)
-        self._safe_update()
 
     # ── Нажатие «Скачать» ────────────────────────────────────────────────────
 

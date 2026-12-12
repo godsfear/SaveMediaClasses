@@ -46,7 +46,7 @@ class ColorRow:
             value=current.upper().lstrip("#"),
             width=100, border_radius=6, text_size=13,
             capitalization=ft.TextCapitalization.CHARACTERS,
-            max_length=6,
+            max_length=7,                       # вставка «#RRGGBB» не обрезается
             content_padding=ft.Padding.symmetric(horizontal=8, vertical=6),
             hint_text="RRGGBB",
             on_change=self._on_field_change,

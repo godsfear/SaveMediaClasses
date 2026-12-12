@@ -111,3 +111,82 @@ def test_language_change_keeps_tools_panel_mode_and_translates_rows(svc):
     assert screen.tools.update_btn_text.value == en.btn_update       # режим «Обновить» сохранён
     assert screen.tools.progress_text.value == en.status_updates
     assert en.tool_status_missing in screen.tools.status_rows["ffmpeg"].value
+
+
+# ── Карточки загрузок и срок истории (план 2, шаг 5.8) ────────────────────────
+
+def test_card_lifecycle_accepted_progress_completed_faded(svc):
+    """Характеризация: карточка появляется, показывает прогресс и итог,
+    исчезает через card_fade."""
+    import asyncio
+
+    from events import DownloadAcceptedEvent, DownloadCompletedEvent, DownloadProgressEvent
+    from i18n import Locale
+    tasks = []
+    page = _page()
+    page.run_task = lambda fn, *args: tasks.append((fn, args))
+    screen = MainScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                        safe_update=svc.safe_update, log_file=str(svc.paths.log_file))
+    svc.state.timeouts.card_fade = 0
+
+    svc.bus.emit(DownloadAcceptedEvent(task_id="t1", title="https://x/v", source="yt-dlp"))
+    card = screen._cards["t1"]
+    assert card.container in screen._cards_column.controls
+    svc.bus.emit(DownloadProgressEvent(task_id="t1", pct=0.5, status="1 MiB/s"))
+    assert (card._bar.value, card._status.value) == (0.5, "1 MiB/s")
+    svc.bus.emit(DownloadCompletedEvent(task_id="t1", success=True, message="ok"))
+    assert card._status.value == Locale.load(svc.state.language).download_completed
+    assert card._cancel_btn.visible is False
+
+    [(fade, args)] = tasks
+    asyncio.run(fade(*args))
+    assert "t1" not in screen._cards
+    assert card.container not in screen._cards_column.controls
+
+
+def test_live_card_and_url_field_follow_language_and_theme(svc):
+    from config import hex_to_flet
+    from events import DownloadAcceptedEvent, DownloadPausedEvent
+    from i18n import Locale
+    svc.state.language = "en"
+    screen = _main(svc)
+    svc.bus.emit(DownloadAcceptedEvent(task_id="t1", title="x", source="aria2c", pausable=True))
+    svc.bus.emit(DownloadPausedEvent(task_id="t1"))
+    card = screen._cards["t1"]
+    _type(screen.url_input, "https://example.com/video")
+    assert screen.url_input.border_color == hex_to_flet(svc.state.theme.status_ok_color)
+
+    svc.state.language = "ru"
+    screen.rebuild_for_language()
+    ru = Locale.load("ru")
+    assert card._status.value == ru.status_paused
+    assert card._pause_btn.tooltip == ru.btn_resume
+
+    svc.state.theme_mode = "light"
+    screen.apply_theme(svc.state.theme)
+    light = svc.state.theme
+    assert card._bar.color == hex_to_flet(light.status_warning_color)
+    assert screen.url_input.border_color == hex_to_flet(light.status_ok_color)
+
+
+def test_shortening_history_deletes_nothing_without_confirmation(svc, monkeypatch):
+    dialogs, purged = [], []
+    page = _page()
+    page.show_dialog = dialogs.append
+    screen = SettingsScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                            history=svc.history, safe_update=svc.safe_update,
+                            tool_binaries=["yt-dlp"])
+    monkeypatch.setattr(svc.history, "count_older_than", lambda days: 5)
+    monkeypatch.setattr(svc.history, "purge_older_than", purged.append)
+    before = svc.state.history_keep_days
+    dropdown = screen.general.history_keep_dropdown
+
+    _type(dropdown, "30", event="on_select")
+    assert purged == [] and svc.state.history_keep_days == before
+    assert "5" in dialogs[-1].content.value
+    dialogs[-1].actions[0].on_click(None)                     # «Отмена»
+    assert purged == [] and dropdown.value == str(before)
+
+    _type(dropdown, "30", event="on_select")
+    dialogs[-1].actions[1].on_click(None)                     # «Удалить»
+    assert purged == [30] and svc.state.history_keep_days == 30
