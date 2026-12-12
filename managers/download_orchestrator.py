@@ -285,6 +285,10 @@ class DownloadOrchestrator:
                      if k in self._providers and self._providers.get(k).SUPPORTS_SEED), "")
         if not tool:
             return SubmitOutcome("no_seeder")
+        # Двойной «Раздать»: второй процесс с тем же task_id заменил бы первый в
+        # менеджере — тот раздавал бы без кнопки «стоп» до выхода.
+        if self._dm.is_active(rec.task_id):
+            return SubmitOutcome("already_active", task_id=rec.task_id, tool=tool)
         # Контента нет на диске (удалён, перемещён): с проверкой целостности
         # aria2c молча скачал бы торрент заново целиком — без карточки и слота.
         if not rec.file_path or not os.path.exists(rec.file_path):

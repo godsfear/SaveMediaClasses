@@ -24,7 +24,11 @@ class FakeDM:
 
     def add(self, snapshot, provider_key=None, task_id=None):
         self.added.append((snapshot, provider_key))
+        self.added_ids = getattr(self, "added_ids", []) + [task_id or self._add_result]
         return self._add_result
+
+    def is_active(self, task_id):
+        return task_id in getattr(self, "added_ids", [])
 
     def is_paused(self, task_id):
         return task_id in self._paused

@@ -264,3 +264,14 @@ def test_socks_refusal_text_has_no_password():
     with pytest.raises(ValueError) as err:
         Aria2cProvider(SimpleNamespace()).build_command("aria2c.exe", snap)
     assert "secret" not in str(err.value)
+
+
+def test_second_seed_of_the_same_record_is_refused(content):
+    """Двойной клик «Раздать»: второй процесс с тем же task_id заменил бы
+    первый в менеджере — тот раздавал бы без кнопки «стоп» (план 3, 7.9)."""
+    dm = FakeDM()
+    orch, _ = make_orch(dm=dm)
+    rec = _torrent_record({"download_path": str(content.parent.parent)}, content)
+    assert orch.seed(rec).status == "started"
+    assert orch.seed(rec).status == "already_active"
+    assert len(dm.added) == 1

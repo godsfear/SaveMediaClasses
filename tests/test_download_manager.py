@@ -511,3 +511,16 @@ def test_output_tail_saved_to_history_has_no_proxy_password():
         assert "socks5://***@h:1080" in done[0].output_tail
 
     asyncio.run(scenario())
+
+
+def test_is_active_reports_live_tasks():
+    async def scenario():
+        provider = FakeProvider()
+        dm = make_live_dm({"fake": provider}, EventBus())
+        tid = dm.add(_snap("https://x/v"))
+        assert dm.is_active(tid) and not dm.is_active("other")
+        provider.release.set()
+        await _tick()
+        assert not dm.is_active(tid)
+
+    asyncio.run(scenario())

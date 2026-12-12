@@ -156,6 +156,10 @@ class DownloadManager:
     def at_capacity(self) -> bool:
         return self.active_count >= self.max_parallel
 
+    def is_active(self, task_id: str) -> bool:
+        """Задача ещё живёт (качается, ждёт слота, на паузе или раздаёт)."""
+        return task_id in self._active
+
     def is_active_url(self, url: str) -> bool:
         """Уже идёт загрузка с этим URL? Нельзя качать тот же URL дважды
         одновременно: совпадут временные .part-папки (детерминированы по URL) и
