@@ -189,3 +189,11 @@ def test_app_folder_write_check_runs_once_per_session(monkeypatch):
     asyncio.run(ctrl.check())
     asyncio.run(ctrl.check())
     assert probes == [] and views[-1].action == "install"
+
+
+def test_source_run_startup_check_announces_nothing(monkeypatch):
+    ctrl, views, statuses = _controller(monkeypatch, _release("9.9.9"))
+    monkeypatch.setattr(module, "current_version", lambda paths: "dev")
+    ctrl.version = "dev"
+    asyncio.run(ctrl.check_on_startup())
+    assert statuses == [] and views[-1].action == "check"

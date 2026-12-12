@@ -40,7 +40,7 @@ class AboutDialog:
                 ft.Image(src=self._icon_src, width=32, height=32, fit="contain")
                 if self._icon_src else ft.Container(width=0),
                 ft.Text("SaveMedia", size=20, weight=ft.FontWeight.BOLD),
-                ft.Text(f"v{version}" if version else "", size=12,
+                ft.Text(f"v{version}" if version[:1].isdigit() else version, size=12,
                         color=hex_to_flet(t.text_muted_color)),
             ], spacing=10),
             content=ft.Column([

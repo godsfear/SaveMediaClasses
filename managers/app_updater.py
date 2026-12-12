@@ -51,9 +51,17 @@ class AppRelease:
     asset_url: str = ""     # прямая ссылка на SaveMedia_win64.zip ('' — архива нет)
 
 
+# Версия при запуске из исходников: номер в pyproject.toml репозитория —
+# заглушка (настоящий подставляет CI из тега), сравнивать его с релизами нельзя.
+DEV_VERSION = "dev"
+
+
 def current_version(paths) -> str:
-    """Версия из pyproject.toml — единый источник: из него же flet build берёт
-    версию exe, а CI подставляет туда номер из тега релиза. '' если не прочитать."""
+    """Версия сборки из pyproject.toml — единый источник: из него же flet build
+    берёт версию exe, а CI подставляет туда номер из тега релиза. Запуск из
+    исходников (рядом нет SaveMedia.exe) — DEV_VERSION. '' если не прочитать."""
+    if not (Path(paths.app_dir) / EXE_NAME).is_file():
+        return DEV_VERSION
     try:
         import tomllib
         with open(paths.pyproject, "rb") as f:
@@ -72,8 +80,10 @@ def app_release(release: Release | None) -> AppRelease | None:
 
 
 def is_newer(current: str, latest: str) -> bool:
-    """Релиз новее установленной версии. Неизвестная текущая — не предлагаем."""
-    return bool(current) and classify_version(current, latest) == STATUS_OUTDATED
+    """Релиз новее установленной версии. Неизвестная текущая или запуск из
+    исходников — не предлагаем."""
+    return (bool(current) and current != DEV_VERSION
+            and classify_version(current, latest) == STATUS_OUTDATED)
 
 
 async def fetch_latest(proxy_url: str | None, timeout: float) -> AppRelease | None:

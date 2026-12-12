@@ -249,3 +249,19 @@ def test_launch_env_drops_embedded_python_and_flet_variables(monkeypatch):
     env = _launch_env()
     assert "SAVEMEDIA_KEEP" in env
     assert not any(k.casefold() in ("pythonhome", "flet_dart_bridge_port") for k in env)
+
+
+def test_source_run_is_dev_and_never_sees_an_update(tmp_path):
+    """Запуск из исходников: версия dev (номер в pyproject.toml репозитория —
+    заглушка), «доступно обновление» не сообщается (план 2, шаг 6.7)."""
+    from managers.app_updater import DEV_VERSION, current_version
+    project = tmp_path / "pyproject.toml"
+    project.write_text('[project]\nversion = "1.0.0"\n', encoding="utf-8")
+    paths = SimpleNamespace(app_dir=tmp_path, pyproject=project)
+
+    assert current_version(paths) == DEV_VERSION
+    assert not is_newer(DEV_VERSION, "9.9.9")
+
+    (tmp_path / EXE_NAME).write_bytes(b"exe")             # сборка: номер из тега
+    assert current_version(paths) == "1.0.0"
+    assert is_newer("1.0.0", "9.9.9")
