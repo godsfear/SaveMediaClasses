@@ -17,6 +17,7 @@ from managers.tool_resolver import ToolLocation, ToolOrigin
 from managers.tool_specs import (
     STATUS_ERROR, STATUS_MISSING, STATUS_OK, STATUS_OUTDATED, BaseTool,
 )
+from managers.tool_registry import YtDlpTool
 from managers.tools_manager import ToolsManager
 from paths import AppPaths
 from state import AppState
@@ -269,3 +270,72 @@ def test_tool_replacement_waits_while_downloads_run(tmp_path):
                                    busy=lambda: bool(installed)))   # «загрузка» после первого
     assert installed == ["first"]
     assert ("second", "busy") in statuses and ("second", "downloading") not in statuses
+
+
+# ── Один путь установки бинарника (план 2, шаг 5.3) ───────────────────────────
+
+def _install_ctx(tmp_path, body, verify):
+    from managers.tool_specs import InstallContext
+
+    transport = httpx.MockTransport(lambda _req: httpx.Response(200, content=body))
+    client = httpx.AsyncClient(transport=transport)
+    state = AppState(tools={"yt-dlp": YtDlpTool().default_config()})
+    ctx = InstallContext(client=client, tools_dir=str(tmp_path / "tools"),
+                         ext=".exe" if os.name == "nt" else "", download_url="https://x/yt-dlp.exe",
+                         on_progress=lambda pct: None, state=state, verify=verify)
+    return ctx, client
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="занятый exe — поведение Windows")
+def test_ytdlp_update_replaces_a_running_exe(tmp_path):
+    """yt-dlp.exe занят (идёт запрос превью): прямую перезапись Windows не даёт
+    (WinError 5) — замена через .bak проходит, процесс продолжает работать."""
+    import shutil
+    import subprocess
+    system32 = os.path.join(os.environ["SystemRoot"], "System32")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    shutil.copy(os.path.join(system32, "PING.EXE"), tools / "yt-dlp.exe")
+    running = subprocess.Popen([str(tools / "yt-dlp.exe"), "-n", "30", "127.0.0.1"],
+                               stdout=subprocess.DEVNULL)
+    new_exe = open(os.path.join(system32, "whoami.exe"), "rb").read()
+
+    async def verify(binary, path):
+        return True
+
+    async def run():
+        ctx, client = _install_ctx(tmp_path, new_exe, verify)
+        async with client:
+            return await YtDlpTool().install(ctx)
+
+    try:
+        asyncio.run(run())
+        assert (tools / "yt-dlp.exe").read_bytes() == new_exe
+        assert running.poll() is None                       # прежний процесс жив
+        assert not list(tools.glob(".staging-*"))
+    finally:
+        running.kill()
+
+
+def test_html_instead_of_binary_is_rejected_and_old_copy_kept(tmp_path):
+    """Провайдер вернул HTML (капча, страница входа) — проверка запуском его
+    отвергает, установленный бинарник не тронут."""
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    exe = tools / ("yt-dlp.exe" if os.name == "nt" else "yt-dlp")
+    exe.write_bytes(b"working build")
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), StubResolver(""))
+    tool = YtDlpTool()
+
+    async def verify(binary, path):
+        return await manager._verify_download(tool, binary, path, timeout=5)
+
+    async def run():
+        ctx, client = _install_ctx(tmp_path, b"<html>captcha</html>", verify)
+        async with client:
+            await tool.install(ctx)
+
+    with pytest.raises(RuntimeError):
+        asyncio.run(run())
+    assert exe.read_bytes() == b"working build"
+    assert not list(tools.glob(".staging-*"))

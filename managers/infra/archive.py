@@ -1,4 +1,5 @@
-"""Установка файлов из zip-архива «всё или ничего»."""
+"""Установка файлов инструментов «всё или ничего»: из zip-архива или уже
+подготовленные в staging (одиночный бинарник) — один путь замены через *.bak."""
 
 from __future__ import annotations
 
@@ -42,12 +43,16 @@ def install_members_from_zip(zip_path: str, dest_dir: str,
         missing = wanted - found.keys()
         if missing:
             raise RuntimeError(f"Not found in archive: {', '.join(sorted(missing))}")
-        return _replace_all(found, dest_dir)
+        return install_staged(found, dest_dir)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
 
-def _replace_all(staged: dict[str, str], dest_dir: str) -> list[str]:
+def install_staged(staged: dict[str, str], dest_dir: str) -> list[str]:
+    """Заменить в dest_dir файлы {имя: подготовленный путь} «всё или ничего»:
+    старый → *.bak (работающий exe Windows переименовать даёт, перезаписать —
+    нет), новый — на место; при сбое уже заменённые возвращаются из *.bak.
+    staged должен лежать на том же диске (staging внутри dest_dir)."""
     # (dest, backup или None, новый уже на месте) — запись появляется ДО замены,
     # чтобы откат вернул старый файл, даже если сломалась именно эта замена.
     done: list[list] = []

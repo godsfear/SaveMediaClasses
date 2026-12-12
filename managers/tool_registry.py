@@ -34,7 +34,7 @@ from config import (
 from managers.infra.http import get_ok
 from managers.tool_specs import (
     BaseTool, InstallContext, ManualInstallRequired,
-    stream_to_file, install_zip, GitHubReleaseTool,
+    install_binary, install_zip, GitHubReleaseTool,
 )
 
 if TYPE_CHECKING:
@@ -86,11 +86,7 @@ class YtDlpTool(GitHubReleaseTool):
         return safe_str(lines[0])
 
     async def install(self, ctx: InstallContext) -> None:
-        primary = self.primary_binary(ctx.state)
-        dest = os.path.join(ctx.tools_dir, f"{primary.filename}{ctx.ext}")
-        await stream_to_file(ctx.client, ctx.download_url, dest, ctx.on_progress)
-        if os.name != "nt":
-            os.chmod(dest, 0o755)
+        await install_binary(ctx, ctx.download_url, self.primary_binary(ctx.state))
 
 # ── Deno (JS runtime для полноценной поддержки YouTube в yt-dlp) ────────────
 

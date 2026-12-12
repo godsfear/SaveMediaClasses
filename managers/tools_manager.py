@@ -244,6 +244,16 @@ class ToolsManager:
         finally:
             self._checking = False
 
+    async def _verify_download(self, spec: BaseTool, binary: BinaryDef, path: str,
+                               timeout: float) -> bool:
+        """Скачанный бинарник годится к установке: запускается и называет версию.
+        Нераспознанный вызов (HTML вместо exe, битый файл) — нет; таймаут
+        (антивирус проверяет свежий exe) и нужный рантайм — проверить нельзя,
+        не мешаем."""
+        version = await self._probe_local_version(
+            spec, binary, timeout, location=ToolLocation(path, ToolOrigin.MANAGED))
+        return version is not VersionError.CALL_ERROR
+
     async def _probe_local_version(self, spec: BaseTool, binary: BinaryDef,
                                    timeout: float,
                                    location: ToolLocation | None = None) -> str:
@@ -360,6 +370,8 @@ class ToolsManager:
                         download_url=spec.download_url(state),
                         on_progress=on_progress,
                         state=state,
+                        verify=lambda b, path, s=spec: self._verify_download(
+                            s, b, path, state.timeouts.version_probe),
                     )
                     try:
                         primary = spec.primary_binary(state)

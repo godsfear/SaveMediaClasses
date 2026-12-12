@@ -24,14 +24,16 @@ import abc
 import asyncio
 import os
 import re
+import shutil
+import tempfile
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Callable, Optional
+from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from app_logging import get_logger
 from config import (
     DOWNLOAD_CHUNK_SIZE, BinaryDef, safe_int, ToolConfig, Version, VersionError,
 )
-from managers.infra.archive import install_members_from_zip
+from managers.infra.archive import install_members_from_zip, install_staged
 from managers.infra.github import Release, latest_release
 
 if TYPE_CHECKING:
@@ -111,6 +113,9 @@ class InstallContext:
     download_url: str
     on_progress:  Callable[[Optional[float]], None]  # pct 0..1, или None = индетерминированно
     state:        "AppState" = None            # type: ignore[assignment]
+    # Проверка скачанного бинарника до замены (запускается ли, распознаётся ли
+    # версия) — её даёт ToolsManager; None — без проверки.
+    verify: Optional[Callable[[BinaryDef, str], Awaitable[bool]]] = None
 
 
 class ManualInstallRequired(Exception):
@@ -285,6 +290,27 @@ async def stream_to_file(
         except OSError:
             get_logger("tools").debug("Failed to remove %s", temp_path, exc_info=True)
         raise
+
+
+async def install_binary(ctx: "InstallContext", url: str, binary: BinaryDef) -> str:
+    """Одиночный бинарник тем же путём, что архивы: загрузка в staging →
+    проверка (ctx.verify: не запускается или версия не распознана — отказ,
+    например HTML-страница провайдера вместо exe) → замена через *.bak
+    (работающий exe не мешает). Возвращает путь установленного файла."""
+    name = f"{binary.filename}{ctx.ext}"
+    os.makedirs(ctx.tools_dir, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".staging-", dir=ctx.tools_dir)
+    try:
+        staged = os.path.join(staging, name)
+        await stream_to_file(ctx.client, url, staged, ctx.on_progress)
+        if os.name != "nt":
+            os.chmod(staged, 0o755)
+        if ctx.verify is not None and not await ctx.verify(binary, staged):
+            raise RuntimeError(f"Downloaded {name} does not run — not a {binary.name} build?")
+        [installed] = await asyncio.to_thread(install_staged, {name: staged}, ctx.tools_dir)
+        return installed
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
 
 
 async def install_zip(ctx: "InstallContext", url: str, members: set[str],
