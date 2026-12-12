@@ -54,8 +54,18 @@ def test_open_file_only_for_media_and_documents(name, openable):
     assert HistoryService.actions(rec, True).open_file is openable
 
 
-def test_existing_files_checks_each_path(tmp_path):
+def test_torrent_folder_with_dots_in_its_name_can_be_opened():
+    """Папка многофайлового торрента «Movie.2024.1080p.BluRay» — не файл
+    с расширением «.bluray»: её открывать можно."""
+    rec = _rec("completed", file_path="C:/dl/Movie.2024.1080p.BluRay")
+    assert HistoryService.actions(rec, True, is_dir=True).open_file is True
+    assert HistoryService.actions(rec, True).open_file is False
+
+
+def test_probe_paths_reports_files_and_folders(tmp_path):
     here = tmp_path / "a.mp4"
     here.write_bytes(b"x")
-    assert HistoryService.existing_files([str(here), str(tmp_path / "gone.mp4"), ""]) == {
-        str(here)}
+    folder = tmp_path / "Show.S01"
+    folder.mkdir()
+    assert HistoryService.probe_paths([str(here), str(folder), str(tmp_path / "gone"), ""]) == {
+        str(here): "file", str(folder): "dir"}

@@ -145,6 +145,7 @@ class DownloadRepository:
         # Проблема при открытии (kind, detail) — её показывает приложение после
         # старта: ("history_reset", куда отложена) или ("history_unavailable", путь).
         self.load_issue: tuple[str, str] | None = None
+        self._session_db: str | None = None
         self._open()
         self._subscribe()
 
@@ -158,9 +159,13 @@ class DownloadRepository:
         try:
             self._init_db()
             return
-        except sqlite3.OperationalError:
-            raise
-        except sqlite3.DatabaseError:
+        except sqlite3.DatabaseError as err:
+            # Порча — ровно DatabaseError («not a database», «malformed»).
+            # Подклассы — временный сбой (OperationalError: занято, нет
+            # доступа) или ошибка нашей миграции (Integrity/Programming): с ними
+            # исправную базу откладывать нельзя.
+            if type(err) is not sqlite3.DatabaseError:
+                raise
             self._log.exception("History database is corrupt: %s", self._db_path)
         stamp = time.strftime("%Y%m%d-%H%M%S")
         backup = f"{self._db_path}.corrupt-{stamp}"
@@ -173,6 +178,7 @@ class DownloadRepository:
             self.load_issue = ("history_unavailable", self._db_path)
             fd, self._db_path = tempfile.mkstemp(prefix="savemedia-session-", suffix=".db")
             os.close(fd)
+            self._session_db = self._db_path      # удаляется при закрытии (dispose)
             self._init_db()
             return
         for suffix in ("-wal", "-shm"):             # старый WAL не накатится на новую базу
@@ -251,9 +257,16 @@ class DownloadRepository:
         ]
 
     def dispose(self) -> None:
-        """Отписаться от всех событий шины. Вызывать при уничтожении объекта."""
+        """Отписаться от всех событий шины. Вызывать при уничтожении объекта.
+        Временная база сессии (своя база была испорчена и занята) удаляется."""
         for unsub in getattr(self, "_unsubs", []):
             unsub()
+        if self._session_db:
+            for suffix in ("", "-wal", "-shm"):
+                try:
+                    os.remove(self._session_db + suffix)
+                except OSError:
+                    pass
 
     # ── Обработчики событий ───────────────────────────────────────────────────
 

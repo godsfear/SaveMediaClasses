@@ -67,7 +67,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self._current_filter: Optional[str] = None
         # Есть ли файл результата: проверяется пачкой вне UI-потока и не на
         # каждое нажатие в поиске — заново при каждом открытии экрана.
-        self._file_exists: dict[str, bool] = {}
+        self._file_exists: dict[str, str] = {}   # путь → "file" / "dir" / "" (нет)
         self._checking: set[str] = set()      # проверка уже идёт — не дублировать
 
         self._build_widgets()
@@ -246,20 +246,20 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         """Наличие файлов — в потоке (сетевой диск, спящий HDD не морозят
         окно); затем список перерисовывается с кнопками «открыть файл»."""
         try:
-            found = await asyncio.to_thread(HistoryService.existing_files, paths)
+            found = await asyncio.to_thread(HistoryService.probe_paths, paths)
         finally:
             self._checking -= paths
-        self._file_exists.update({path: path in found for path in paths})
+        self._file_exists.update({path: found.get(path, "") for path in paths})
         if found and self.layout.visible:
             self.refresh()
 
     async def _open_file(self, path: str) -> None:
         """Файл могли удалить, пока экран открыт: нет — убрать кнопку, а не
         молча ничего не сделать."""
-        if await asyncio.to_thread(HistoryService.existing_files, [path]):
+        if await asyncio.to_thread(HistoryService.probe_paths, [path]):
             open_path(path)
         else:
-            self._file_exists[path] = False
+            self._file_exists[path] = ""
             self.refresh()
 
     def rebuild_for_language(self) -> None:
@@ -348,7 +348,8 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         folder = snap.result_folder(rec_extractor)
 
         # Кнопки — по правилам записи (HistoryService.actions).
-        acts = HistoryService.actions(rec, self._file_exists.get(rec.file_path, False))
+        kind = self._file_exists.get(rec.file_path, "")
+        acts = HistoryService.actions(rec, bool(kind), is_dir=kind == "dir")
         ok_c, run_c = hex_to_flet(t.status_ok_color), hex_to_flet(t.status_running_color)
         btn_file = ft.IconButton(
             icon=ft.Icons.PLAY_CIRCLE_OUTLINE_ROUNDED, icon_color=ok_c, icon_size=16,

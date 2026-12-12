@@ -268,3 +268,30 @@ def test_locked_history_is_not_set_aside(tmp_path, bus, monkeypatch):
         DownloadRepository(db_path=str(db), bus=bus)
     monkeypatch.setattr(sqlite3, "connect", real_connect)
     assert not list(tmp_path.glob("*corrupt*"))
+
+
+def test_migration_bug_is_not_treated_as_corruption(tmp_path, bus, monkeypatch):
+    """IntegrityError и др. подклассы — не порча: исправная база остаётся."""
+    import sqlite3
+    db = tmp_path / "savemedia.db"
+    DownloadRepository(db_path=str(db), bus=EventBus())
+
+    def broken(self):
+        raise sqlite3.IntegrityError("migration bug")
+
+    monkeypatch.setattr(DownloadRepository, "_init_db", broken)
+    with pytest.raises(sqlite3.IntegrityError):
+        DownloadRepository(db_path=str(db), bus=bus)
+    assert db.exists() and not list(tmp_path.glob("*corrupt*"))
+
+
+def test_session_database_is_removed_on_close(tmp_path, bus, monkeypatch):
+    import managers.download_repository as module
+    db = tmp_path / "savemedia.db"
+    db.write_bytes(b"garbage" * 100)
+    monkeypatch.setattr(module.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("busy")))
+    repo = DownloadRepository(db_path=str(db), bus=bus)
+    session = repo._session_db
+    assert session and os.path.exists(session)
+    repo.dispose()
+    assert not os.path.exists(session)

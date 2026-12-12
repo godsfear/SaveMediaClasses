@@ -323,3 +323,19 @@ def test_relaunch_happens_even_if_failure_marker_cannot_be_written(tmp_path, mon
                                                                         errors="replace")
     assert "marker failed" in transcript and "relaunch:" in transcript
     assert (install / "app" / "main.pyc").read_bytes() == b"old"     # откат цел
+
+
+def test_failed_update_download_leaves_no_work_folder(tmp_path, monkeypatch):
+    import asyncio
+
+    import managers.app_updater as app_updater
+    monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    async def fail(*args, **kwargs):
+        raise OSError("network down")
+
+    monkeypatch.setattr(app_updater, "stream_to_file", fail)
+    release = app_updater.AppRelease(version="9.9.9", page_url="p", asset_url="https://a/z.zip")
+    with pytest.raises(OSError):
+        asyncio.run(app_updater.download_release(release, None, 5, lambda pct: None))
+    assert not list(tmp_path.glob("SaveMedia-update-*"))

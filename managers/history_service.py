@@ -39,7 +39,8 @@ _RESUME = {"incomplete": "resume", "failed": "retry", "cancelled": "retry"}
 
 
 def _openable(path: str) -> bool:
-    """Открыть ассоциацией можно только медиа и документы (OPENABLE_EXTENSIONS)."""
+    """Открыть ассоциацией можно только медиа и документы (OPENABLE_EXTENSIONS);
+    папку — всегда (её проверяет is_dir: в имени торрента бывают точки)."""
     ext = os.path.splitext(path)[1].lower()
     return not ext or ext in OPENABLE_EXTENSIONS
 
@@ -70,9 +71,9 @@ class HistoryService:
         return self._db.get_stats()
 
     @staticmethod
-    def actions(rec: "DownloadRecord", file_exists: bool) -> RecordActions:
-        """Действия записи; file_exists — есть ли rec.file_path на диске
-        (проверяет вызывающий, пачкой и вне UI-потока: existing_files)."""
+    def actions(rec: "DownloadRecord", file_exists: bool, is_dir: bool = False) -> RecordActions:
+        """Действия записи; file_exists/is_dir — есть ли rec.file_path на диске и
+        папка ли это (проверяет вызывающий, пачкой и вне UI-потока: probe_paths)."""
         status = rec.status
         torrent_done = status == "completed" and bool(rec.content_hash)
         return RecordActions(
@@ -80,16 +81,21 @@ class HistoryService:
             seed="stop" if status == "seeding" else "start" if torrent_done else None,
             seed_needs_path=torrent_done and not rec.file_path,
             open_file=(status == "completed" and bool(rec.file_path) and file_exists
-                       and _openable(rec.file_path)),
+                       and (is_dir or _openable(rec.file_path))),
             delete=status not in ("running", "seeding"),
             details=status == "failed" and bool(rec.error_output),
         )
 
     @staticmethod
-    def existing_files(paths: Iterable[str]) -> set[str]:
-        """Какие из путей есть на диске. Блокирующая (сетевой диск, спящий
-        HDD) — звать через asyncio.to_thread."""
-        return {path for path in paths if path and os.path.exists(path)}
+    def probe_paths(paths: Iterable[str]) -> dict[str, str]:
+        """Какие из путей есть на диске: путь → "file" или "dir" (папка
+        многофайлового торрента). Блокирующая (сетевой диск, спящий HDD) —
+        звать через asyncio.to_thread."""
+        found: dict[str, str] = {}
+        for path in paths:
+            if path and os.path.exists(path):
+                found[path] = "dir" if os.path.isdir(path) else "file"
+        return found
 
     def count_older_than(self, keep_days: int) -> int:
         """Сколько записей удалит purge_older_than(keep_days)."""

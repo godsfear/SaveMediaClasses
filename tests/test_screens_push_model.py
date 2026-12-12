@@ -223,8 +223,8 @@ def test_history_checks_files_off_the_ui_thread_once_per_show(svc, tmp_path, mon
     tasks, checks = [], []
     page = _page()
     page.run_task = lambda fn, *args: tasks.append((fn, args))
-    real = HistoryService.existing_files
-    monkeypatch.setattr(HistoryService, "existing_files",
+    real = HistoryService.probe_paths
+    monkeypatch.setattr(HistoryService, "probe_paths",
                         staticmethod(lambda paths: checks.append(set(paths)) or real(paths)))
     screen = HistoryScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
                            history=history, safe_update=svc.safe_update)

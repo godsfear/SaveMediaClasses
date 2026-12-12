@@ -136,6 +136,7 @@ class ConfigManager:
         # когда интерфейс готов (шина синхронная, подписчиков ещё нет).
         self.load_issues: list[ConfigLoadIssue] = []
         self._save_blocked = False
+        self._failed_paths: set = set()    # запись не удалась — повтор без пауз
 
     # ── Загрузка ──────────────────────────────────────────────────────────────
 
@@ -340,16 +341,21 @@ class ConfigManager:
                 # может оставить пустой/рваный файл.
                 f.flush()
                 os.fsync(f.fileno())
-            for attempt in range(_REPLACE_ATTEMPTS):
+            # После известного сбоя — без пауз: запись идёт в потоке интерфейса,
+            # и каждая правка при недоступном файле подтормаживала бы окно.
+            attempts = 1 if path in self._failed_paths else _REPLACE_ATTEMPTS
+            for attempt in range(attempts):
                 try:
                     os.replace(tmp_path, path)
+                    self._failed_paths.discard(path)
                     return True
                 except PermissionError:
-                    if attempt + 1 == _REPLACE_ATTEMPTS:
+                    if attempt + 1 == attempts:
                         raise
                     time.sleep(_REPLACE_PAUSE)
         except OSError:
             self._log.exception("Failed to save %s", path)
+            self._failed_paths.add(path)
             try:
                 os.remove(tmp_path)
             except OSError:

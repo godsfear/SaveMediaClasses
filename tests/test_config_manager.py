@@ -589,3 +589,23 @@ def test_infinite_schema_is_read_as_missing(mgr):
     _write(mgr, {"schema": 1e999, "settings": {"download_tool": "aria2c"}})
     assert mgr.load().download_tool == "aria2c"
     assert os.path.exists(f"{mgr.config_file}.v1.bak")
+
+
+def test_known_write_failure_is_retried_without_pauses(mgr, monkeypatch):
+    """Запись идёт в потоке интерфейса: после известного сбоя каждая правка
+    не должна спать на повторах."""
+    import os
+    import stat
+
+    import managers.config_manager as module
+    sleeps = []
+    monkeypatch.setattr(module.time, "sleep", sleeps.append)
+    _write(mgr, {"schema": 2})
+    os.chmod(mgr.config_file, stat.S_IREAD)
+    try:
+        state = mgr.load()
+        assert mgr.save(state) is False and len(sleeps) == module._REPLACE_ATTEMPTS - 1
+        assert mgr.save(state) is False and len(sleeps) == module._REPLACE_ATTEMPTS - 1
+    finally:
+        os.chmod(mgr.config_file, stat.S_IWRITE | stat.S_IREAD)
+    assert mgr.save(state) is True                         # снова доступен

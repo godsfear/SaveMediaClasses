@@ -146,13 +146,18 @@ async def download_release(release: AppRelease, proxy_url: str | None, timeout: 
     temp = Path(tempfile.gettempdir())
     await asyncio.to_thread(remove_stale_work, temp)
     work = Path(tempfile.mkdtemp(prefix=_WORK_PREFIX, dir=temp))
-    zip_path = work / ASSET_NAME
-    async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout,
-                                 follow_redirects=True) as client:
-        await stream_to_file(client, release.asset_url, str(zip_path), on_progress,
-                             chunk_size=65_536)
-    on_progress(None)   # распаковка — индетерминированный прогресс
-    app_dir = await asyncio.to_thread(extract_app, zip_path, work / "new")
+    try:
+        zip_path = work / ASSET_NAME
+        async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout,
+                                     follow_redirects=True) as client:
+            await stream_to_file(client, release.asset_url, str(zip_path), on_progress,
+                                 chunk_size=65_536)
+        on_progress(None)   # распаковка — индетерминированный прогресс
+        app_dir = await asyncio.to_thread(extract_app, zip_path, work / "new")
+    except BaseException:
+        # Неудачная попытка не оставляет папку на сутки (до remove_stale_work).
+        shutil.rmtree(work, ignore_errors=True)
+        raise
     return DownloadedRelease(work=work, app_dir=app_dir)
 
 
