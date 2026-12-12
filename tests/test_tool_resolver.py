@@ -139,3 +139,20 @@ def test_custom_bin_directory_detector_is_used_without_resolver_changes(
 
     assert location.manager == "portable"
     assert location.package_id == "deno"
+
+
+def test_exe_in_current_directory_is_not_a_system_tool(tmp_path, monkeypatch):
+    """shutil.which на Windows сперва смотрит в текущую папку: ffmpeg.exe
+    оттуда не «системный» (план 2, шаг 5.5)."""
+    paths = _paths(tmp_path)
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    (cwd / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")).write_bytes(b"planted")
+    os.chmod(cwd / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg"), 0o755)
+    monkeypatch.chdir(cwd)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    monkeypatch.setenv("PATH", "." + os.pathsep + str(tmp_path / "empty"))
+
+    location = ToolResolver(paths).system("ffmpeg")
+
+    assert location.origin == ToolOrigin.MISSING

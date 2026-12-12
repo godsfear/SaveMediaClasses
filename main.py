@@ -12,6 +12,9 @@ from paths import AppPaths
 # начала (иначе падение при старте не оставило бы следов).
 paths = AppPaths.detect()
 configure_logging(paths.log_file)
+# Поиск exe без текущей папки — и для нас (shutil.which), и для дочерних
+# процессов: ffmpeg.exe, оказавшийся в рабочей папке, не подменит системный.
+os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
 Locale.configure(paths)
 
 # Второй экземпляр (той же папки данных) — поднять окно первого и выйти. os._exit, а не return:

@@ -80,8 +80,11 @@ class ToolResolver:
         # Не считаем tools/app частью системы, даже если пользователь ранее
         # добавил их в PATH: иначе источник инструмента определялся бы неверно.
         search_path = os.pathsep.join(self._system_path_entries())
+        # shutil.which на Windows сперва смотрит в ТЕКУЩУЮ папку (ее отключает
+        # NoDefaultCurrentDirectoryInExePath из main.py) и в относительные
+        # записи PATH — такой exe «системным» не считаем.
         path = shutil.which(filename, path=search_path)
-        if not path:
+        if not path or not os.path.isabs(path):
             return ToolLocation()
         manager, package_id = self._package_details(path)
         return ToolLocation(path, ToolOrigin.SYSTEM, manager, package_id)
