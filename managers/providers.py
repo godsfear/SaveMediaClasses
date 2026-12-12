@@ -840,14 +840,16 @@ class Aria2cProvider(SubprocessProvider):
         magnet = low.startswith("magnet:")
         # Двухфазная загрузка — своя GID первой фазы (метаданные / файл-задание).
         two_phase = magnet or (low.startswith(("http://", "https://", "ftp://", "sftp://"))
-                               and low.split("?", 1)[0].endswith((".torrent", ".metalink")))
+                               and low.split("?", 1)[0].endswith((".torrent", ".metalink",
+                                                                  ".meta4")))
         gid = _new_gid() if two_phase else ""
         gid_args = [f"--gid={gid}"] if gid else []
 
         # Режим РАЗДАЧИ: файлы уже в папке загрузки (без .part, без перемещения),
         # aria2 проверит их и начнёт сидировать (флаги из конфига, seed_args).
         if s.seed:
-            args = [exe, "--no-conf=true", *gid_args, *_split_args(o.aria2_seed_args)]
+            # Наш --gid — после флагов пользователя: у aria2 побеждает последний.
+            args = [exe, "--no-conf=true", *_split_args(o.aria2_seed_args), *gid_args]
             if safe_str(s.download_path):
                 args.append(f"--dir={safe_str(s.download_path)}")
             if s.proxy_url:
@@ -858,7 +860,7 @@ class Aria2cProvider(SubprocessProvider):
         # Фиксированные флаги aria2c — из конфига (Aria2Options), а не из кода.
         # --no-conf: aria2c читал бы %USERPROFILE%\.aria2\aria2.conf — его
         # настройки (в т.ч. on-download-complete) не должны действовать.
-        args = [exe, "--no-conf=true", *gid_args, *_split_args(o.aria2_args)]
+        args = [exe, "--no-conf=true", *_split_args(o.aria2_args), *gid_args]
 
         # Контент с хешами кусков (торрент/metalink): сверить уже лежащие в
         # .part файлы. Без этого брошенная загрузка без контрольного .aria2
@@ -909,7 +911,13 @@ class Aria2cProvider(SubprocessProvider):
         on_finish(rc)
 
     async def _prepare(self, attempt: Attempt) -> None:
-        if attempt.temp_dir:
+        if not attempt.temp_dir:
+            return
+        try:
+            await asyncio.to_thread(os.makedirs, attempt.temp_dir, exist_ok=True)
+        except FileNotFoundError:
+            # Соседняя загрузка yt-dlp (её уборка — тоже в потоке) убрала пустой
+            # .part между созданием .part и .part/<id> — ещё раз.
             await asyncio.to_thread(os.makedirs, attempt.temp_dir, exist_ok=True)
 
     @staticmethod

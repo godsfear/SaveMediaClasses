@@ -298,7 +298,13 @@ class WindowController:
             self.save()
         except Exception:
             self._log.exception("Failed to save window geometry before exit")
-        return self.persister is None or self.persister.flush()
+        if self.persister is None:
+            return True
+        try:
+            return self.persister.flush()
+        except Exception:   # не OSError (сериализация) — окно всё равно должно закрываться
+            self._log.exception("Failed to save config before exit")
+            return False
 
     async def force_exit(self, _=None) -> None:
         """Сохранить и закрыть без вопросов о загрузках (после подтверждения).
@@ -311,8 +317,13 @@ class WindowController:
         await self._exit(cancellable=False)
 
     async def _exit(self, cancellable: bool) -> None:
-        if self._exit_dialog_open:          # уже спрашиваем — повторный крестик
-            return
+        if self._exit_dialog_open:
+            if cancellable:                 # уже спрашиваем — повторный крестик
+                return
+            # Установщик ждёт выхода и через 60 с закроет приложение силой —
+            # открытый вопрос о выходе снимается, выход продолжается.
+            self._exit_dialog_open = False
+            self._page.pop_dialog()
         # Запись — ДО AppClosingEvent: на нём останавливаются загрузки и
         # освобождаются экраны, после него «Отмена» вернула бы мёртвое окно.
         if self.save_now():

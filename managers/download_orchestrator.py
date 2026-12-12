@@ -337,6 +337,8 @@ class DownloadOrchestrator:
                 self._bus.emit(DownloadParkedEvent(task_id))
                 return
             await asyncio.sleep(self._PARK_RETRY_SECONDS)
+        if self._pause_gen.get(task_id) == gen:     # возобновили или отменили
+            self._pause_gen.pop(task_id, None)
 
     def has_running_processes(self) -> bool:
         """Живые загрузки или раздачи — перезапуск и замена бинарников подождут."""

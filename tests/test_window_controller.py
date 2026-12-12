@@ -228,3 +228,30 @@ def test_exit_for_the_installer_offers_no_cancel_when_saving_fails():
         Locale.load(ctrl._svc.state.language).btn_close_unsaved]
     asyncio.run(dlg.actions[0].on_click(None))
     assert page.window.destroyed and closing
+
+
+def test_exit_for_the_installer_is_not_blocked_by_an_open_exit_dialog():
+    """Открыт диалог «Идут загрузки», загрузки закончились, установщик
+    запущен: выход ради него не ждёт ответа на диалог — иначе через 60 с
+    установщик убьёт приложение без сохранения (ревью фазы 11)."""
+    ctrl, page, closing = _controller(running=True)
+    asyncio.run(ctrl.request_exit())
+    assert len(page.dialogs) == 1
+    asyncio.run(ctrl.exit_for_install())
+    assert page.window.destroyed and closing and page.dialogs == []
+
+
+def test_unexpected_save_error_still_lets_the_window_close():
+    """Сбой записи не OSError (ошибка сериализации): окно не становится
+    незакрываемым — предлагается закрыть без сохранения."""
+    ctrl, page, closing = _controller(running=False)
+    ctrl._svc.config_mgr = SimpleNamespace(config_file="C:/cfg/config.json")
+
+    def boom():
+        raise TypeError("not serializable")
+
+    ctrl.persister = SimpleNamespace(flush=boom)
+    asyncio.run(ctrl.request_exit())
+    [dlg] = page.dialogs
+    asyncio.run(dlg.actions[-1].on_click(None))
+    assert page.window.destroyed and closing

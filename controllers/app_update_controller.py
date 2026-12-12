@@ -57,6 +57,9 @@ class AppUpdateController:
         self._exit_app  = exit_app
         self._activity  = activity or AppActivity(downloads.has_running_processes)
         self._log       = get_logger("app")
+        # Счётчик ручных операций (проверка, скачивание, установка): стартовая
+        # проверка, пережившая хоть одну, свой результат не применяет.
+        self._operations = 0
         self._release: AppRelease | None = None
         self._throttle  = ProgressThrottle()
         self._view      = AppUpdateState()
@@ -111,16 +114,17 @@ class AppUpdateController:
     async def check_on_startup(self) -> None:
         """Фоновая проверка при старте: о новой версии сообщает строка статуса,
         а кнопка в About сразу предложит обновиться. Ошибка сети — только в лог."""
+        operations = self._operations
         try:
             release = await fetch_latest(self._state.effective_proxy(),
                                          self._state.timeouts.read)
         except Exception:
             self._log.info("App update check failed", exc_info=True)
             return
-        if self._busy:
-            # Пока шёл запрос, пользователь начал проверку, скачивание или
-            # установку: их состояние (прогресс, версия, скачанное) — главное,
-            # стартовый результат отбрасывается целиком.
+        if self._busy or self._operations != operations:
+            # Пока шёл запрос, пользователь начал (или уже закончил) проверку,
+            # скачивание или установку: их состояние (прогресс, версия,
+            # скачанное) — главное, стартовый результат отбрасывается целиком.
             return
         self._accept(release)
         self._publish()
@@ -132,6 +136,7 @@ class AppUpdateController:
         if self._busy:
             return
         self._busy = True
+        self._operations += 1
         try:
             self._publish(Msg.of("update_checking"), busy=True)
             try:
@@ -165,6 +170,7 @@ class AppUpdateController:
             self._announce(Msg.of("update_wait_tools", "warning"))
             return
         self._busy = True
+        self._operations += 1
         try:
             self._throttle.reset()
             self._publish(Msg.of("update_downloading"), busy=True, progress_visible=True)
@@ -190,6 +196,7 @@ class AppUpdateController:
         if self._busy or self._ready is None:
             return
         self._busy = True
+        self._operations += 1
         try:
             await self._install_ready()
         finally:

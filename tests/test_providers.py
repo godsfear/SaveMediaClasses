@@ -990,3 +990,39 @@ def test_system_programs_are_started_by_full_path(monkeypatch, tmp_path):
     release = app_updater.DownloadedRelease(tmp_path, tmp_path / "app")
     launch = app_updater.prepare_install(release, tmp_path / "install", tmp_path / "m.txt")
     assert launch.argv[0] == powershell
+
+
+def test_metalink4_by_link_is_two_phase_too(paths, fixed_gid):
+    """.meta4 — стандартное расширение Metalink 4 (ревью фазы 11)."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("https://h/x.meta4", download_path="C:/dl"))
+    assert job.first_phase_gid == "aaaa11"
+
+
+def test_our_gid_wins_over_one_in_the_users_aria2_flags(paths, fixed_gid):
+    """Свой --gid в флагах aria2c: последний побеждает — наш идёт после
+    (ревью фазы 11)."""
+    from config import DEFAULT_ARIA2_ARGS
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("magnet:?xt=urn:btih:abc", download_path="C:/dl",
+                                            aria2_args=DEFAULT_ARIA2_ARGS + " --gid=ffffffffffffffff"))
+    gids = [a for a in job.argv if a.startswith("--gid=")]
+    assert gids[-1] == "--gid=aaaa110000000000"
+
+
+def test_aria2_temp_folder_is_recreated_if_a_neighbour_removed_part(paths, tmp_path, monkeypatch):
+    """Соседняя yt-dlp убрала пустой .part ровно между созданием .part и
+    .part/<id> — повторная попытка (ревью фазы 11)."""
+    real, calls = os.makedirs, []
+
+    def flaky(path, exist_ok=False):
+        calls.append(path)
+        if len(calls) == 1:
+            raise FileNotFoundError(path)
+        real(path, exist_ok=exist_ok)
+
+    monkeypatch.setattr(providers_module.os, "makedirs", flaky)
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("https://ex.com/f.zip", download_path=str(tmp_path)))
+    asyncio.run(p._prepare(job))
+    assert os.path.isdir(job.temp_dir) and calls.count(job.temp_dir) == 2

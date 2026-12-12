@@ -357,3 +357,19 @@ def test_paused_task_is_parked_once_its_process_finally_exits(monkeypatch):
     fn, args = tasks.pop()
     asyncio.run(fn(*args))
     assert [e.task_id for e in parked] == ["t"]
+
+
+def test_resumed_task_leaves_no_pause_generation_behind():
+    """Возобновили до выгрузки — запись поколения паузы убирается (ревью
+    фазы 11)."""
+    from events import DownloadPausedEvent
+    dm = FakeDM(paused_ids={"t"})
+    orch, _ = make_orch(dm=dm, bus=(bus := EventBus()))
+    orch._state.timeouts.card_fade = 0
+    tasks = []
+    orch._task_runner = lambda fn, *args: tasks.append((fn, args))
+    bus.emit(DownloadPausedEvent(task_id="t"))
+    dm._paused.clear()                                   # «Продолжить»
+    fn, args = tasks.pop()
+    asyncio.run(fn(*args))
+    assert "t" not in orch._pause_gen

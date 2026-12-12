@@ -357,3 +357,32 @@ def test_startup_check_finishing_during_the_update_download_changes_nothing(monk
 
     calls = asyncio.run(scenario())
     assert calls["installed"] == ["new-dir"]
+
+
+def test_startup_check_answering_after_a_finished_manual_check_is_dropped(monkeypatch):
+    """Ручная проверка началась и закончилась, пока шёл стартовый запрос:
+    его (более старый) ответ не перекрывает её итог (ревью фазы 11)."""
+    ctrl, views, _ = _controller(monkeypatch, _release("1.2.0"))
+
+    async def scenario():
+        gate = asyncio.Event()
+
+        async def slow(*args):
+            await gate.wait()
+            return _release("1.3.0")
+
+        monkeypatch.setattr(module, "fetch_latest", slow)
+        startup = asyncio.ensure_future(ctrl.check_on_startup())
+        await asyncio.sleep(0)
+
+        async def latest(*args):
+            return _release("1.2.0")
+
+        monkeypatch.setattr(module, "fetch_latest", latest)
+        await ctrl.check()
+        shown = ctrl.view
+        gate.set()
+        await startup
+        assert ctrl.view == shown and shown.message.key == "update_latest"
+
+    asyncio.run(scenario())

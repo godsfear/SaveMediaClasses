@@ -735,3 +735,14 @@ def test_broken_config_is_moved_into_the_backup_folder(mgr):
     broken = Path(issue.detail)
     assert broken.parent == cfg.parent / "backup"
     assert broken.name.startswith("config.json.broken-") and broken.exists()
+
+
+def test_broken_config_is_moved_aside_next_to_it_when_backup_is_a_file(mgr):
+    """Файл с именем backup мешает создать папку — отложить рядом, как
+    раньше, а не блокировать сохранение (ревью фазы 11)."""
+    cfg = Path(mgr.config_file)
+    (cfg.parent / "backup").write_text("not a folder", encoding="utf-8")
+    cfg.write_text("{broken", encoding="utf-8")
+    mgr.load()
+    [issue] = mgr.load_issues
+    assert issue.kind == "broken" and Path(issue.detail).parent == cfg.parent

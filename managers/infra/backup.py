@@ -11,9 +11,13 @@ BACKUP_DIRNAME = "backup"
 
 
 def aside_path(path: str, tag: str) -> str:
-    """Путь <папка файла>/backup/<имя>.<tag>-<время>; папка создаётся
-    (OSError — отложить нельзя, решает вызывающий)."""
-    folder = os.path.join(os.path.dirname(os.path.abspath(path)), BACKUP_DIRNAME)
-    os.makedirs(folder, exist_ok=True)
+    """Путь <папка файла>/backup/<имя>.<tag>-<время>; папка создаётся. Создать
+    её нельзя (имя занято файлом) — рядом с самим файлом, как до 1.8.0."""
+    home = os.path.dirname(os.path.abspath(path))
+    folder = os.path.join(home, BACKUP_DIRNAME)
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        folder = home
     stamp = time.strftime("%Y%m%d-%H%M%S")
     return os.path.join(folder, f"{os.path.basename(path)}.{tag}-{stamp}")
