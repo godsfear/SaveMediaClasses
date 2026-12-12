@@ -57,9 +57,9 @@ class AppPaths:
         режим), иначе профиль пользователя."""
         user = cls.user_data_dir()
         for candidate in (base, user):
-            if (candidate / "config.json").is_file() and cls._dir_writable(candidate):
+            if (candidate / "config.json").is_file() and cls.dir_writable(candidate):
                 return candidate
-        return base if cls._dir_writable(base) else user
+        return base if cls.dir_writable(base) else user
 
     @staticmethod
     def _flet_build_dir() -> "Path | None":
@@ -94,7 +94,7 @@ class AppPaths:
         return Path(base) / APP_NAME
 
     @staticmethod
-    def _dir_writable(path: Path) -> bool:
+    def dir_writable(path: Path) -> bool:
         """Можно ли создавать/писать файлы внутри path (создаёт его при необходимости)."""
         try:
             path.mkdir(parents=True, exist_ok=True)

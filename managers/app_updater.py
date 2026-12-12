@@ -30,8 +30,10 @@ from typing import Callable, Optional
 import httpx
 
 from config import safe_str
-from managers.tool_resolver import _EMBEDDED_PYTHON_ENV
-from managers.tool_specs import STATUS_OUTDATED, classify_version, stream_to_file
+from managers.infra.github import Release, latest_release
+from managers.infra.http import stream_to_file
+from managers.infra.process import without_embedded_python
+from managers.tool_specs import STATUS_OUTDATED, classify_version
 
 RELEASES_API = "https://api.github.com/repos/godsfear/SaveMediaClasses/releases/latest"
 ASSET_NAME   = "SaveMedia_win64.zip"   # имя архива в .github/workflows/build-windows.yml
@@ -60,14 +62,13 @@ def current_version(paths) -> str:
         return ""
 
 
-def parse_release(data: dict) -> AppRelease | None:
-    """Ответ GitHub releases/latest → AppRelease; None, если тега нет."""
-    tag = safe_str(data.get("tag_name")).strip()
-    if not tag:
+def app_release(release: Release | None) -> AppRelease | None:
+    """Релиз GitHub (общий разбор infra/github) → AppRelease: версия без «v»
+    и ссылка на архив Windows-сборки."""
+    if release is None:
         return None
-    asset = next((a for a in data.get("assets") or [] if a.get("name") == ASSET_NAME), {})
-    return AppRelease(version=tag.lstrip("vV"), page_url=safe_str(data.get("html_url")),
-                      asset_url=safe_str(asset.get("browser_download_url")))
+    return AppRelease(version=release.tag.lstrip("vV"), page_url=release.page_url,
+                      asset_url=release.asset_url(ASSET_NAME))
 
 
 def is_newer(current: str, latest: str) -> bool:
@@ -79,17 +80,14 @@ async def fetch_latest(proxy_url: str | None, timeout: float) -> AppRelease | No
     """Последний релиз с GitHub. Сетевые ошибки пробрасываются вызывающему."""
     async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout,
                                  follow_redirects=True) as client:
-        res = await client.get(RELEASES_API, headers={
-            "User-Agent": "SaveMedia", "Accept": "application/vnd.github+json"})
-        res.raise_for_status()
-        return parse_release(res.json())
+        return app_release(await latest_release(client, RELEASES_API))
 
 
 def can_self_update(paths) -> bool:
     """Обновление на месте возможно: Windows-сборка (exe в app_dir), папка записываемая."""
     app_dir = Path(paths.app_dir)
     return (sys.platform == "win32" and (app_dir / EXE_NAME).is_file()
-            and paths._dir_writable(app_dir))
+            and paths.dir_writable(app_dir))
 
 
 def _work_dir() -> Path:
@@ -240,9 +238,8 @@ def _launch_env() -> dict[str, str]:
     flet и встроенного Python. Хост собирает окружение Python из унаследованного
     (Map.from(Platform.environment) + putIfAbsent): с FLET_DART_BRIDGE_PORT закрытого
     приложения новый процесс ждал бы мёртвый мост, и окно не появлялось."""
-    embedded = {name.casefold() for name in _EMBEDDED_PYTHON_ENV}
-    return {name: value for name, value in os.environ.items()
-            if not name.upper().startswith("FLET_") and name.casefold() not in embedded}
+    return {name: value for name, value in without_embedded_python(os.environ).items()
+            if not name.upper().startswith("FLET_")}
 
 
 class InstallerNotStarted(RuntimeError):

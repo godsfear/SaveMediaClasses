@@ -11,9 +11,14 @@ from types import SimpleNamespace
 import pytest
 
 from managers.app_updater import (
-    ASSET_NAME, EXE_NAME, can_self_update, extract_app,
-    is_newer, parse_release,
+    ASSET_NAME, EXE_NAME, app_release, can_self_update, extract_app, is_newer,
 )
+from managers.infra.github import parse_release as github_release
+
+
+def parse_release(data):
+    """Ответ GitHub → AppRelease тем же путём, что fetch_latest (infra/github)."""
+    return app_release(github_release(data))
 
 
 def test_parse_release_picks_windows_asset_and_strips_v():
@@ -52,7 +57,7 @@ def test_extract_app_finds_exe_inside_release_folder(tmp_path):
 
 
 def test_self_update_needs_windows_build_folder(tmp_path):
-    paths = SimpleNamespace(app_dir=tmp_path, _dir_writable=lambda path: True)
+    paths = SimpleNamespace(app_dir=tmp_path, dir_writable=lambda path: True)
     assert not can_self_update(paths)              # запуск из исходников: exe рядом нет
     (tmp_path / EXE_NAME).write_bytes(b"exe")
     assert can_self_update(paths) is (sys.platform == "win32")
@@ -213,3 +218,34 @@ def test_app_exits_only_after_installer_reports_start(tmp_path, monkeypatch, sta
         with pytest.raises(app_updater.InstallerNotStarted):
             asyncio.run(coro)
         assert killed == [True]
+
+
+def test_fetch_latest_uses_shared_github_client(monkeypatch):
+    """Самообновление читает релиз общим infra/github (одна обработка
+    ошибок HTTP для всех), а не своим запросом (план 2, шаг 6.5)."""
+    import asyncio
+
+    import managers.app_updater as module
+    from managers.app_updater import fetch_latest
+    from managers.infra.github import Release
+    calls = []
+
+    async def latest(client, url, headers=None):
+        calls.append(url)
+        return Release(tag="v2.0.0", page_url="https://page",
+                       assets={ASSET_NAME: "https://x/win.zip"})
+
+    monkeypatch.setattr(module, "latest_release", latest)
+    rel = asyncio.run(fetch_latest(None, 5))
+    assert calls == [module.RELEASES_API]
+    assert (rel.version, rel.asset_url) == ("2.0.0", "https://x/win.zip")
+
+
+def test_launch_env_drops_embedded_python_and_flet_variables(monkeypatch):
+    from managers.app_updater import _launch_env
+    monkeypatch.setenv("PythonHome", "C:/bundle")
+    monkeypatch.setenv("FLET_DART_BRIDGE_PORT", "1234")
+    monkeypatch.setenv("SAVEMEDIA_KEEP", "1")
+    env = _launch_env()
+    assert "SAVEMEDIA_KEEP" in env
+    assert not any(k.casefold() in ("pythonhome", "flet_dart_bridge_port") for k in env)

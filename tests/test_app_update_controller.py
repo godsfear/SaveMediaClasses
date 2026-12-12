@@ -178,3 +178,14 @@ def test_blocked_installer_keeps_app_open_with_message(monkeypatch):
     asyncio.run(ctrl.check())
     asyncio.run(ctrl.install())
     assert views[-1].message.key == "update_installer_blocked" and exited == []
+
+
+def test_app_folder_write_check_runs_once_per_session(monkeypatch):
+    """Пробная запись в папку программы — при создании контроллера, а не на
+    каждую отрисовку About (план 2, шаг 6.5)."""
+    probes = []
+    ctrl, views, _ = _controller(monkeypatch, _release("9.9.9"))
+    monkeypatch.setattr(module, "can_self_update", lambda paths: probes.append(1) or True)
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.check())
+    assert probes == [] and views[-1].action == "install"

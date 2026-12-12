@@ -23,6 +23,23 @@ from app_logging import get_logger
 _log = get_logger("app")
 
 
+# Встроенный Python Flet/Serious Python выставляет эти переменные process-wide.
+# Передавать их внешнему Python/PyPI launcher (например, yt-dlp.exe) или
+# перезапущенному SaveMedia нельзя: тот начнёт искать stdlib и пакеты внутри
+# bundle приложения.
+EMBEDDED_PYTHON_ENV = frozenset({
+    "PYTHONHOME", "PYTHONPATH", "PYTHONNOUSERSITE", "PYTHONINSPECT",
+    "PYTHONEXECUTABLE", "PYTHONSAFEPATH", "__PYVENV_LAUNCHER__", "VIRTUAL_ENV",
+})
+
+
+def without_embedded_python(env: Mapping[str, str]) -> dict[str, str]:
+    """Копия окружения без переменных встроенного Python. Ключи окружения
+    Windows регистронезависимы — сравнение по casefold."""
+    embedded = {name.casefold() for name in EMBEDDED_PYTHON_ENV}
+    return {name: value for name, value in env.items() if name.casefold() not in embedded}
+
+
 @dataclass(frozen=True)
 class ProcessResult:
     returncode: int | None   # None — процесс убит по таймауту

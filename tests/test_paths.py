@@ -26,7 +26,7 @@ def test_locale_is_found_next_to_code_not_exe(tmp_path):
 
 def test_detect_dev_mode_uses_source_dir(monkeypatch):
     monkeypatch.setattr(AppPaths, "_flet_build_dir", staticmethod(lambda: None))
-    monkeypatch.setattr(AppPaths, "_dir_writable", staticmethod(lambda _p: True))
+    monkeypatch.setattr(AppPaths, "dir_writable", staticmethod(lambda _p: True))
 
     detected = AppPaths.detect()
 
@@ -40,7 +40,7 @@ def test_detect_flet_build_uses_exe_dir(tmp_path, monkeypatch):
     flutter_windows.dll. Данные должны жить там, а не в папке распаковки кода."""
     (tmp_path / "flutter_windows.dll").touch()
     monkeypatch.setattr(sys, "path", [str(tmp_path / "site-packages"), *sys.path])
-    monkeypatch.setattr(AppPaths, "_dir_writable", staticmethod(lambda _p: True))
+    monkeypatch.setattr(AppPaths, "dir_writable", staticmethod(lambda _p: True))
 
     detected = AppPaths.detect()
 
@@ -50,7 +50,7 @@ def test_detect_flet_build_uses_exe_dir(tmp_path, monkeypatch):
 
 def test_detect_read_only_app_dir_falls_back_to_user_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(AppPaths, "_flet_build_dir", staticmethod(lambda: None))
-    monkeypatch.setattr(AppPaths, "_dir_writable", staticmethod(lambda _p: False))
+    monkeypatch.setattr(AppPaths, "dir_writable", staticmethod(lambda _p: False))
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
 
@@ -79,5 +79,5 @@ def test_detect_without_data_prefers_writable_app_dir(tmp_path, monkeypatch):
     base.mkdir()
     monkeypatch.setattr(AppPaths, "user_data_dir", staticmethod(lambda: user))
     assert AppPaths._choose_data_dir(base) == base
-    monkeypatch.setattr(AppPaths, "_dir_writable", staticmethod(lambda p: p != base))
+    monkeypatch.setattr(AppPaths, "dir_writable", staticmethod(lambda p: p != base))
     assert AppPaths._choose_data_dir(base) == user

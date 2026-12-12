@@ -59,6 +59,9 @@ class AppUpdateController:
         self._throttle  = ProgressThrottle()
         self._view      = AppUpdateState()
         self.version    = current_version(paths)
+        # Пробная запись в папку программы — один раз за сессию, а не на
+        # каждую отрисовку About.
+        self._can_self_update = can_self_update(paths)
         # Операция идёт — повторный клик игнорируется (ставится синхронно, до
         # первого await: двойной клик не начнёт два скачивания в одну папку).
         self._busy      = False
@@ -77,7 +80,7 @@ class AppUpdateController:
         action, version, page_url = "check", "", ""
         if rel and is_newer(self.version, rel.version):
             version, page_url = rel.version, rel.page_url
-            action = "install" if rel.asset_url and can_self_update(self._paths) else "open_page"
+            action = "install" if rel.asset_url and self._can_self_update else "open_page"
             if action == "install" and self._ready_dir is not None:
                 action = "ready"
         self._view = AppUpdateState(action, version, page_url, message, busy,

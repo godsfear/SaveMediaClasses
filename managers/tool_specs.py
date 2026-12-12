@@ -15,7 +15,8 @@ managers/tool_specs.py — единая абстракция внешнего и
   в установку, в события и в список виджетов на экране настроек.
 
 Сравнение версий («устарело ли») живёт в ОДНОМ месте — classify_version().
-Сетевой стриминг с прогрессом — в ОДНОМ месте — stream_to_file().
+Сетевой стриминг с прогрессом — в ОДНОМ месте — stream_to_file() (infra/http),
+общий для инструментов и самообновления.
 """
 
 from __future__ import annotations
@@ -31,10 +32,11 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from app_logging import get_logger
 from config import (
-    DOWNLOAD_CHUNK_SIZE, BinaryDef, safe_int, ToolConfig, Version, VersionError,
+    BinaryDef, ToolConfig, Version, VersionError,
 )
 from managers.infra.archive import install_members_from_zip, install_staged
 from managers.infra.github import Release, latest_release
+from managers.infra.http import stream_to_file
 
 if TYPE_CHECKING:
     import httpx
@@ -246,51 +248,6 @@ class GitHubReleaseTool(BaseTool):
 
 
 # ── Общие примитивы для реализаций инструментов ──────────────────────────────────
-
-async def stream_to_file(
-    client: "httpx.AsyncClient",
-    url: str,
-    dest_path: str,
-    on_progress: Callable[[Optional[float]], None],
-    chunk_size: int = DOWNLOAD_CHUNK_SIZE,
-) -> str:
-    """
-    Скачать url в dest_path потоково, отдавая прогресс 0..1 через on_progress.
-    Пишет во временный .part, проверяет непустоту, атомарно заменяет.
-    При ошибке удаляет временный файл и пробрасывает исключение.
-    """
-    temp_path = dest_path + ".part"
-    try:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-
-        downloaded = 0
-        async with client.stream("GET", url) as res:
-            res.raise_for_status()
-            total = safe_int(res.headers.get("content-length", "0"))
-            with open(temp_path, "wb") as f:
-                async for chunk in res.aiter_bytes(chunk_size=chunk_size):
-                    if not chunk:
-                        continue
-                    f.write(chunk)
-                    downloaded += len(chunk)
-                    if total > 0:
-                        on_progress(min(downloaded / total, 1.0))
-
-        if not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
-            raise RuntimeError(f"Downloaded empty file: {os.path.basename(dest_path)}")
-
-        os.replace(temp_path, dest_path)
-        return dest_path
-
-    except Exception:
-        try:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-        except OSError:
-            get_logger("tools").debug("Failed to remove %s", temp_path, exc_info=True)
-        raise
-
 
 async def install_binary(ctx: "InstallContext", url: str, binary: BinaryDef) -> str:
     """Одиночный бинарник тем же путём, что архивы: загрузка в staging →

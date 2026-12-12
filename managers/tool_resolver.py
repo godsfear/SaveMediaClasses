@@ -15,21 +15,7 @@ from enum import Enum
 from typing import Mapping
 
 from config.tooling import InstallationDetector, ToolingConfig
-
-
-# Встроенный Python Flet/Serious Python выставляет эти переменные process-wide.
-# Передавать их внешнему Python/PyPI launcher (например, yt-dlp.exe) нельзя:
-# тот начнёт искать stdlib и пакеты внутри bundle приложения.
-_EMBEDDED_PYTHON_ENV = {
-    "PYTHONHOME",
-    "PYTHONPATH",
-    "PYTHONNOUSERSITE",
-    "PYTHONINSPECT",
-    "PYTHONEXECUTABLE",
-    "PYTHONSAFEPATH",
-    "__PYVENV_LAUNCHER__",
-    "VIRTUAL_ENV",
-}
+from managers.infra.process import without_embedded_python
 
 
 class ToolOrigin(str, Enum):
@@ -111,13 +97,7 @@ class ToolResolver:
 
     def process_env(self) -> dict[str, str]:
         """Окружение для CLI: исходный системный PATH первым, fallback-папки после."""
-        env = os.environ.copy()
-        # Windows environment keys регистронезависимы. Удаляем по casefold,
-        # чтобы очистка была корректной и при нестандартном написании ключей.
-        embedded = {name.casefold() for name in _EMBEDDED_PYTHON_ENV}
-        for name in list(env):
-            if name.casefold() in embedded:
-                env.pop(name, None)
+        env = without_embedded_python(os.environ)
         entries = list(self._system_path_entries())
         known = {self._path_key(path) for path in entries}
         for extra in (str(self._paths.tools_dir), str(self._paths.app_dir)):
