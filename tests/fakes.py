@@ -89,6 +89,8 @@ class FakeProvider(DownloadProvider):
         self.fail_build = fail_build
         self.rc = 0                      # код возврата «процесса»
         self.runs = self.running = self.max_running = self.cancels = 0
+        self.lines: list[str] = []       # вывод «процесса» перед выходом
+        self.observed: list[str] = []    # что видел observe_line
 
     def resolve_exe(self):
         return "fake.exe"
@@ -104,6 +106,9 @@ class FakeProvider(DownloadProvider):
     def parse_progress(self, line):
         return None
 
+    def observe_line(self, line):
+        self.observed.append(line)
+
     @classmethod
     def is_valid_url(cls, url):
         return bool(url.strip())
@@ -114,6 +119,8 @@ class FakeProvider(DownloadProvider):
         self.max_running = max(self.max_running, self.running)
         await self.release.wait()
         self.running -= 1
+        for line in self.lines:
+            on_line(line)
         on_finish(self.rc)
 
 

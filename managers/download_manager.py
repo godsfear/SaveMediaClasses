@@ -52,6 +52,10 @@ class DownloadTask:
     cancelled: bool  = False
     paused:    bool  = False   # на паузе: процесс убит, partial цел, задача ждёт resume
     seed:      bool  = False   # задача-раздача: завершение/стоп → запись снова 'completed'
+    # Попытка дошла до процесса и ещё не вернулась из _run (взяла слот, прошла
+    # проверки). Без живой попытки (ждёт слота, пауза после выхода) отмену
+    # некому довести до конца — её финализирует сам cancel().
+    live:      bool  = False
     # Номер актуальной попытки (растёт на resume и при закрытии приложения).
     # Попытка с устаревшим номером завершается молча — итог решает актуальная.
     attempt:   int   = 0
@@ -192,14 +196,15 @@ class DownloadManager:
         if not task or task.cancelled:
             return
         task.cancelled = True
-        if task.paused:
-            # У паузной задачи нет живого процесса/короутины — финализируем сами.
-            task.paused = False
-            self._finish(task)
-            self._bus.emit(DownloadCancelledEvent(
-                task_id=task_id))
-        else:
+        if task.live:
+            # Итог (отмена или успешный выход, если процесс успел) решит _run.
             task.provider.cancel()
+            return
+        # Ждёт слота или стоит на паузе с уже вышедшим процессом: финализируем
+        # сразу — иначе отмена висела бы до освобождения слота.
+        task.paused = False
+        self._finalize(task, SeedStoppedEvent(task_id=task_id) if task.seed
+                       else DownloadCancelledEvent(task_id=task_id))
 
     def shutdown(self) -> None:
         """Закрытие приложения: убить процессы всех задач — на Windows дочерние
@@ -253,125 +258,144 @@ class DownloadManager:
         async with task._lock, slot:
             if attempt != task.attempt or self._active.get(task.task_id) is not task:
                 return   # устаревшая попытка или задача уже финализирована
-            if task.paused:
-                return   # пауза пришла, пока задача ждала слот — ждём resume()
             if task.cancelled:
-                self._finish(task)
-                # Раздачу остановили до старта процесса — контент цел, это не
-                # отмена загрузки (иначе запись стала бы 'cancelled').
-                self._bus.emit(SeedStoppedEvent(task_id=task.task_id) if task.seed
+                # Отменили, пока попытка ждала выхода прежней (пауза → «продолжить»
+                # → отмена): процесс не запускаем. Раздачу остановили до старта —
+                # контент цел, это не отмена загрузки (иначе запись 'cancelled').
+                self._finalize(task, SeedStoppedEvent(task_id=task.task_id) if task.seed
                                else DownloadCancelledEvent(task_id=task.task_id))
                 return
-
-            provider = task.provider
-            snap     = task.snapshot
-            tool_log = get_logger(provider.SOURCE_NAME)   # вывод инструмента — в его лог
-
-            if snap.download_path:
-                try:
-                    os.makedirs(snap.download_path, exist_ok=True)
-                except Exception:
-                    self._log.exception("Failed to create download directory: %s", snap.download_path)
-
-            returncode = 0
-
-            def on_line(line: str) -> None:
-                if task.cancelled or attempt != task.attempt:
-                    return
-                provider.observe_line(line)   # провайдер собирает своё (финальный путь и т.п.)
-                pct = provider.parse_progress(line)
-                if pct is None:
-                    # При раздаче инструмент сыплет строки-сводки (~1/с) — их
-                    # логируем редко; остальное (ошибки/notice) — как обычно.
-                    if task.seed and provider.is_readout(line):
-                        now = time.monotonic()
-                        if now - task._last_seed_log < SEED_LOG_INTERVAL_SECONDS:
-                            return
-                        task._last_seed_log = now
-                    task._tail.append(line)   # хвост для диагностики при сбое
-                    tool_log.info(line)
-                # abs(): прогресс может и убывать (новый файл/поток у yt-dlp,
-                # смена фазы у торрента) — иначе бар застревает на прежнем максимуме.
-                if pct is not None and abs(pct - task._last_pct) >= 0.01:
-                    task._last_pct = pct
-                    status = provider.format_status(line)
-                    self._bus.emit(DownloadProgressEvent(
-                        task_id=task.task_id, pct=pct, status=status[:80]))
-                elif any(tag in line for tag in provider.post_processing_tags()):
-                    self._bus.emit(DownloadPostprocessingEvent(task_id=task.task_id))
-
-            def on_finish(rc: int) -> None:
-                nonlocal returncode
-                returncode = rc
-
+            if task.paused:
+                return   # пауза пришла, пока задача ждала слот — ждём resume()
+            task.live = True
             try:
-                # Сборка команды — тоже внутри: её сбой должен финализировать задачу,
-                # иначе она навсегда осталась бы в _active.
-                cmd_args = provider.build_command(provider.resolve_exe(), snap)
-                await provider.run(cmd_args, on_line, on_finish)
-            except Exception as err:
-                if attempt != task.attempt:
-                    return
-                self._log.exception("Download process failed: %s", snap.url)
-                self._finish(task)
-                if task.seed:
-                    # Сбой раздачи не ошибка контента — запись остаётся завершённой.
-                    self._bus.emit(SeedStoppedEvent(task_id=task.task_id,
-                                                    error=f"OS error: {err}"))
-                    return
-                self._bus.emit(DownloadCompletedEvent(
-                    task_id=task.task_id, success=False,
-                    message=f"OS error: {err}", error_detail=str(err),
-                    output_tail="\n".join(task._tail),
-                ))
-                return
+                await self._attempt(task, attempt)
+            finally:
+                task.live = False
 
-            # Пока процесс умирал, задачу сняли с паузы или закрывается приложение —
-            # итог решает новая попытка (или следующий старт).
+    async def _attempt(self, task: DownloadTask, attempt: int) -> None:
+        """Одна попытка с процессом: от сборки команды до итога."""
+        provider = task.provider
+        snap     = task.snapshot
+        tool_log = get_logger(provider.SOURCE_NAME)   # вывод инструмента — в его лог
+
+        if snap.download_path:
+            try:
+                os.makedirs(snap.download_path, exist_ok=True)
+            except Exception:
+                self._log.exception("Failed to create download directory: %s", snap.download_path)
+
+        returncode = 0
+
+        def on_line(line: str) -> None:
             if attempt != task.attempt:
                 return
+            # Провайдер собирает своё (итоговый путь и т.п.) до конца: процесс
+            # мог успеть завершиться успешно и после паузы/отмены.
+            provider.observe_line(line)
+            if task.cancelled or task.paused:
+                return   # события UI — только у идущей загрузки
+            pct = provider.parse_progress(line)
+            if pct is None:
+                # При раздаче инструмент сыплет строки-сводки (~1/с) — их
+                # логируем редко; остальное (ошибки/notice) — как обычно.
+                if task.seed and provider.is_readout(line):
+                    now = time.monotonic()
+                    if now - task._last_seed_log < SEED_LOG_INTERVAL_SECONDS:
+                        return
+                    task._last_seed_log = now
+                task._tail.append(line)   # хвост для диагностики при сбое
+                tool_log.info(line)
+            # abs(): прогресс может и убывать (новый файл/поток у yt-dlp,
+            # смена фазы у торрента) — иначе бар застревает на прежнем максимуме.
+            if pct is not None and abs(pct - task._last_pct) >= 0.01:
+                task._last_pct = pct
+                status = provider.format_status(line)
+                self._bus.emit(DownloadProgressEvent(
+                    task_id=task.task_id, pct=pct, status=status[:80]))
+            elif any(tag in line for tag in provider.post_processing_tags()):
+                self._bus.emit(DownloadPostprocessingEvent(task_id=task.task_id))
 
-            # Раздача закончилась — контент цел, запись снова 'completed'. Код
-            # возврата важен, только если её не останавливали (taskkill даёт ≠ 0).
-            if task.seed:
-                self._finish(task)
-                error = ""
-                if not task.cancelled and returncode != 0:
-                    error = f"Exit code {returncode}"
-                    tool_log.error("Seeding stopped with return code %s", returncode)
-                self._bus.emit(SeedStoppedEvent(task_id=task.task_id, error=error))
+        def on_finish(rc: int) -> None:
+            nonlocal returncode
+            returncode = rc
+
+        try:
+            # Сборка команды — тоже внутри: её сбой должен финализировать задачу,
+            # иначе она навсегда осталась бы в _active.
+            cmd_args = provider.build_command(provider.resolve_exe(), snap)
+            await provider.run(cmd_args, on_line, on_finish)
+        except Exception as err:
+            if attempt != task.attempt:
                 return
+            self._log.exception("Download process failed: %s", snap.url)
+            if task.seed:
+                # Сбой раздачи не ошибка контента — запись остаётся завершённой.
+                self._finalize(task, SeedStoppedEvent(task_id=task.task_id,
+                                                      error=f"OS error: {err}"))
+                return
+            self._finalize(task, DownloadCompletedEvent(
+                task_id=task.task_id, success=False,
+                message=f"OS error: {err}", error_detail=str(err),
+                output_tail="\n".join(task._tail),
+            ))
+            return
 
-            # Пауза: процесс убит, но задачу НЕ финализируем — она ждёт resume().
-            # Выход из `async with` освобождает слот параллельности; partial цел в .part.
+        # Пока процесс умирал, задачу сняли с паузы или закрывается приложение —
+        # итог решает новая попытка (или следующий старт); задачу могли и
+        # финализировать (выгрузка паузной в историю).
+        if attempt != task.attempt or self._active.get(task.task_id) is not task:
+            return
+
+        # Раздача закончилась — контент цел, запись снова 'completed'. Код
+        # возврата важен, только если её не останавливали (taskkill даёт ≠ 0).
+        if task.seed:
+            error = ""
+            if not task.cancelled and returncode != 0:
+                error = f"Exit code {returncode}"
+                tool_log.error("Seeding stopped with return code %s", returncode)
+            self._finalize(task, SeedStoppedEvent(task_id=task.task_id, error=error))
+            return
+
+        # Успешный выход побеждает паузу и отмену: процесс успел докачать
+        # (и провайдер уже перенёс результат) — это завершение.
+        if returncode != 0:
+            if task.cancelled:
+                self._finalize(task, DownloadCancelledEvent(task_id=task.task_id))
+                return
+            # Пауза: процесс убит, задачу НЕ финализируем — она ждёт resume().
+            # Выход из `async with` освобождает слот; partial цел в .part.
             if task.paused:
                 return
+        task.paused = False
 
-            if task.cancelled:
-                self._finish(task)
-                self._bus.emit(DownloadCancelledEvent(task_id=task.task_id))
-                return
+        success = returncode == 0
+        output_tail = "" if success else "\n".join(task._tail)
+        error_kind = "" if success else provider.failure_reason(output_tail)
+        # Технический текст для БД; перевод для UI строится в main_screen по
+        # error_kind — семантику сбоя знает провайдер, а не менеджер.
+        message = "" if success else (
+            f"Exit code {returncode}" + (f" ({error_kind})" if error_kind else ""))
+        if not success:
+            tool_log.error("Process finished with return code %s", returncode)
+        self._finalize(task, DownloadCompletedEvent(
+            task_id=task.task_id, success=success, message=message,
+            error_code=returncode if not success else None,
+            error_kind=error_kind,
+            output_tail=output_tail,
+            file_path=provider.final_path() if success else "",
+        ))
 
-            success = returncode == 0
-            output_tail = "" if success else "\n".join(task._tail)
-            error_kind = "" if success else provider.failure_reason(output_tail)
-            # Технический текст для БД; перевод для UI строится в main_screen по
-            # error_kind — семантику сбоя знает провайдер, а не менеджер.
-            message = "" if success else (
-                f"Exit code {returncode}" + (f" ({error_kind})" if error_kind else ""))
-            if not success:
-                tool_log.error("Process finished with return code %s", returncode)
-            self._finish(task)
-            self._bus.emit(DownloadCompletedEvent(
-                task_id=task.task_id, success=success, message=message,
-                error_code=returncode if not success else None,
-                error_kind=error_kind,
-                output_tail=output_tail,
-                file_path=provider.final_path() if success else "",
-            ))
+    def _finish(self, task: DownloadTask) -> bool:
+        """Снять задачу из активных. True — сняли мы (итог за нами); False —
+        её уже финализировали (повторного итогового события не будет)."""
+        if self._active.get(task.task_id) is not task:
+            return False
+        del self._active[task.task_id]
+        return True
 
-
-
-    def _finish(self, task: DownloadTask) -> None:
-        self._active.pop(task.task_id, None)
+    def _finalize(self, task: DownloadTask, event: object) -> None:
+        """Итог задачи: снять и сообщить — ровно один раз."""
+        if self._finish(task):
+            self._bus.emit(event)
 

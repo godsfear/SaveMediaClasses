@@ -310,3 +310,121 @@ def test_active_temp_dirs_include_queued_tasks():
         await _tick()
 
     asyncio.run(scenario())
+
+
+# ── Отмена и пауза на границах попытки (план 2, шаг 4.1) ──────────────────────
+
+def test_cancel_of_task_waiting_for_slot_is_immediate():
+    """Ждущая слота задача отменяется сразу: ровно одно событие, снята из
+    активных, бегущая продолжает; процесс отменённой не запускается."""
+    async def scenario():
+        bus = EventBus()
+        events = _collect(bus, DownloadCancelledEvent, DownloadCompletedEvent)
+        running, waiting_p = FakeProvider(), FakeProvider()
+        dm = make_live_dm({"run": running, "wait": waiting_p}, bus, limit=1)
+
+        dm.add(_snap("https://ex.com/1.zip"), "run")
+        waiting = dm.add(_snap("https://ex.com/2.zip"), "wait")
+        await _tick()
+        dm.cancel(waiting)
+        assert [type(e).__name__ for e in events] == ["DownloadCancelledEvent"]
+        assert not dm.is_active_url("https://ex.com/2.zip")
+        assert running.runs == 1
+
+        running.release.set()
+        await _tick()
+        assert waiting_p.runs == 0
+        assert [type(e).__name__ for e in events] == ["DownloadCancelledEvent",
+                                                      "DownloadCompletedEvent"]
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+def test_successful_exit_wins_over_pause_or_cancel(action):
+    """Процесс успел завершиться успешно (rc 0), пока шла пауза/отмена: файл
+    готов — это завершение, а не 'incomplete' или 'cancelled'. observe_line
+    видит вывод до конца (итоговый путь)."""
+    async def scenario():
+        bus = EventBus()
+        events = _collect(bus, DownloadCancelledEvent, DownloadCompletedEvent)
+        provider = FakeProvider()
+        provider.lines = ["[Merger] Merging formats into \"C:/dl/v.mp4\""]
+        dm = make_live_dm({"fake": provider}, bus)
+
+        task_id = dm.add(_snap())
+        await _tick()
+        getattr(dm, action)(task_id)
+        provider.release.set()              # rc 0
+        await _tick()
+        assert len(events) == 1 and isinstance(events[0], DownloadCompletedEvent)
+        assert events[0].success
+        assert not dm.is_paused(task_id) and dm.active_count == 0
+        assert provider.observed == provider.lines
+
+    asyncio.run(scenario())
+
+
+def test_pause_then_cancel_before_exit_emits_one_cancel():
+    async def scenario():
+        bus = EventBus()
+        events = _collect(bus, DownloadCancelledEvent, DownloadCompletedEvent)
+        provider = FakeProvider()
+        provider.rc = 1                     # процесс убит
+        dm = make_live_dm({"fake": provider}, bus)
+
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)
+        dm.cancel(task_id)                  # процесс ещё не вышел
+        provider.release.set()
+        await _tick()
+        assert [type(e).__name__ for e in events] == ["DownloadCancelledEvent"]
+        assert dm.active_count == 0 and not dm.is_active_url(_snap().url)
+
+    asyncio.run(scenario())
+
+
+def test_cancel_of_paused_task_after_exit_is_immediate():
+    async def scenario():
+        bus = EventBus()
+        events = _collect(bus, DownloadCancelledEvent, DownloadCompletedEvent)
+        provider = FakeProvider()
+        provider.rc = 1
+        dm = make_live_dm({"fake": provider}, bus)
+
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)
+        provider.release.set()              # процесс вышел, задача ждёт resume
+        await _tick()
+        assert dm.is_paused(task_id) and events == []
+        dm.cancel(task_id)
+        assert [type(e).__name__ for e in events] == ["DownloadCancelledEvent"]
+        assert dm.active_count == 0
+
+    asyncio.run(scenario())
+
+
+def test_cancel_while_new_attempt_waits_for_old_one_never_starts_process():
+    """Пауза → «продолжить» (прежний процесс ещё выходит) → отмена: новая
+    попытка не запускает процесс, событие отмены одно."""
+    async def scenario():
+        bus = EventBus()
+        events = _collect(bus, DownloadCancelledEvent, DownloadCompletedEvent)
+        provider = FakeProvider()
+        provider.rc = 1
+        dm = make_live_dm({"fake": provider}, bus)
+
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)
+        dm.resume(task_id)                  # новая попытка ждёт прежнюю
+        dm.cancel(task_id)
+        provider.release.set()
+        await _tick()
+        assert provider.runs == 1
+        assert [type(e).__name__ for e in events] == ["DownloadCancelledEvent"]
+        assert dm.active_count == 0
+
+    asyncio.run(scenario())
