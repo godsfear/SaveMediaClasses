@@ -3,6 +3,8 @@
 import asyncio
 from types import SimpleNamespace
 
+import pytest
+
 from config import VersionState
 from events import EventBus, ToolsPanelStateEvent, ToolsRestoredEvent
 from managers.tools_manager import ToolsStatus
@@ -181,3 +183,20 @@ def test_tool_update_is_refused_while_the_app_update_installs():
     ctrl._activity.app_installing = True
     asyncio.run(ctrl._update_tools())
     assert tools.calls == [] and panels[-1].message.key == "err_app_installing"
+
+
+@pytest.mark.parametrize("needs, key", [(False, "status_ok"), (True, "status_updates")])
+def test_check_with_known_remote_versions_reports_and_records_the_result(needs, key):
+    """Характеризация перед шагом 12.4: удалённые версии известны — итог
+    («актуально» / «есть обновления») и запись времени проверки."""
+    from events import ToolsCheckedEvent
+    tools = FakeTools(needs_update=needs)
+    tools.status.versions = {"yt-dlp": VersionState(current="2026.1.1", latest="2026.1.2")}
+    tools.status.remote = {"yt-dlp": "2026.1.2"}
+    ctrl, panels, svc = _controller(tools)
+    checked = []
+    svc.bus.on(ToolsCheckedEvent, checked.append)
+    asyncio.run(ctrl.check_tools())
+    assert panels[-1].message.key == key
+    assert [e.needs_update for e in checked] == [needs]
+    assert svc.cache.tool_versions["yt-dlp"].latest == "2026.1.2"
