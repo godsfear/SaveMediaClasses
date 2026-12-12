@@ -219,6 +219,7 @@ LSP, ISP, DIP, одна абстракция на реальный шов, сл�
 - `DownloadProvider.content_key(url)`: у aria2c — btih из magnet или infohash из .torrent, у остальных пусто.
 - Оркестратор кладёт ключ в `DownloadStartedEvent`. `download_repository` не импортирует `providers` (правило в `tests/test_architecture.py`).
 - `seed()` при отсутствии раздающего провайдера возвращает исход `no_seeder` (ключ локализации), без жёсткого `"aria2c"`.
+- *Выполнение:* `DownloadStartedEvent` выпускает менеджер загрузок — ключ кладёт он (провайдер у него уже есть); оркестратор передаёт ключ в `find_completed` при проверке повтора.
 
 **6.5. Самообновление на общей инфраструктуре** — N38
 - `app_updater` использует `infra/github.latest_release` и общий потоковый загрузчик.

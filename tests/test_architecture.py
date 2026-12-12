@@ -19,6 +19,11 @@ FORBIDDEN_IMPORTS = {
                  "services", "httpx", "subprocess"),
 }
 FORBIDDEN_SCREEN_ATTRS = {"_dm", "_db", "dm", "db"}
+# модуль → запрещённые модули: хранилище истории не разбирает торренты —
+# ключ контента приносит событие (его считает провайдер).
+FORBIDDEN_MODULE_IMPORTS = {
+    "managers/download_repository.py": ("managers.providers",),
+}
 
 
 def _modules(layer: str) -> list[Path]:
@@ -47,6 +52,15 @@ def test_layer_imports(layer):
         for line, module in _imports(ast.parse(path.read_text(encoding="utf-8")))
         if _violates(module, FORBIDDEN_IMPORTS[layer])
     ]
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("module", sorted(FORBIDDEN_MODULE_IMPORTS))
+def test_module_imports(module):
+    path = ROOT / module
+    problems = [f"{module}:{line} imports {name}"
+                for line, name in _imports(ast.parse(path.read_text(encoding="utf-8")))
+                if _violates(name, FORBIDDEN_MODULE_IMPORTS[module])]
     assert not problems, "\n".join(problems)
 
 

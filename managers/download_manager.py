@@ -185,7 +185,8 @@ class DownloadManager:
         # Запись истории — при принятии, а не при старте процесса: meta и превью
         # приходят раньше свободного слота и иначе ушли бы в UPDATE без строки.
         self._bus.emit(DownloadStartedEvent(task_id=task_id, snapshot=snapshot,
-                                            source=provider.SOURCE_NAME))
+                                            source=provider.SOURCE_NAME,
+                                            content_key=provider.content_key(snapshot.url)))
         if snapshot.seed:   # запись истории сразу помечается раздающейся
             self._bus.emit(DownloadSeedingEvent(task_id=task_id))
         task._handle = self._task_runner(self._run, task, task.attempt)

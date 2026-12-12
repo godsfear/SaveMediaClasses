@@ -50,7 +50,8 @@ class FakeDB:
         self.metas    = []     # (task_id, meta)
         self.deleted  = []
 
-    def find_completed(self, url):
+    def find_completed(self, url, content_key=""):
+        self.find_calls = getattr(self, "find_calls", []) + [(url, content_key)]
         return self._completed
 
     def save_meta(self, task_id, meta):

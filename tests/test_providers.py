@@ -623,3 +623,11 @@ def test_torrent_helpers_do_not_open_urls(caplog):
     assert torrent_infohash("https://ex.com/movie.torrent") == ""
     assert content_hash("https://ex.com/movie.torrent") == ""
     assert caplog.records == []          # раньше — три предупреждения с трассой
+
+
+def test_content_key_belongs_to_the_provider():
+    """Ключ контента считает провайдер (план 2, шаг 6.4): торрент — btih,
+    у загрузчика страниц ключа нет."""
+    from managers.providers import YtDlpProvider
+    assert Aria2cProvider.content_key("magnet:?xt=urn:btih:DEAD") == "dead"
+    assert YtDlpProvider.content_key("magnet:?xt=urn:btih:DEAD") == ""

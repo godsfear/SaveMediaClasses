@@ -121,6 +121,13 @@ class DownloadProvider(ABC):
     def is_valid_url(cls, url: str) -> bool:
         """Подходит ли ссылка этому провайдеру."""
 
+    @classmethod
+    def content_key(cls, url: str) -> str:
+        """Ключ контента для распознавания повторов независимо от формы ссылки
+        (magnet и .torrent одного торрента — один контент); '' — нет ключа,
+        повтор узнаётся по самой ссылке."""
+        return ""
+
     # ── Граница argv ──────────────────────────────────────────────────────────
 
     @staticmethod
@@ -877,6 +884,11 @@ class Aria2cProvider(SubprocessProvider):
     def supports_proxy(cls, proxy_url: str | None) -> bool:
         """aria2c понимает только HTTP(S)-прокси (--all-proxy), SOCKS — нет."""
         return not proxy_url or proxy_url.split("://", 1)[0].lower() in ("http", "https")
+
+    @classmethod
+    def content_key(cls, url: str) -> str:
+        """btih из magnet, infohash из локального .torrent."""
+        return content_hash(url)
 
     @classmethod
     def is_valid_url(cls, url: str) -> bool:

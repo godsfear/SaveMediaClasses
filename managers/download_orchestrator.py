@@ -125,7 +125,8 @@ class DownloadOrchestrator:
             return SubmitOutcome("at_capacity")
         if self._dm.is_active_url(url):
             return SubmitOutcome("already_active")
-        prev = self._db.find_completed(url) if self._db is not None else None
+        prev = (self._db.find_completed(url, self._providers.get(tool).content_key(url))
+                if self._db is not None else None)
         if prev is not None:
             return SubmitOutcome("duplicate", prev=prev)
         return self._start(url, tool)
@@ -283,7 +284,7 @@ class DownloadOrchestrator:
         tool = next((k for k in (rec.source, *self._providers.keys)
                      if k in self._providers and self._providers.get(k).SUPPORTS_SEED), "")
         if not tool:
-            return SubmitOutcome("no_exe", tool="aria2c")
+            return SubmitOutcome("no_seeder")
         # Контента нет на диске (удалён, перемещён): с проверкой целостности
         # aria2c молча скачал бы торрент заново целиком — без карточки и слота.
         if not rec.file_path or not os.path.exists(rec.file_path):

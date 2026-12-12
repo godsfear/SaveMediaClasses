@@ -65,6 +65,7 @@ class DownloadStartedEvent:
     task_id:  str
     snapshot: "DownloadSnapshot"   # импорт под TYPE_CHECKING (модуль снимка лёгкий, но не тянем менеджеры в события)
     source:   str = "yt-dlp"
+    content_key: str = ""          # ключ контента от провайдера (btih торрента) или ''
 
 @dataclass(frozen=True)
 class DownloadCancelledEvent:

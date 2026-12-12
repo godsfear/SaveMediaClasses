@@ -27,7 +27,7 @@ from typing import Generator, List, Optional
 
 from app_logging import get_logger
 from managers.models import DownloadRecord
-from managers.providers import content_hash
+from config import magnet_btih
 from events import (
     EventBus,
     DownloadStartedEvent,
@@ -190,7 +190,7 @@ class DownloadRepository:
                 "WHERE (content_hash IS NULL OR content_hash = '') AND url LIKE 'magnet:%'"
             ).fetchall()
             for task_id, url in rows:
-                ch = content_hash(url)
+                ch = magnet_btih(url)
                 if ch:
                     conn.execute("UPDATE downloads SET content_hash = ? WHERE task_id = ?",
                                  (ch, task_id))
@@ -227,7 +227,7 @@ class DownloadRepository:
                     "source":       e.source,
                     "started_at":   time.time(),
                     "params":       params_json,
-                    "content_hash": content_hash(snap.url),
+                    "content_hash": e.content_key or None,
                 })
         except Exception:
             self._log.exception("Failed to insert download record: %s", e.task_id)
@@ -326,16 +326,15 @@ class DownloadRepository:
         rows = self._fetch("SELECT * FROM downloads WHERE task_id = ?", [task_id])
         return rows[0] if rows else None
 
-    def find_completed(self, url: str) -> Optional[DownloadRecord]:
+    def find_completed(self, url: str, content_key: str = "") -> Optional[DownloadRecord]:
         """Самая свежая УСПЕШНО завершённая загрузка того же контента (для
         предупреждения о повторе). Незавершённые/ошибочные не считаются.
 
-        Для контента с хешем (magnet btih, .torrent infohash) ищем по
+        С ключом контента от провайдера (magnet btih, .torrent infohash) ищем по
         ИНДЕКСИРОВАННОЙ колонке content_hash — поэтому magnet и .torrent одного
         торрента распознаются как один контент. Иначе — точное совпадение URL."""
-        chash = content_hash(url)
-        if chash:
-            where, param = "content_hash = ?", chash
+        if content_key:
+            where, param = "content_hash = ?", content_key
         else:
             where, param = "url = ?", url
         rows = self._fetch(

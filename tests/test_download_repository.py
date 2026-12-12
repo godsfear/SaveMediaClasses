@@ -138,6 +138,16 @@ def test_history_filter_and_find_completed(repo, bus):
     assert repo.find_completed("https://b") is None   # failed не считается завершённой
 
 
+def test_content_key_from_event_finds_the_same_torrent_by_another_link(repo, bus):
+    """Ключ приносит событие; magnet и .torrent одного контента — повтор."""
+    snap = DownloadSnapshot.from_params("magnet:?xt=urn:btih:dead", {})
+    bus.emit(DownloadStartedEvent(task_id="m", snapshot=snap, source="aria2c",
+                                  content_key="dead"))
+    bus.emit(DownloadCompletedEvent(task_id="m", success=True, message=""))
+    assert repo.find_completed("C:/films/movie.torrent", "dead").task_id == "m"
+    assert repo.find_completed("C:/films/movie.torrent") is None   # без ключа — по ссылке
+
+
 # ── Поиск (SQLite с casefold) ─────────────────────────────────────────────────
 
 def _record(repo, bus, task_id, url, title=None, error=None, status_ok=True):

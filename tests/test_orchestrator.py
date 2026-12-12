@@ -54,6 +54,26 @@ def test_submit_duplicate_returns_prev_record():
     assert out.status == "duplicate" and out.prev is prev
 
 
+def test_duplicate_check_uses_the_providers_content_key():
+    db = FakeDB()
+    orch, _ = make_orch(db=db)
+    orch.submit("magnet:?xt=urn:btih:DEAD", "aria2c")
+    orch.submit("https://youtube.com/watch?v=x", "yt-dlp")
+    assert db.find_calls == [("magnet:?xt=urn:btih:DEAD", "dead"),
+                             ("https://youtube.com/watch?v=x", "")]
+
+
+def test_seed_without_a_seeding_provider_names_no_tool():
+    """Раздавать некому — исход no_seeder, а не «aria2c не найден»."""
+    from managers.models import DownloadRecord
+    from managers.providers import ProviderRegistry, YtDlpProvider
+    orch, _ = make_orch()
+    orch._providers = ProviderRegistry(None, classes=[YtDlpProvider])
+    rec = DownloadRecord(task_id="t1", url="magnet:?xt=urn:btih:a", source="aria2c",
+                         file_path="C:/x")
+    assert orch.seed(rec).status == "no_seeder"
+
+
 def test_start_anyway_skips_duplicate_check():
     dm = FakeDM()
     orch, _ = make_orch(dm=dm, db=FakeDB(completed=object()))
