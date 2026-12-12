@@ -28,10 +28,11 @@ def _parse_winget_table(output: str, package_id: str) -> str | None:
         folded = [token.casefold() for token in tokens]
         if expected not in folded:
             continue
-        index = folded.index(expected)
-        # После ID: installed, available, source.
-        if len(tokens) >= index + 4:
-            return tokens[index + 2]
+        # После ID: installed, available, source. Установленная версия бывает
+        # диапазоном («< 7.1») — знак отдельным токеном, его пропускаем.
+        rest = [t for t in tokens[folded.index(expected) + 1:] if t not in ("<", ">")]
+        if len(rest) >= 3:
+            return rest[1]
     return ""
 
 

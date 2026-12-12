@@ -106,6 +106,19 @@ FFmpeg GPL nightly          BtbN.FFmpeg.GPL.8.1  8.1.1   8.1.2     winget
     ) is None
 
 
+@pytest.mark.parametrize("installed", ["< 7.1", "> 7.1"])
+def test_winget_version_range_in_the_installed_column(installed):
+    """winget пишет «< 7.1», когда установленная версия известна неточно:
+    доступная — следующее поле, а не «7.1» (план 3, шаг 8.10)."""
+    output = f"""
+Name     Id           Version  Available Source
+------------------------------------------------
+FFmpeg   Gyan.FFmpeg  {installed}    7.1.1     winget
+"""
+    assert package_manager_for("winget").parse_available_version(
+        output, "Gyan.FFmpeg") == "7.1.1"
+
+
 def _ffmpeg_remote(status: int, body: str) -> str:
     async def run():
         transport = httpx.MockTransport(lambda _req: httpx.Response(status, text=body))
