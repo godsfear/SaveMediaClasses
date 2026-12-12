@@ -108,9 +108,10 @@ function Test-OwnPath([string]$Rel, [string[]]$KeepFiles, [string[]]$KeepDirs) {
     return -not ($KeepFiles | Where-Object { $Rel -like $_ })
 }
 
-function Clear-EmptyFolder([string]$Install, [string[]]$Removed) {
+function Clear-EmptyFolder([string]$Install, [string[]]$Removed, $Incoming) {
     # Папки, опустевшие после удаления по списку, — тоже прочь (и с одним
     # __pycache__): пустая папка в site-packages импортировалась бы как пакет.
+    # Папку, где есть файлы нового релиза (хоть в __pycache__), не трогаем.
     $dirs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($rel in $Removed) {
         $dir = [IO.Path]::GetDirectoryName($rel)
@@ -119,6 +120,8 @@ function Clear-EmptyFolder([string]$Install, [string[]]$Removed) {
     foreach ($rel in @($dirs | Sort-Object { $_.Length } -Descending)) {
         $full = [IO.Path]::Combine($Install, $rel)
         if (-not [IO.Directory]::Exists($full)) { continue }
+        $prefix = $rel.TrimEnd('\') + '\'
+        if (@($Incoming | Where-Object { $_.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }).Count) { continue }
         $rest = @(Get-ChildItem -LiteralPath $full -Force | Where-Object { $_.Name -ne '__pycache__' -or -not $_.PSIsContainer })
         if ($rest.Count -eq 0) {
             try { Remove-Item -LiteralPath $full -Recurse -Force } catch { Write-Output "cleanup failed: $rel" }
@@ -219,7 +222,7 @@ try {
         $rc = $LASTEXITCODE
         if ($rc -lt 8) {
             foreach ($rel in $removed) { [IO.File]::Delete([IO.Path]::Combine($installFull, $rel)) }
-            Clear-EmptyFolder -Install $installFull -Removed $removed
+            Clear-EmptyFolder -Install $installFull -Removed $removed -Incoming $incoming
         }
     } catch {
         $failure = ($_ | Out-String)

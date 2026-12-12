@@ -22,7 +22,9 @@ from dataclasses import replace
 from typing import Any, Callable
 
 from app_logging import get_logger
-from config import SEVERITY_TOKENS, TOOL_STATUS_TOKENS, Version, VersionState
+from config import (
+    SEVERITY_TOKENS, TOOL_STATUS_TOKENS, Version, VersionError, VersionState,
+)
 from events import (
     Msg, ToolRow, ToolsActionRequestedEvent, ToolsCheckedEvent, ToolsPanelState,
     ToolsPanelStateEvent, ToolsRestoredEvent,
@@ -159,10 +161,12 @@ class ToolsController:
             return
 
         needs = self._tools.needs_update
-        # Удалённая версия не получена (нет сети, лимит GitHub API) — «всё
+        # Удалённую версию не получить (нет сети, лимит GitHub API) — «всё
         # актуально» было бы неправдой: сказать, что проверить не удалось.
+        # UNKNOWN (ответ без версии) — не временный сбой: повторять проверку
+        # при каждом запуске незачем.
         unchecked = tuple(sorted(tool for tool, remote in self._tools.status.remote.items()
-                                 if not remote_is_known(remote)))
+                                 if remote is VersionError.REMOTE_ERROR))
         if unchecked:
             message = Msg.of("status_tools_unchecked", "warning", names=", ".join(unchecked))
         else:
@@ -175,7 +179,7 @@ class ToolsController:
         known = self._cache.tool_versions
         self._cache.tool_versions = {
             name: (replace(vs, latest=known[name].latest)
-                   if not remote_is_known(vs.latest) and name in known
+                   if vs.latest is VersionError.REMOTE_ERROR and name in known
                    and remote_is_known(known[name].latest) else vs)
             for name, vs in self._tools.status.versions.items()}
         self._cache.managed_overrides = self._tools.managed_overrides

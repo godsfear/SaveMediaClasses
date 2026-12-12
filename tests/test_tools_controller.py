@@ -226,3 +226,20 @@ def test_check_without_network_says_so_and_keeps_the_known_versions(remote):
     assert dict(panels[-1].message.params)["names"] == ", ".join(expected)
     assert [e.unchecked for e in checked] == [expected]
     assert svc.cache.tool_versions["yt-dlp"].latest == "2026.1.5"
+
+
+def test_remote_version_without_a_version_is_not_a_failed_check():
+    """UNKNOWN — ответ есть, но без версии (вывод winget не разобран, своя
+    ссылка): это не временный сбой сети — время проверки сдвигается, иначе
+    проверка шла бы при каждом запуске (ревью фазы 12)."""
+    from config import VersionError
+    from events import ToolsCheckedEvent
+    tools = FakeTools()
+    tools.status.versions = {"ffmpeg": VersionState(current="8.0", latest=VersionError.UNKNOWN)}
+    tools.status.remote = {"ffmpeg": VersionError.UNKNOWN}
+    ctrl, panels, svc = _controller(tools)
+    checked = []
+    svc.bus.on(ToolsCheckedEvent, checked.append)
+    asyncio.run(ctrl.check_tools())
+    assert [e.unchecked for e in checked] == [()]
+    assert panels[-1].message.key == "status_ok"

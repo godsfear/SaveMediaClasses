@@ -176,6 +176,23 @@ def test_update_removes_only_what_the_previous_release_shipped(tmp_path, monkeyp
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_folder_emptied_by_the_list_keeps_files_of_the_new_release(tmp_path, monkeypatch):
+    """Папка, в которой после удаления по списку остался только __pycache__,
+    не удаляется, если в нём файлы нового релиза (ревью фазы 12)."""
+    install, work, new = _prepare_trees(tmp_path)
+    (install / "pkg").mkdir()
+    (install / "pkg" / "a.py").write_bytes(b"old")
+    (new / "pkg" / "__pycache__").mkdir(parents=True)
+    (new / "pkg" / "__pycache__" / "x.pyc").write_bytes(b"new")
+    _file_list(install, ["SaveMedia.exe", "app/main.pyc", "pkg/a.py"])
+    _file_list(new, ["SaveMedia.exe", "app/main.pyc", "pkg/__pycache__/x.pyc"])
+    done, _marker, _ = _run_installer(tmp_path, monkeypatch, new, install, pid=999999)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert not (install / "pkg" / "a.py").exists()
+    assert (install / "pkg" / "__pycache__" / "x.pyc").read_bytes() == b"new"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
 @pytest.mark.parametrize("lists", ["no-old-list", "no-new-list"])
 def test_without_both_file_lists_nothing_is_removed(tmp_path, monkeypatch, lists):
     install, work, new = _prepare_trees(tmp_path)
@@ -234,6 +251,12 @@ def test_install_into_the_root_of_the_temp_drive(tmp_path, monkeypatch):
     """Корень диска, на котором и рабочая папка скрипта: «X:\\» не должен
     превратиться в «X:» (текущая папка диска) — R106."""
     import string
+    # Диск, оставленный прерванным прошлым прогоном (временная папка pytest), — снять.
+    listed = subprocess.run(["subst"], capture_output=True, text=True).stdout
+    for line in listed.splitlines():
+        drive, _, target = line.partition("=>")
+        if "pytest-of-" in target and target.strip().endswith("\\drive"):
+            subprocess.run(["subst", drive.strip()[:2], "/D"], check=False)
     letter = next((f"{c}:" for c in reversed(string.ascii_uppercase[3:])
                    if not os.path.exists(f"{c}:\\")), None)
     if letter is None:

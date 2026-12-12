@@ -14,7 +14,6 @@ import os
 import socket
 import subprocess
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -93,15 +92,20 @@ class Swarm:
         self.announce = f"http://127.0.0.1:{self.tracker_port}/announce"
         self._server = None
         self._seeder = None
+        self._seeder_announced = threading.Event()
 
     def __enter__(self) -> "Swarm":
         peer = socket.inet_aton("127.0.0.1") + self.seed_port.to_bytes(2, "big")
+        seed_port, announced = self.seed_port, self._seeder_announced
 
         class Tracker(http.server.BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
+                # Анонс сидера (его порт) — он проверил хеши и готов раздавать.
+                if f"port={seed_port}" in self.path:
+                    announced.set()
                 body = bencode({"interval": 5, "peers": peer})
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
@@ -118,7 +122,9 @@ class Swarm:
              "--seed-ratio=0.0", "--check-integrity=true", "--summary-interval=0",
              "-d", content_dir, torrent.path],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(1.5)        # проверка хешей и анонс трекеру
+        # Ждать анонса трекеру (проверка хешей, старт), а не фиксированную паузу.
+        if not self._seeder_announced.wait(30):
+            raise RuntimeError("сидер aria2c не анонсировался трекеру за 30 с")
 
     def __exit__(self, *exc) -> None:
         if self._seeder is not None:
