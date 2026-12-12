@@ -36,7 +36,7 @@ from config import safe_str
 from managers.infra.checksum import ChecksumError, expected_sha256, verify_sha256
 from managers.infra.github import Release, latest_release
 from managers.infra.http import stream_to_file
-from managers.infra.process import without_embedded_python
+from managers.infra.process import powershell_exe, without_embedded_python
 from managers.tool_specs import STATUS_OUTDATED, _version_key, classify_version
 
 RELEASES_API = "https://api.github.com/repos/godsfear/SaveMediaClasses/releases/latest"
@@ -320,7 +320,7 @@ def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: 
     }.items()})
     # Код читается из файла внутри -Command: политика выполнения (в т.ч. заданная
     # групповой политикой) действует на -File, но не на scriptblock.
-    argv = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+    argv = [powershell_exe(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
             "-Command",
             f"& ([scriptblock]::Create([IO.File]::ReadAllText($env:{_ENV_PREFIX}SCRIPT)))"]
     return InstallLaunch(argv, env, str(temp), started)

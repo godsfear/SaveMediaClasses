@@ -195,6 +195,16 @@ async def run_process(cmd: Sequence[str], *, timeout: float,
     return ProcessResult(proc.returncode, output or b"", False)
 
 
+def system_exe(*parts: str) -> str:
+    """Системная программа Windows по полному пути (%SystemRoot%\\System32\\…):
+    не из PATH и не из текущей папки, где её могли подменить."""
+    return os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", *parts)
+
+
+def powershell_exe() -> str:
+    return system_exe("WindowsPowerShell", "v1.0", "powershell.exe")
+
+
 def request_kill_tree(pid: int) -> bool:
     """Начать убийство дерева процессов, НЕ дожидаясь (для синхронных
     обработчиков UI: пауза/отмена не должны блокировать цикл событий).
@@ -202,7 +212,7 @@ def request_kill_tree(pid: int) -> bool:
     нужен запасной путь."""
     try:
         if os.name == "nt":
-            subprocess.Popen(["taskkill", "/F", "/T", "/PID", str(pid)],
+            subprocess.Popen([system_exe("taskkill.exe"), "/F", "/T", "/PID", str(pid)],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              stdin=subprocess.DEVNULL, **platform_kwargs())
         else:

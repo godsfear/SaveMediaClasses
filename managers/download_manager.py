@@ -264,6 +264,15 @@ class DownloadManager:
         # Раздача слот не берёт (см. active_count).
         slot = contextlib.nullcontext() if task.seed else self._slot()
         async with task._lock, slot:
+            # Папка загрузки — в потоке (сетевой диск не замораживает окно) и до
+            # проверок ниже: пауза, отмена и закрытие за это время учтены ими.
+            if task.snapshot.download_path:
+                try:
+                    await asyncio.to_thread(os.makedirs, task.snapshot.download_path,
+                                            exist_ok=True)
+                except Exception:
+                    self._log.exception("Failed to create download directory: %s",
+                                        task.snapshot.download_path)
             if attempt != task.attempt or self._active.get(task.task_id) is not task:
                 return   # устаревшая попытка или задача уже финализирована
             if task.cancelled:
@@ -286,12 +295,6 @@ class DownloadManager:
         provider = task.provider
         snap     = task.snapshot
         tool_log = get_logger(provider.SOURCE_NAME)   # вывод инструмента — в его лог
-
-        if snap.download_path:
-            try:
-                os.makedirs(snap.download_path, exist_ok=True)
-            except Exception:
-                self._log.exception("Failed to create download directory: %s", snap.download_path)
 
         returncode = 0
         job: Attempt | None = None    # попытка провайдера: argv и её состояние

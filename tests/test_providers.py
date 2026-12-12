@@ -942,3 +942,51 @@ def test_ytdlp_success_removes_nested_empty_temp_folders(tmp_path, paths):
     os.makedirs(os.path.join(job.temp_dir, "Youtube", "PL"))
     p._remove_empty_temp(job.temp_dir)
     assert not (tmp_path / ".part").exists()
+
+
+# ── Цикл событий не ждёт диск и сеть (план 4, шаг 11.3) ───────────────────────
+
+def test_aria2_moves_the_result_off_the_event_loop(paths, tmp_path, monkeypatch):
+    """Перенос из .part (сетевая папка, гигабайты между дисками) — в потоке."""
+    import threading
+    threads = []
+    monkeypatch.setattr(Aria2cProvider, "_move_to_final",
+                        staticmethod(lambda job: threads.append(threading.current_thread())))
+    monkeypatch.setattr(providers_module.os, "makedirs",
+                        lambda *a, **k: threads.append(threading.current_thread()))
+    _fake_spawn(monkeypatch, b"")
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("https://ex.com/f.zip", download_path=str(tmp_path)))
+    asyncio.run(p.run(job, lambda line: None, lambda rc: None))
+    assert len(threads) == 2 and threading.main_thread() not in threads
+
+
+def test_metadata_survives_a_proxy_the_thumbnail_client_cannot_use(paths, monkeypatch):
+    """socks4-прокси: httpx его не знает — превью нет, но метаданные (название,
+    плейлист) уже получены и возвращаются (R60)."""
+    async def fake_run(*args, **kwargs):
+        return SimpleNamespace(ok=True, output=b'{"title": "T", "thumbnail": "https://i/x.jpg"}')
+
+    monkeypatch.setattr(providers_module, "run_process", fake_run)
+    s = snap("https://youtu.be/x", proxy_enabled=True, proxy_address="socks4://127.0.0.1:1080")
+    raw, meta = asyncio.run(YtDlpProvider(paths, FakeResolver()).fetch_thumbnail("yt-dlp.exe", s))
+    assert raw == b"" and meta["title"] == "T"
+
+
+def test_system_programs_are_started_by_full_path(monkeypatch, tmp_path):
+    """taskkill и powershell — из %SystemRoot%\\System32, не из PATH и не из
+    текущей папки (R64)."""
+    import subprocess
+    from managers import app_updater, notifiers
+    from managers.infra import process
+    root = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **k: started.append(argv[0]))
+    monkeypatch.setattr(process.os, "name", "nt")
+    process.request_kill_tree(1234)
+    assert started == [os.path.join(root, "taskkill.exe")]
+    powershell = os.path.join(root, "WindowsPowerShell", "v1.0", "powershell.exe")
+    assert notifiers.toast_process("<toast/>")[0][0] == powershell
+    release = app_updater.DownloadedRelease(tmp_path, tmp_path / "app")
+    launch = app_updater.prepare_install(release, tmp_path / "install", tmp_path / "m.txt")
+    assert launch.argv[0] == powershell

@@ -1,6 +1,7 @@
 """Тесты DownloadManager: слоты параллельности и жизненный цикл попыток."""
 
 import asyncio
+import os
 from dataclasses import replace
 
 import pytest
@@ -559,5 +560,55 @@ def test_progress_after_resume_is_reported_even_if_it_did_not_move():
         assert [e.pct for e in progress] == [0.45, 0.45]
         provider.release.set()
         await _tick()
+
+    asyncio.run(scenario())
+
+
+def test_attempt_creates_the_download_folder_off_the_event_loop(monkeypatch, tmp_path):
+    """Папка загрузки на сетевом диске: makedirs не замораживает окно
+    (план 4, шаг 11.3; R65)."""
+    import threading
+    import managers.download_manager as dm_module
+    threads = []
+    real = os.makedirs
+    monkeypatch.setattr(dm_module.os, "makedirs",
+                        lambda *a, **k: threads.append(threading.current_thread()) or real(*a, **k))
+
+    async def scenario():
+        provider = FakeProvider()
+        dm = make_live_dm({"fake": provider}, EventBus())
+        dm.add(DownloadSnapshot.from_params("https://ex.com/f.zip",
+                                            {"download_path": str(tmp_path / "dl")}))
+        await _tick()
+        provider.release.set()
+        await _tick()
+
+    asyncio.run(scenario())
+    assert threads and threading.main_thread() not in threads
+
+
+@pytest.mark.parametrize("action", ["pause", "cancel"])
+def test_pause_or_cancel_while_the_folder_is_created_starts_no_process(monkeypatch, tmp_path,
+                                                                        action):
+    """Пауза или отмена, пока создаётся папка загрузки (теперь в потоке),
+    учитываются: процесс не запускается, отмена финализируется."""
+    import threading
+    import managers.download_manager as dm_module
+    gate = threading.Event()
+    monkeypatch.setattr(dm_module.os, "makedirs", lambda *a, **k: gate.wait(2))
+
+    async def scenario():
+        bus, cancelled = EventBus(), []
+        bus.on(DownloadCancelledEvent, cancelled.append)
+        provider = FakeProvider()
+        dm = make_live_dm({"fake": provider}, bus)
+        task_id = dm.add(DownloadSnapshot.from_params("https://ex.com/f.zip",
+                                                      {"download_path": str(tmp_path)}))
+        await _tick()
+        getattr(dm, action)(task_id)
+        gate.set()
+        await _tick()
+        assert provider.runs == 0
+        assert len(cancelled) == (action == "cancel")
 
     asyncio.run(scenario())

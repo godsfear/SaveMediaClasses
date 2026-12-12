@@ -302,6 +302,10 @@ class SubprocessProvider(DownloadProvider):
         # Отмена, пришедшая пока процесс ещё создаётся (_proc пуст), — см. run().
         self._cancel_requested = False
 
+    async def _prepare(self, attempt: Attempt) -> None:
+        """Подготовка перед запуском процесса (папки и т.п.); отмена за это
+        время учитывается сразу после запуска."""
+
     def cancel(self) -> None:
         self._cancel_requested = True
         if not self._proc or self._proc.returncode is not None:
@@ -318,9 +322,11 @@ class SubprocessProvider(DownloadProvider):
                   on_line: Callable[[str], None],
                   on_finish: Callable[[int], None]) -> None:
         self._cancel_requested = False
+        await self._prepare(attempt)
         self._proc = await spawn(attempt.argv, env=self._resolver.process_env())
         if self._cancel_requested:
-            # pause/cancel пришли во время создания процесса, когда _proc был пуст.
+            # pause/cancel пришли во время подготовки или создания процесса,
+            # когда _proc был пуст.
             self.cancel()
 
         # Делим поток и по \n, и по \r: aria2c обновляет строку прогресса возвратом
@@ -662,10 +668,15 @@ class YtDlpProvider(SubprocessProvider):
             # Добавляем признак плейлиста по URL — _type из --no-playlist не несёт этой инфы
             if is_playlist_url(url):
                 data["_is_playlist"] = True
+        except Exception:
+            get_logger(self.SOURCE_NAME).warning("Failed to fetch thumbnail metadata", exc_info=True)
+            return b"", {}
 
-            if not thumb_url:
-                return b"", data
-
+        if not thumb_url:
+            return b"", data
+        # Превью — отдельно: прокси, которого не знает httpx (socks4), или
+        # странная ссылка не отменяют уже полученные метаданные.
+        try:
             timeout = httpx.Timeout(connect=connect_timeout, read=read_timeout,
                                     write=5.0, pool=5.0)
             async with httpx.AsyncClient(
@@ -674,12 +685,10 @@ class YtDlpProvider(SubprocessProvider):
                 headers={"User-Agent": "Mozilla/5.0"},
                 follow_redirects=True,
             ) as client:
-                raw = await fetch_image(client, thumb_url)
-            return raw, data
-
+                return await fetch_image(client, thumb_url), data
         except Exception:
-            get_logger(self.SOURCE_NAME).warning("Failed to fetch thumbnail metadata", exc_info=True)
-            return b"", {}
+            get_logger(self.SOURCE_NAME).info("Thumbnail not loaded: %s", thumb_url, exc_info=True)
+            return b"", data
 
 
 THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024   # превью больше — не превью
@@ -882,24 +891,26 @@ class Aria2cProvider(SubprocessProvider):
         """Запуск aria2c во временную папку + перенос результата по успеху.
 
         Перехватываем код возврата базового run(): при rc==0 переносим
-        содержимое .part/<id> в папку загрузки; провал переноса → код ошибки.
+        содержимое .part/<id> в папку загрузки (в потоке: гигабайты между
+        дисками, сетевая папка); провал переноса → код ошибки.
         """
-        if attempt.temp_dir:
-            os.makedirs(attempt.temp_dir, exist_ok=True)
-
         captured: dict[str, int] = {}
         await super().run(attempt, on_line, lambda rc: captured.__setitem__("rc", rc))
         rc = captured.get("rc", 1)
 
         if rc == 0 and attempt.temp_dir and attempt.temp_dir != attempt.final_dir:
             try:
-                self._move_to_final(attempt)
+                await asyncio.to_thread(self._move_to_final, attempt)
             except Exception:
                 get_logger(self.SOURCE_NAME).exception("Failed to move from .part to download dir")
                 on_finish(1)
                 return
 
         on_finish(rc)
+
+    async def _prepare(self, attempt: Attempt) -> None:
+        if attempt.temp_dir:
+            await asyncio.to_thread(os.makedirs, attempt.temp_dir, exist_ok=True)
 
     @staticmethod
     def _move_to_final(attempt: Attempt) -> None:

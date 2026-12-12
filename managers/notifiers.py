@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape as xml_escape
 
 from app_logging import get_logger
+from managers.infra.process import powershell_exe
 
 if TYPE_CHECKING:
     from paths import AppPaths
@@ -102,7 +103,7 @@ def encode_ps(script: str) -> str:
 
 def toast_process(toast_xml: str) -> tuple[list[str], dict[str, str]]:
     """argv и окружение процесса PowerShell, показывающего тост."""
-    argv = ["powershell", "-NoProfile", "-NonInteractive",
+    argv = [powershell_exe(), "-NoProfile", "-NonInteractive",
             "-EncodedCommand", encode_ps(PS_SHOW_TOAST)]
     env = {**os.environ, TOAST_XML_ENV: toast_xml}
     return argv, env
