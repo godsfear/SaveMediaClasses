@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from managers.app_updater import (
-    ASSET_NAME, EXE_NAME, build_install_script, can_self_update, extract_app,
+    ASSET_NAME, EXE_NAME, can_self_update, extract_app,
     is_newer, parse_release,
 )
 
