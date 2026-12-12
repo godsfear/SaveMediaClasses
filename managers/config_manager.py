@@ -15,7 +15,7 @@ import shutil
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Protocol
 
 from app_logging import get_logger
 from config import (
@@ -24,7 +24,6 @@ from config import (
     MAX_PARALLEL_CEILING, _LEGACY_YT_DLP_ARGS, _LEGACY_ARIA2_ARGS, _LEGACY_ARIA2_SEED_ARGS,
     safe_str, safe_int, safe_float, safe_bool, normalize_proxy, dict_diff,
 )
-from i18n import Locale
 from state import AppState, RuntimeCache
 
 CONFIG_SCHEMA = 2
@@ -117,18 +116,30 @@ def settings_from_dict(cfg: Dict[str, Any], defaults: AppState) -> Dict[str, Any
             else getattr(defaults, key) for key, read in _SETTINGS.items()}
 
 
+class Languages(Protocol):
+    """Каталог языков интерфейса (в приложении — i18n.Locale)."""
+
+    def default_language(self) -> str:
+        """Язык «из коробки» (в приложении — язык ОС)."""
+        ...
+
+    def resolve_language(self, code: str) -> str:
+        """Сохранённый код → доступный язык."""
+        ...
+
+
 class ConfigManager:
 
     def __init__(self, config_file: str, cache_file: str | None = None,
                  tool_defaults: Callable[[], Dict[str, ToolConfig]] | None = None,
-                 default_language: Callable[[], str] | None = None) -> None:
+                 *, languages: Languages) -> None:
         """tool_defaults — дефолтные конфиги инструментов (реестр); по умолчанию
-        реестр приложения, тесты могут подставить свой. default_language — язык
-        «из коробки» (в приложении — язык ОС); по умолчанию — Locale.default_language."""
+        реестр приложения, тесты могут подставить свой. languages — каталог
+        языков: менеджер не знает про файлы локалей (managers ↛ i18n)."""
         self.config_file = config_file
         self.cache_file = cache_file or str(Path(config_file).with_name("cache.json"))
         self._tool_defaults = tool_defaults or _registry_tool_defaults
-        self._default_language = default_language or Locale.default_language
+        self._languages = languages
         self._log = get_logger("app")
         # Кэш из конфига схемы 1 (до появления cache.json) — забирает load_cache.
         self._legacy_cache: RuntimeCache | None = None
@@ -146,7 +157,7 @@ class ConfigManager:
 
     def defaults(self) -> AppState:
         """Настройки «из коробки» — с дефолтами инструментов из реестра."""
-        return AppState(tools=self._tool_defaults(), language=self._default_language())
+        return AppState(tools=self._tool_defaults(), language=self._languages.default_language())
 
     def load(self) -> AppState:
         """Читает config.json и возвращает заполненный AppState.
@@ -222,7 +233,8 @@ class ConfigManager:
             theme_light  = theme_light,
             saved_themes = saved_themes,
             window   = WindowConfig.from_dict(raw.get("window", {})),
-            language = Locale.resolve_language(raw.get("language") or defaults.language),
+            language = self._languages.resolve_language(
+                safe_str(raw.get("language")) or defaults.language),
             timeouts = TimeoutsConfig.from_dict(raw.get("timeouts", {})),
         )
 

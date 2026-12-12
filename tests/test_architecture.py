@@ -85,11 +85,11 @@ def test_checker_catches_violations():
 
 
 def test_managers_do_not_translate():
-    """Перевод — при отрисовке: managers передают ключи (Msg), а не текст.
-    Исключение — config_manager (выбор языка), до шага 9.4."""
+    """Перевод — при отрисовке: managers передают ключи (Msg), а не текст;
+    каталог языков ConfigManager получает снаружи (план 3, шаг 9.4)."""
     problems = [
         f"{path.relative_to(ROOT)}:{line} imports {module}"
-        for path in _modules("managers") if path.name != "config_manager.py"
+        for path in _modules("managers")
         for line, module in _imports(ast.parse(path.read_text(encoding="utf-8")))
         if _violates(module, ("i18n",))
     ]

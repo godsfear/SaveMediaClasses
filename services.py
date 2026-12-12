@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from events import EventBus
+from i18n import Locale
 from managers.config_manager import ConfigManager
 from managers.download_manager import DownloadManager
 from managers.app_activity import AppActivity
@@ -91,7 +92,8 @@ class Services:
         bus        = EventBus()
         # Дефолты инструментов — из реестра (слой state реестра не знает).
         from managers.tool_registry import default_tools_config
-        config_mgr = ConfigManager(paths.config_file, paths.cache_file, default_tools_config)
+        config_mgr = ConfigManager(paths.config_file, paths.cache_file, default_tools_config,
+                                   languages=Locale)
         state      = config_mgr.load()
         cache      = config_mgr.load_cache()
         tool_resolver = ToolResolver(paths, state.tooling.detectors)

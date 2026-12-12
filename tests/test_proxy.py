@@ -7,6 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from i18n import Locale
+
 from config import normalize_proxy
 from events import EventBus, ResumeDownloadEvent, StatusMessageEvent, ToolsPanelStateEvent
 from managers.models import DownloadRecord
@@ -58,7 +60,7 @@ def _load(tmp_path, proxy_address, enabled=True):
     cfg.write_text(
         '{"settings": {"proxy_enabled": %s, "proxy_address": "%s"}}'
         % ("true" if enabled else "false", proxy_address), encoding="utf-8")
-    mgr = ConfigManager(cfg)
+    mgr = ConfigManager(cfg, languages=Locale)
     return mgr, mgr.load()
 
 
@@ -237,7 +239,7 @@ def test_cleared_proxy_address_survives_restart(tmp_path):
     """Пустой адрес — выбор пользователя (прокси выключен), а не «нет значения»:
     раньше после перезапуска он превращался в socks5://127.0.0.1:1080, и кнопка
     на панели включала прокси на адрес, который пользователь удалил."""
-    mgr = ConfigManager(tmp_path / "config.json")
+    mgr = ConfigManager(tmp_path / "config.json", languages=Locale)
     state = mgr.defaults()
     state.proxy_address = ""
     mgr.save(state)
@@ -246,7 +248,7 @@ def test_cleared_proxy_address_survives_restart(tmp_path):
 
 
 def test_enabled_proxy_without_address_is_switched_off_with_notice(tmp_path):
-    mgr = ConfigManager(tmp_path / "config.json")
+    mgr = ConfigManager(tmp_path / "config.json", languages=Locale)
     (tmp_path / "config.json").write_text(json.dumps(
         {"schema": 2, "settings": {"proxy_enabled": True, "proxy_address": ""}}),
         encoding="utf-8")

@@ -10,6 +10,7 @@ from config import (
     DEFAULT_FFMPEG_DOWNLOAD_URL, CommandSpec, NamedTheme, ThemeConfig, VersionState,
     WindowConfig,
 )
+from i18n import Locale
 from managers.config_manager import ConfigManager
 from state import RuntimeCache
 
@@ -18,7 +19,7 @@ from state import RuntimeCache
 def mgr(tmp_path):
     # Path, как в приложении (AppPaths.config_file): со строкой тесты пропустили
     # TypeError в save(), и настройки не сохранялись.
-    return ConfigManager(tmp_path / "config.json")
+    return ConfigManager(tmp_path / "config.json", languages=Locale)
 
 
 def test_load_missing_file_returns_defaults(mgr):
@@ -87,7 +88,7 @@ def test_unchanged_defaults_follow_new_release(tmp_path):
     """Не переопределённое пользователем обновляется вместе с релизом: в
     config.json его нет, при загрузке берётся дефолт ТЕКУЩЕГО кода."""
     from managers.tool_registry import default_tools_config
-    old = ConfigManager(tmp_path / "config.json", tool_defaults=default_tools_config)
+    old = ConfigManager(tmp_path / "config.json", tool_defaults=default_tools_config, languages=Locale)
     state = old.defaults()
     state.download_tool = "aria2c"
     old.save(state)
@@ -97,7 +98,7 @@ def test_unchanged_defaults_follow_new_release(tmp_path):
         tools["ffmpeg"].download_url = "https://new.default/ffmpeg.zip"
         return tools
 
-    new = ConfigManager(tmp_path / "config.json", tool_defaults=new_release_defaults)
+    new = ConfigManager(tmp_path / "config.json", tool_defaults=new_release_defaults, languages=Locale)
     restored = new.load()
     assert restored.ffmpeg.download_url == "https://new.default/ffmpeg.zip"
     assert restored.download_tool == "aria2c"
@@ -522,10 +523,17 @@ def test_legacy_ytdlp_args_are_dropped_only_by_schema_1_migration(mgr):
     assert _ytdlp_args(mgr.load()) == _LEGACY_YT_DLP_ARGS
 
 
-def test_default_language_is_injected(tmp_path):
-    mgr = ConfigManager(tmp_path / "config.json", default_language=lambda: "ru")
+def test_languages_are_injected(tmp_path):
+    """Язык «из коробки» и разбор сохранённого кода — у внедрённого каталога
+    языков (в приложении — Locale), без глобального состояния."""
+    from types import SimpleNamespace
+    languages = SimpleNamespace(default_language=lambda: "ru",
+                                resolve_language=lambda code: {"ua": "uk"}.get(code, code))
+    mgr = ConfigManager(tmp_path / "config.json", languages=languages)
     assert mgr.defaults().language == "ru"
     assert mgr.load().language == "ru"                    # файла нет — язык ОС
+    _write(mgr, {"schema": 2, "language": "ua"})
+    assert mgr.load().language == "uk"
 
 
 def test_app_state_does_not_need_configured_locale(monkeypatch):

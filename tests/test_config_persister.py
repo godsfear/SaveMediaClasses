@@ -2,6 +2,7 @@
 
 import asyncio
 
+from i18n import Locale
 from managers.config_persister import ConfigPersister
 
 # Запас на дрожание цикла на CI (таймер Windows ~15,6 мс): между правками
@@ -59,7 +60,7 @@ def _wired(tmp_path, monkeypatch=None):
     from managers.config_persister import wire_persistence
     from state import RuntimeCache
     bus, failures, tasks = EventBus(), [], []
-    mgr = ConfigManager(tmp_path / "config.json")
+    mgr = ConfigManager(tmp_path / "config.json", languages=Locale)
     state = mgr.load()
     wire_persistence(bus, mgr, state, RuntimeCache(),
                      task_runner=lambda fn: tasks.append(fn), delay=0,
