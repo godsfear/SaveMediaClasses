@@ -35,6 +35,7 @@ class FakeDM:
     def drop(self, task_id):
         self._paused.discard(task_id)
         self.dropped.append(task_id)
+        return True
 
     def active_temp_dirs(self):
         return set()

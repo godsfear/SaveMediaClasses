@@ -20,7 +20,9 @@ def _norm(name: str) -> str:
 
 
 def locked(requirements: Path) -> dict[str, tuple[str, bool]]:
-    """{имя: (версия, нужен_ли_в_этом_окружении)} из `uv export`."""
+    """{имя: (версия, нужен_ли_в_этом_окружении)} из `uv export`. Маркеры
+    вычисляются для ТЕКУЩЕГО интерпретатора: в CI это Python из
+    .python-version (uv run), тот же, что упаковывает flet build."""
     result = {}
     for line in requirements.read_text(encoding="utf-8").splitlines():
         line = line.strip()

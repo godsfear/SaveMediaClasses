@@ -428,3 +428,44 @@ def test_cancel_while_new_attempt_waits_for_old_one_never_starts_process():
         assert dm.active_count == 0
 
     asyncio.run(scenario())
+
+
+def test_output_after_pause_is_still_logged_for_diagnostics():
+    """Строки умирающего после паузы процесса попадают в хвост (диагностика),
+    но не порождают событий UI."""
+    async def scenario():
+        bus = EventBus()
+        events = _collect(bus, DownloadCancelledEvent, DownloadCompletedEvent)
+        provider = FakeProvider()
+        provider.rc = 1
+        provider.lines = ["ERROR: interrupted by user"]
+        dm = make_live_dm({"fake": provider}, bus)
+
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)
+        provider.release.set()
+        await _tick()
+        task = dm._active[task_id]
+        assert list(task._tail) == ["ERROR: interrupted by user"]
+        assert events == [] and dm.is_paused(task_id)
+
+    asyncio.run(scenario())
+
+
+def test_paused_task_is_not_parked_while_its_process_is_still_exiting():
+    async def scenario():
+        bus = EventBus()
+        provider = FakeProvider()
+        provider.rc = 1
+        dm = make_live_dm({"fake": provider}, bus)
+
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)                   # процесс ещё не вышел
+        assert dm.drop(task_id) is False and dm.is_paused(task_id)
+        provider.release.set()
+        await _tick()
+        assert dm.drop(task_id) is True and not dm.is_active_url(_snap().url)
+
+    asyncio.run(scenario())

@@ -242,13 +242,15 @@ class DownloadManager:
         task = self._active.get(task_id)
         return bool(task and task.paused and not task.cancelled)
 
-    def drop(self, task_id: str) -> None:
+    def drop(self, task_id: str) -> bool:
         """Выгрузить ПАУЗНУЮ задачу из активных — она «припаркована» в истории
-        (статус incomplete) и будет возобновлена реконструкцией. Процесс уже убит,
-        partial в .part цел. Активные/качающиеся задачи не трогаем."""
+        (статус incomplete) и будет возобновлена реконструкцией. Только после
+        выхода процесса: он мог ещё успеть завершиться успешно (итог тогда за
+        _run). True — выгрузили."""
         task = self._active.get(task_id)
-        if task and task.paused:
-            self._finish(task)   # снимает из _active
+        if task and task.paused and not task.live:
+            return self._finish(task)
+        return False
 
     # ── Внутренняя логика ─────────────────────────────────────────────────────
 
@@ -293,12 +295,11 @@ class DownloadManager:
             # Провайдер собирает своё (итоговый путь и т.п.) до конца: процесс
             # мог успеть завершиться успешно и после паузы/отмены.
             provider.observe_line(line)
-            if task.cancelled or task.paused:
-                return   # события UI — только у идущей загрузки
             pct = provider.parse_progress(line)
             if pct is None:
                 # При раздаче инструмент сыплет строки-сводки (~1/с) — их
-                # логируем редко; остальное (ошибки/notice) — как обычно.
+                # логируем редко; остальное (ошибки/notice) — как обычно,
+                # в том числе после паузы/отмены (почему процесс завершился).
                 if task.seed and provider.is_readout(line):
                     now = time.monotonic()
                     if now - task._last_seed_log < SEED_LOG_INTERVAL_SECONDS:
@@ -306,6 +307,8 @@ class DownloadManager:
                     task._last_seed_log = now
                 task._tail.append(line)   # хвост для диагностики при сбое
                 tool_log.info(line)
+            if task.cancelled or task.paused:
+                return   # события UI — только у идущей загрузки
             # abs(): прогресс может и убывать (новый файл/поток у yt-dlp,
             # смена фазы у торрента) — иначе бар застревает на прежнем максимуме.
             if pct is not None and abs(pct - task._last_pct) >= 0.01:
@@ -329,6 +332,10 @@ class DownloadManager:
             if attempt != task.attempt:
                 return
             self._log.exception("Download process failed: %s", snap.url)
+            if task.cancelled and not task.seed:
+                # Сбой процесса после отмены — это отмена, а не ошибка загрузки.
+                self._finalize(task, DownloadCancelledEvent(task_id=task.task_id))
+                return
             if task.seed:
                 # Сбой раздачи не ошибка контента — запись остаётся завершённой.
                 self._finalize(task, SeedStoppedEvent(task_id=task.task_id,

@@ -261,8 +261,8 @@ class DownloadOrchestrator:
         if self._pause_gen.get(task_id) != gen:     # с тех пор была новая пауза
             return
         self._pause_gen.pop(task_id, None)
-        if self._dm.is_paused(task_id):     # не возобновили за это время
-            self._dm.drop(task_id)
+        # Не возобновили за это время и процесс вышел — карточка уходит в историю.
+        if self._dm.is_paused(task_id) and self._dm.drop(task_id):
             self._bus.emit(DownloadParkedEvent(task_id))
 
     def has_running_processes(self) -> bool:

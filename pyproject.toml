@@ -53,12 +53,16 @@ hide_window_on_start = true
 # Не код / рантайм-мусор — не пакуем в сборку.
 # ВНИМАНИЕ: locale/ и config/ НЕ исключать — это нужные данные/код приложения.
 # tools/ — бинарники (ffmpeg/yt-dlp), приложение качает их при первом запуске.
+# Только ТОЧНЫЕ относительные пути: serious_python сравнивает их как есть
+# (package_command.dart, excludeList.contains) — маски вида config.json* не работают.
 exclude = [
     ".claude",
     ".git",
+    ".github",
     ".gitignore",
     ".idea",
     ".pytest_cache",
+    ".ruff_cache",
     ".venv",
     "venv",
     "graphify-out",
@@ -66,24 +70,27 @@ exclude = [
     "tests",
     "images",
     "tools",
-    # Данные пользователя (локальная сборка из рабочей папки не должна их упаковать).
-    "config.json*",
+    "docs",
+    "uv.lock",
+    "readme.md",
+    "__pycache__",
+    ".flet",
+    "SaveMedia.png",
+    "SaveMedia.ico",
+    # Данные пользователя: локальная сборка из рабочей папки не должна их упаковать.
+    "config.json",
+    "config.json.v1.bak",
+    "config.json.tmp",
     "cache.json",
+    "cache.json.tmp",
     "update_failed.json",
     "savemedia.db",
     "savemedia.db-wal",
     "savemedia.db-shm",
     "savemedia.log",
-    "savemedia.log.*",
-    "SaveMedia-update*.log",
-    "docs",
-    "uv.lock",
-    "readme.md",
-    "__pycache__",
-    "**/__pycache__",
-    ".flet",
-    "SaveMedia.png",
-    "SaveMedia.ico",
+    "savemedia.log.1",
+    "savemedia.log.2",
+    "savemedia.log.3",
 ]
 
 # Шаблон flet 0.86.5 прибивает jni 1.0.0, а новые jni_flutter (>=1.0.4+1) и
