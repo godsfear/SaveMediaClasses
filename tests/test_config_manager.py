@@ -868,3 +868,23 @@ def test_cookie_browser_unknown_to_this_release_is_kept(mgr):
     state = mgr.load()
     assert state.tools["yt-dlp"].parameters.cookies.browser == "arc"
     assert not [i for i in mgr.load_issues if i.kind == "cookies_browser_unsupported"]
+
+
+# ── Папка загрузки — не корень профиля (план 6, шаг 15.4) ─────────────────────
+
+def test_profile_root_download_folder_falls_back_to_the_default(mgr, monkeypatch, tmp_path):
+    """R143: папка загрузки — корень профиля (старый выбор, ручная правка):
+    папка по умолчанию и сообщение; подпапка профиля — разрешена."""
+    home = tmp_path / "Users" / "me"
+    (home / "Videos").mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    _write(mgr, {"schema": 2, "settings": {"download_path": str(home).upper() + "\\"}})
+    state = mgr.load()
+    assert state.download_path == mgr.defaults().download_path
+    [issue] = [i for i in mgr.load_issues if i.kind == "download_dir_profile_root"]
+    assert issue.detail.rstrip("\\").lower() == str(home).lower()
+    assert Locale.load("ru").fmt("config_download_dir_profile_root", detail=issue.detail)
+    _write(mgr, {"schema": 2, "settings": {"download_path": str(home / "Videos")}})
+    assert mgr.load().download_path == str(home / "Videos")
+    assert not [i for i in mgr.load_issues if i.kind == "download_dir_profile_root"]

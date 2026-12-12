@@ -26,10 +26,15 @@ APP_NAME = "savemediaclasses"
 def known_downloads_dir() -> str:
     """Папка «Загрузки» пользователя: на Windows — путь известной папки
     FOLDERID_Downloads (её переносят на другой диск через «Свойства →
-    Расположение»), иначе или при сбое — %USERPROFILE%\\Downloads."""
+    Расположение»), иначе, при сбое или если она указывает на сам корень
+    профиля (R143), — %USERPROFILE%\\Downloads."""
     fallback = os.path.join(os.path.expanduser("~"), "Downloads")
-    if os.name != "nt":
-        return fallback
+    path = _known_downloads_folder() if os.name == "nt" else ""
+    return path if path and not is_profile_root(path) else fallback
+
+
+def _known_downloads_folder() -> str:
+    """Путь FOLDERID_Downloads ('' — не удалось)."""
     try:
         import ctypes
         import uuid
@@ -38,13 +43,23 @@ def known_downloads_dir() -> str:
         path = ctypes.c_wchar_p()
         if ctypes.windll.shell32.SHGetKnownFolderPath(folder_id, 0, None,
                                                       ctypes.byref(path)) != 0:
-            return fallback
+            return ""
         try:
-            return path.value or fallback
+            return path.value or ""
         finally:
             ctypes.windll.ole32.CoTaskMemFree(path)
     except (OSError, AttributeError, ValueError):
-        return fallback
+        return ""
+
+
+def is_profile_root(path) -> bool:
+    """Путь — сам корень профиля пользователя (%USERPROFILE%, в любом
+    написании, через junction или короткое имя). Папкой загрузки он быть не
+    может: торрент положил бы туда .config\\yt-dlp.conf или yt-dlp-plugins,
+    и yt-dlp исполнил бы их (R143)."""
+    if not isinstance(path, (str, os.PathLike)) or not os.fspath(path).strip():
+        return False
+    return _same_dir(os.fspath(path).strip(), os.path.expanduser("~"))
 
 
 def _discard(path: Path) -> None:

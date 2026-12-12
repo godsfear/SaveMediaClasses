@@ -274,3 +274,24 @@ def test_back_button_and_notice_button_say_what_they_do(ui):
     assert ui.page.appbar.leading.tooltip == s.btn_back
     ui.nav.show_notice("T", "M")
     assert ui.page.dialogs[-1].actions[0].content == s.btn_close
+
+
+def test_profile_root_is_refused_as_download_folder(ui, monkeypatch, tmp_path):
+    """R143: корень профиля папкой загрузки — торрент мог бы положить туда
+    .config\\yt-dlp.conf или yt-dlp-plugins, и yt-dlp их исполнил бы. Отказ
+    с сообщением, прежняя папка остаётся (план 6, шаг 15.4)."""
+    home = tmp_path / "Users" / "me"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    before = ui.svc.state.download_path
+
+    async def pick(dialog_title):
+        return str(home) + "\\"
+
+    ui.nav._folder_picker = SimpleNamespace(get_directory_path=pick)
+    asyncio.run(ui.nav.folder_btn.on_click(None))
+    assert ui.svc.state.download_path == before
+    [status] = [e for e in ui.events if isinstance(e, StatusMessageEvent)]
+    assert status.msg.key == "download_dir_profile_root"
+    assert Locale.load("ru").fmt("download_dir_profile_root", path=home)

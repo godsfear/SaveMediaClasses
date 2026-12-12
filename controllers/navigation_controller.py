@@ -25,8 +25,9 @@ import flet as ft
 from app_logging import get_logger
 from config import hex_to_flet
 from controllers.i18n_target import I18nTarget
-from events import DownloadPathChangedEvent, SettingsChangedEvent
+from events import DownloadPathChangedEvent, Msg, SettingsChangedEvent, StatusMessageEvent
 from i18n import Locale
+from paths import is_profile_root
 from screens.widgets.about_dialog import AboutDialog
 from screens.widgets.quick_toggles import QuickToggles
 from screens.widgets.status_bar import StatusBar
@@ -212,6 +213,11 @@ class NavigationController(I18nTarget):
         s: "Strings" = Locale.load(self._svc.state.language)
         path = await self._folder_picker.get_directory_path(dialog_title=s.folder_select_text)
         if not path:
+            return
+        if is_profile_root(path):
+            # Скачанное могло бы подменить конфиг и плагины yt-dlp (R143).
+            self._svc.bus.emit(StatusMessageEvent(
+                Msg.of("download_dir_profile_root", "warning", path=path)))
             return
         # Только state и шина; метку перевыводит сам MainScreen по DownloadPathChangedEvent.
         self._svc.state.download_path = str(path)

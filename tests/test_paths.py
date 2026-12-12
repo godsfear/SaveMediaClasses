@@ -589,3 +589,16 @@ def test_write_probe_left_behind_by_a_busy_file_is_removed(tmp_path, monkeypatch
     monkeypatch.setattr(Path, "unlink", unlink)
     AppPaths.dir_writable(tmp_path)
     assert list(tmp_path.iterdir()) == []
+
+
+def test_downloads_folder_pointing_at_the_profile_root_is_not_the_default(monkeypatch, tmp_path):
+    """«Загрузки» по ошибке перенесены в корень профиля («Расположение» →
+    родительская папка): по умолчанию — ~\\Downloads, а не корень (R143)."""
+    home = tmp_path / "me"
+    home.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(paths_module, "_known_downloads_folder", lambda: str(home))
+    assert paths_module.known_downloads_dir() == os.path.join(str(home), "Downloads")
+    monkeypatch.setattr(paths_module, "_known_downloads_folder", lambda: "D:\\Moved\\Downloads")
+    assert paths_module.known_downloads_dir() == "D:\\Moved\\Downloads"

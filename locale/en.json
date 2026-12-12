@@ -162,6 +162,8 @@
     "config_unreadable": "The settings file could not be read:\n{detail}\n\nDefault settings are loaded. Changes will not be saved until the next start, so the file is not overwritten.",
     "config_proxy_invalid": "The saved proxy address is invalid:\n{detail}\n\nThe proxy is turned off. Enter a valid address in Settings.",
     "config_proxy_required": "The proxy was enabled without an address — it has been turned off. Enter the address in Settings.",
+    "config_download_dir_profile_root": "The download folder is the root of your user profile:\n{detail}\n\nThis is not allowed: downloaded files could replace yt-dlp settings and plugins. The default folder is used; choose a subfolder in Settings.",
+    "download_dir_profile_root": "The root of your user profile cannot be the download folder — choose a subfolder (for example, Downloads): {path}",
     "config_cookies_browser_unsupported": "The cookie browser “{detail}” is not supported by yt-dlp — cookies are turned off. Choose another browser in Settings.",
     "config_newer_schema": "Settings were saved by a newer SaveMedia version, so this version will not change them: {detail}",
     "config_save_failed": "Could not save settings to {detail}: the file is read-only or used by another program. Changes made in this session will not be saved while the file is unavailable.",

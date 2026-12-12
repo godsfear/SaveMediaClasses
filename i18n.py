@@ -158,6 +158,8 @@ class Strings:
     seed_no_seeder:          str = ""
     config_proxy_required:   str = ""
     config_cookies_browser_unsupported: str = ""  # {detail} — сохранённый браузер
+    config_download_dir_profile_root:   str = ""  # {detail} — сохранённая папка
+    download_dir_profile_root:          str = ""  # {path} — выбранная папка
     config_newer_schema:     str = ""  # "{detail}" — путь к config.json
     config_save_failed:      str = ""  # "{detail}" — путь к config.json
     history_issue_title:     str = ""
