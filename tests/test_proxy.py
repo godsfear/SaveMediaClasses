@@ -158,7 +158,7 @@ def test_batch_reports_proxy_refusal_not_invalid_url():
     orch, _ = make_orch(state=_socks_state())
     outcome = orch.submit_batch(["magnet:?xt=urn:btih:a", "magnet:?xt=urn:btih:b"], "aria2c")
     assert outcome.started == 0
-    assert outcome.proxy_refused_tool == "aria2c"
+    assert (outcome.refusal.status, outcome.refusal.tool) == ("proxy_unsupported", "aria2c")
 
 
 def test_resume_refused_by_proxy_keeps_history_record():
@@ -171,7 +171,7 @@ def test_resume_refused_by_proxy_keeps_history_record():
                                  source="aria2c", params={}, title="Film"))
 
     assert dm.added == [] and db.deleted == []          # запись «незавершённая» цела
-    assert [m.severity for m in messages] == ["error"]
+    assert [m.msg.severity for m in messages] == ["error"]
 
 
 @pytest.fixture

@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Awaitable, Callable
 
 from app_logging import get_logger
 from events import Msg, StatusMessageEvent
-from i18n import Locale
 from managers.app_updater import (
     DEV_VERSION, DownloadedRelease, InstallerNotStarted, can_self_update, current_version,
     download_release, fetch_latest, is_newer, start_install,
@@ -87,6 +86,12 @@ class AppUpdateController:
         if self.on_change is not None:
             self.on_change(self._view)
 
+    def _announce(self, msg: Msg) -> None:
+        """Итог операции: в About (если открыт) и в строку статуса окна — About
+        могли закрыть, пока шло скачивание или запуск установщика."""
+        self._publish(msg)
+        self._bus.emit(StatusMessageEvent(msg))
+
     async def _fetch(self) -> None:
         self._release = await fetch_latest(self._state.effective_proxy(),
                                            self._state.timeouts.read)
@@ -101,9 +106,8 @@ class AppUpdateController:
             return
         self._publish()
         if self._view.version:
-            s = Locale.load(self._state.language)
             self._bus.emit(StatusMessageEvent(
-                s.fmt("update_available", version=self._view.version), "warning"))
+                Msg.of("update_available", "warning", version=self._view.version)))
 
     async def check(self, _=None) -> None:
         if self._busy:
@@ -147,11 +151,11 @@ class AppUpdateController:
                                                     self._on_progress)
             except Exception as err:
                 self._log.exception("App update download failed")
-                self._publish(Msg.of("update_failed", detail=str(err)))
+                self._announce(Msg.of("update_failed", "error", detail=str(err)))
                 return
             self._ready = downloaded
             if self._downloads.has_running_processes():
-                self._publish(Msg.of("update_ready_busy"))
+                self._announce(Msg.of("update_ready_busy", "warning"))
                 return
             await self._install_ready()
         finally:
@@ -174,18 +178,18 @@ class AppUpdateController:
             # упал бы уже после закрытия приложения — скачать заново.
             self._log.warning("Downloaded update is gone: %s", self._ready.app_dir)
             self._ready = None
-            self._publish(Msg.of("update_redownload"))
+            self._announce(Msg.of("update_redownload", "warning"))
             return
         self._publish(Msg.of("update_installing"), busy=True)
         try:
             await start_install(self._ready, self._paths.app_dir, self._paths.update_marker)
         except InstallerNotStarted:
             self._log.error("Update installer did not start")
-            self._publish(Msg.of("update_installer_blocked"))
+            self._announce(Msg.of("update_installer_blocked", "error"))
             return
         except Exception as err:
             self._log.exception("App update failed")
-            self._publish(Msg.of("update_failed", detail=str(err)))
+            self._announce(Msg.of("update_failed", "error", detail=str(err)))
             return
         await self._exit_app()
 

@@ -9,7 +9,7 @@ import flet as ft
 from config import hex_to_flet, severity_color
 from controllers.i18n_target import I18nTarget
 from controllers.theme_controller import set_theme_mode
-from events import SettingsChangedEvent, StatusMessageEvent
+from events import Msg, SettingsChangedEvent, StatusMessageEvent
 from i18n import Locale
 
 if TYPE_CHECKING:
@@ -74,8 +74,7 @@ class QuickToggles(I18nTarget):
         if not st.proxy_enabled and not st.proxy_address:
             # Без адреса «включённый» прокси ничего бы не проксировал — трафик
             # шёл бы напрямую при индикаторе «ВКЛ».
-            self._bus.emit(StatusMessageEvent(Locale.load(st.language).proxy_required,
-                                              "warning"))
+            self._bus.emit(StatusMessageEvent(Msg.of("proxy_required", "warning")))
             return
         st.proxy_enabled = not st.proxy_enabled
         self._changed()

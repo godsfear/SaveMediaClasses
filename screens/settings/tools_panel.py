@@ -11,32 +11,15 @@ from typing import TYPE_CHECKING, Callable
 
 import flet as ft
 
-from config import Version, VersionError, hex_to_flet, severity_color
+from config import hex_to_flet, severity_color
 from events import Msg, ToolsActionRequestedEvent, ToolsPanelState
 from i18n import Strings
+from screens.messages import msg_text
 from screens.widgets.common import section_card
 
 if TYPE_CHECKING:
     from events import EventBus
     from state import AppState
-
-
-_VERSION_ERROR_TEXT = {
-    VersionError.MISSING:       "tool_status_missing",
-    VersionError.CALL_ERROR:    "tool_status_call_error",
-    VersionError.TIMEOUT:       "tool_status_timeout",
-    VersionError.NEEDS_RUNTIME: "tool_status_needs_python",
-    VersionError.REMOTE_ERROR:  "tool_status_error",
-    VersionError.UNKNOWN:       "tool_status_error",
-}
-
-
-def _resolve_version(version: Version, s: Strings) -> str:
-    """Версия инструмента → отображаемая строка. Причины отсутствия версии
-    (VersionError) языконезависимы — перевод здесь, на уровне UI."""
-    if isinstance(version, VersionError):
-        return getattr(s, _VERSION_ERROR_TEXT[version])
-    return version
 
 
 class ToolsPanel:
@@ -105,15 +88,7 @@ class ToolsPanel:
         self.render(update=False)    # подписи — из последнего состояния, а не «по умолчанию»
 
     def _text(self, msg: Msg) -> str:
-        """Перевести сообщение панели: параметры-версии и вложенные Msg тоже."""
-        params = {}
-        for name, value in msg.params:
-            if isinstance(value, Msg):
-                value = self._text(value)
-            elif isinstance(value, VersionError):
-                value = _resolve_version(value, self._s)
-            params[name] = value
-        return self._s.fmt(msg.key, **params)
+        return msg_text(msg, self._s)
 
     def render(self, update: bool = True) -> None:
         """Нарисовать последнее состояние панели — кнопку, статус, прогресс,

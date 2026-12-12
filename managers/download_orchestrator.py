@@ -25,10 +25,9 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from app_logging import get_logger
 from events import (
-    DownloadAcceptedEvent, DownloadParkedEvent, DownloadPausedEvent, ResumeDownloadEvent,
+    DownloadAcceptedEvent, DownloadParkedEvent, DownloadPausedEvent, Msg, ResumeDownloadEvent,
     StatusMessageEvent,
 )
-from i18n import Locale
 from managers.snapshot import DownloadSnapshot
 
 if TYPE_CHECKING:
@@ -43,12 +42,17 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class BatchOutcome:
-    """Итог пакетного запуска. proxy_refused_tool — провайдер, которому
-    отказали из-за прокси (непусто, если хотя бы одна ссылка не пошла по этой
-    причине) — чтобы экран назвал настоящую причину, а не «неверный URL»."""
+    """Итог пакетного запуска. refusal — самая важная причина среди непринятых
+    ссылок (см. _REFUSAL_PRIORITY): экран называет её, а не «неверную ссылку»."""
     started:  int
     leftover: list[str]
-    proxy_refused_tool: str = ""
+    refusal:  "SubmitOutcome | None" = None
+
+
+# Какую причину назвать, если в пакете не пошла ни одна ссылка: та, что
+# пользователь исправит первой (поставить инструмент важнее, чем ждать слот).
+_REFUSAL_PRIORITY = ("app_installing", "no_exe", "proxy_unsupported", "at_capacity",
+                     "already_active", "invalid")
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,23 @@ class SubmitOutcome:
     task_id: str | None = None
     prev:    Any = None
     tool:    str = ""
+    limit:   int = 0          # лимит параллельных (для "at_capacity")
+
+    def msg(self) -> Msg | None:
+        """Сообщение пользователю об отказе — один перевод исходов на всё
+        приложение (главный экран, пакет, повтор, раздача). None — сообщать
+        нечего (запущено; повтор — диалог экрана)."""
+        texts = {
+            "invalid":           Msg.of("err_url_invalid", "error"),
+            "at_capacity":       Msg.of("err_max_parallel", "warning", n=self.limit),
+            "already_active":    Msg.of("err_already_active", "warning"),
+            "no_exe":            Msg.of("status_tool_missing", "warning",
+                                        tool=self.tool or "yt-dlp"),
+            "proxy_unsupported": Msg.of("err_proxy_unsupported", "error", tool=self.tool),
+            "content_missing":   Msg.of("seed_content_missing", "warning"),
+            "no_seeder":         Msg.of("seed_no_seeder", "warning"),
+        }
+        return texts.get(self.status)
 
 
 class DownloadOrchestrator:
@@ -122,7 +143,7 @@ class DownloadOrchestrator:
         if not self._providers.get(tool).is_valid_url(url):
             return SubmitOutcome("invalid")
         if self._dm.at_capacity:
-            return SubmitOutcome("at_capacity")
+            return SubmitOutcome("at_capacity", limit=self._dm.max_parallel)
         if self._dm.is_active_url(url):
             return SubmitOutcome("already_active")
         prev = (self._db.find_completed(url, self._providers.get(tool).content_key(url))
@@ -139,25 +160,30 @@ class DownloadOrchestrator:
         """Пачка ссылок: запускаем валидные, остальные возвращаем как leftover.
         Проверку повтора по истории в пакете не делаем — N подтверждений подряд
         хуже, чем повторная загрузка."""
-        started, leftover, proxy_refused = 0, [], ""
+        started, leftover, refusals = 0, [], []
         for url in urls:
             tool = self.resolve_tool(url, selected)
             provider = self._providers.get(tool)
-            if (self._dm.at_capacity
-                    or not provider.is_valid_url(url)
-                    or self._dm.is_active_url(url)):
+            refusal = None
+            if not provider.is_valid_url(url):
+                refusal = SubmitOutcome("invalid")
+            elif self._dm.at_capacity:
+                refusal = SubmitOutcome("at_capacity", limit=self._dm.max_parallel)
+            elif self._dm.is_active_url(url):
+                refusal = SubmitOutcome("already_active")
+            else:
+                snapshot = self._snapshot(url, tool)
+                if not provider.supports_proxy(snapshot.proxy_url):
+                    refusal = SubmitOutcome("proxy_unsupported", tool=tool)
+                elif self.launch(snapshot, tool, provider.display_name(url)) is None:
+                    refusal = SubmitOutcome("no_exe", tool=tool)
+            if refusal is None:
+                started += 1
+            else:
                 leftover.append(url)
-                continue
-            snapshot = self._snapshot(url, tool)
-            if not provider.supports_proxy(snapshot.proxy_url):
-                leftover.append(url)
-                proxy_refused = tool
-                continue
-            if self.launch(snapshot, tool, provider.display_name(url)) is None:
-                leftover.append(url)
-                continue
-            started += 1
-        return BatchOutcome(started, leftover, proxy_refused)
+                refusals.append(refusal)
+        refusals.sort(key=lambda o: _REFUSAL_PRIORITY.index(o.status))
+        return BatchOutcome(started, leftover, refusals[0] if refusals else None)
 
     def _start(self, url: str, tool: str) -> SubmitOutcome:
         provider = self._providers.get(tool)
@@ -203,7 +229,7 @@ class DownloadOrchestrator:
         # Та же проверка, что в submit: два процесса на одну ссылку делят .part.
         if self._dm.is_active_url(e.url):
             self._log.info("Resume skipped, URL is already downloading: %s", e.url)
-            self._report("err_already_active")
+            self._report(SubmitOutcome("already_active"))
             return
         tool = e.source if e.source in self._providers else self._providers.default
         provider = self._providers.get(tool)
@@ -219,12 +245,12 @@ class DownloadOrchestrator:
             # Запись остаётся «незавершённой»: после смены прокси её можно
             # возобновить (докачка из той же .part).
             self._log.warning("Resume refused, %s cannot use proxy %s", tool, snapshot.proxy_url)
-            self._report_proxy_refusal(tool)
+            self._report(SubmitOutcome("proxy_unsupported", tool=tool))
             return
         if self.launch(snapshot, tool, e.title or provider.display_name(e.url)) is None:
             # exe не найден — прежняя запись остаётся в истории.
             self._log.warning("Resume failed, %s executable not found: %s", tool, e.url)
-            self._report("status_tool_missing", tool=tool)
+            self._report(SubmitOutcome("no_exe", tool=tool))
             return
         # Старую запись заменила новая (новый task_id) — не плодим дубли.
         if self._db is not None:
@@ -308,14 +334,12 @@ class DownloadOrchestrator:
         """Остановить раздачу (запись вернётся в 'completed')."""
         self._dm.cancel(task_id)
 
-    def _report_proxy_refusal(self, tool: str) -> None:
-        self._report("err_proxy_unsupported", "error", tool=tool)
-
-    def _report(self, key: str, severity: str = "warning", **params) -> None:
+    def _report(self, outcome: SubmitOutcome) -> None:
         """Отказ повтора из истории — строкой статуса: пользователь попадает на
-        главный экран и должен видеть, почему загрузки нет."""
-        s = Locale.load(self._state.language)
-        self._bus.emit(StatusMessageEvent(s.fmt(key, **params), severity))
+        главный экран и должен видеть, почему загрузки нет. Перевод — у экрана."""
+        msg = outcome.msg()
+        if msg is not None:
+            self._bus.emit(StatusMessageEvent(msg))
 
     # ── Обслуживание ──────────────────────────────────────────────────────────
 

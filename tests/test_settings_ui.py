@@ -8,7 +8,6 @@ import flet as ft
 import pytest
 
 from events import ResumeDownloadEvent, SettingsChangedEvent, StatusMessageEvent, ThemeChangedEvent
-from i18n import Locale
 from managers.download_orchestrator import SubmitOutcome
 from managers.models import DownloadRecord
 from paths import AppPaths
@@ -164,7 +163,7 @@ def test_history_seed_refusal_is_reported(ui, monkeypatch):
     screen, _ = _history(ui, rec, monkeypatch, SubmitOutcome("content_missing", tool="aria2c"))
     screen._seed_start(rec)
     [status] = [e for e in ui.events if isinstance(e, StatusMessageEvent)]
-    assert status.message == Locale.load("en").seed_content_missing
+    assert status.msg.key == "seed_content_missing"
 
 
 def test_history_open_file_checks_the_file_first(ui, monkeypatch, tmp_path):

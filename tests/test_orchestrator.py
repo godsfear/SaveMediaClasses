@@ -120,7 +120,7 @@ def test_submit_batch_starts_valid_and_returns_leftover():
     outcome = orch.submit_batch(["https://a/b.zip", "not a url"], "aria2c")
     assert outcome.started == 1
     assert outcome.leftover == ["not a url"]
-    assert outcome.proxy_refused_tool == ""
+    assert outcome.refusal.status == "invalid"
 
 
 # ── Возобновление из истории ──────────────────────────────────────────────────
@@ -236,12 +236,23 @@ def test_failed_resume_from_history_is_reported(dm_kwargs, expected_key):
     """Повтор не запустился — строка статуса объясняет почему (раньше только лог,
     а пользователь попадал на главный экран без загрузки)."""
     from events import StatusMessageEvent
-    from i18n import Locale
     bus, messages = EventBus(), []
     bus.on(StatusMessageEvent, messages.append)
     state = AppState()
     orch, _ = make_orch(dm=FakeDM(**dm_kwargs), bus=bus, state=state)
     orch._on_resume_download(ResumeDownloadEvent(
         task_id="t-old", url="https://youtu.be/x", source="yt-dlp", params={}))
-    s = Locale.load(state.language)
-    assert [m.message for m in messages] == [s.fmt(expected_key, tool="yt-dlp")]
+    assert [m.msg.key for m in messages] == [expected_key]
+
+
+@pytest.mark.parametrize("dm_kwargs, expected", [
+    ({"add_result": None}, "no_exe"),
+    ({"at_capacity": True}, "at_capacity"),
+], ids=["no-exe", "at-capacity"])
+def test_batch_names_the_real_reason_nothing_started(dm_kwargs, expected):
+    """Пакет без yt-dlp или при заполненном лимите — не «Неверная ссылка»."""
+    orch, _ = make_orch(dm=FakeDM(**dm_kwargs))
+    outcome = orch.submit_batch(["https://youtube.com/watch?v=a",
+                                 "https://youtube.com/watch?v=b"], "yt-dlp")
+    assert outcome.started == 0 and outcome.refusal.status == expected
+    assert outcome.refusal.msg().key != "err_url_invalid"

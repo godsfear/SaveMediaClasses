@@ -8,7 +8,8 @@ NavigationController — переключение экранов и шапка �
   - Цвета и тексты шапки при смене темы и языка.
 
 Компоненты шапки — свои классы: быстрые переключатели (QuickToggles),
-диалог «О программе» (AboutDialog); строку статуса держит главный экран.
+диалог «О программе» (AboutDialog); строка статуса (StatusBar) — общая нижняя
+панель всех экранов: сообщение видно там, где совершено действие.
 Не знает про сохранение конфига (публикует SettingsChangedEvent в шину)
 и про применение темы к экранам (ThemeController).
 """
@@ -28,6 +29,7 @@ from events import DownloadPathChangedEvent, SettingsChangedEvent
 from i18n import Locale
 from screens.widgets.about_dialog import AboutDialog
 from screens.widgets.quick_toggles import QuickToggles
+from screens.widgets.status_bar import StatusBar
 
 if TYPE_CHECKING:
     from config import ThemeConfig
@@ -42,7 +44,7 @@ class Screen(Protocol):
     layout:     ft.Control
     title_key:  str          # ключ Strings заголовка шапки
     root:       bool         # корневой: логотип и полный тулбар; иначе «назад»
-    bottom_bar: ft.Control   # содержимое нижней панели окна на этом экране
+    bottom_extra: ft.Control | None   # своя часть нижней панели под строкой статуса
 
     def on_show(self) -> None: ...
 
@@ -76,6 +78,7 @@ class NavigationController(I18nTarget):
         self._about    = AboutDialog(page, svc.state, app_update, self._icon_src,
                                      svc.safe_update)
         self.toggles   = QuickToggles(svc.state, svc.bus, svc.safe_update)
+        self.status_bar = StatusBar(svc.state, svc.bus, svc.safe_update)
         self._folder_picker = ft.FilePicker()
 
         s = Locale.load(svc.state.language)
@@ -116,7 +119,9 @@ class NavigationController(I18nTarget):
         self._current = screen
         screen.on_show()
         self._page.appbar = self._make_appbar(screen)
-        self._page.bottom_appbar.content = screen.bottom_bar
+        extra = screen.bottom_extra
+        self._page.bottom_appbar.content = self.status_bar.container if extra is None else \
+            ft.Column([self.status_bar.container, extra], spacing=4, tight=True)
         self.apply_theme(self._svc.state.theme)
         self._svc.safe_update()
 
@@ -146,6 +151,7 @@ class NavigationController(I18nTarget):
         ThemeController, как и экраны."""
         fg = hex_to_flet(t.text_color)
         self.toggles.apply_theme(t)
+        self.status_bar.apply_theme(t)
         for btn in (self.settings_btn, self.history_btn, self.folder_btn):
             btn.icon_color = fg
         self.exit_btn.icon_color = hex_to_flet(t.status_error_color)
@@ -163,6 +169,7 @@ class NavigationController(I18nTarget):
         s = Locale.load(self._svc.state.language)
         self.apply_language(s)
         self.toggles.rebuild_for_language(s)
+        self.status_bar.rebuild_for_language()
         if self._page.appbar is not None:
             self._page.appbar.title.value = getattr(s, self._current.title_key)
             if self._current.root:

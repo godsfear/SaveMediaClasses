@@ -41,7 +41,7 @@ def test_startup_check_announces_newer_version(monkeypatch):
     ctrl, views, statuses = _controller(monkeypatch, _release("1.3.0"))
     asyncio.run(ctrl.check_on_startup())
     assert ctrl.view.action == "install" and ctrl.view.version == "1.3.0"
-    assert statuses and statuses[0].severity == "warning"
+    assert statuses and statuses[0].msg.severity == "warning"
 
 
 def test_check_reports_latest_or_failure(monkeypatch):
@@ -221,3 +221,17 @@ def test_install_now_after_temp_cleanup_asks_to_download_again(monkeypatch):
     asyncio.run(ctrl.install_now())
     assert calls["installed"] == [] and calls["exited"] == 0
     assert views[-1].message.key == "update_redownload" and views[-1].action == "install"
+
+
+def test_update_result_reaches_the_status_bar_when_about_is_closed(monkeypatch):
+    """About закрыли, пока шло скачивание: итог виден в строке статуса окна."""
+    ctrl, _views, statuses = _controller(monkeypatch, _release("1.3.0"))
+
+    async def download(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(module, "download_release", download)
+    ctrl.on_change = None
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())
+    assert [(m.msg.key, m.msg.severity) for m in statuses] == [("update_failed", "error")]

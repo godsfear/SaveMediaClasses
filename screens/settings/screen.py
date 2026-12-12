@@ -41,8 +41,9 @@ class SettingsScreen(ThemeTarget, I18nTarget):
                                        safe_update, self._s)
         self.tools = ToolsPanel(self, state, bus, safe_update, self._s, tool_binaries)
         self.theme_editor = ThemeEditor(self, page, state, bus, safe_update, self._s)
-        # Строку прогресса и бар инструментов показывает нижняя панель окна.
-        self.bottom_bar = ft.Container(
+        # Строку прогресса и бар инструментов показывает нижняя панель окна
+        # (под общей строкой статуса).
+        self.bottom_extra = ft.Container(
             content=ft.Column([self.tools.progress_text, self.tools.progress_bar],
                               spacing=4, tight=True),
             padding=ft.Padding(left=10, right=10),

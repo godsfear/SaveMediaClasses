@@ -9,6 +9,8 @@ from state import AppState
 
 
 class FakeDM:
+    max_parallel = 3
+
     def __init__(self, *, at_capacity=False, active_url=None, add_result="task-1",
                  paused_ids=()):
         self.at_capacity = at_capacity

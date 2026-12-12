@@ -21,7 +21,7 @@ from ui_utils import fmt_ts, fmt_duration, open_path
 from events import (
     DownloadCompletedEvent, DownloadCancelledEvent,
     ResumeDownloadEvent, DownloadSeedingEvent, AppClosingEvent, SeedStoppedEvent,
-    StatusMessageEvent,
+    StatusMessageEvent, Msg,
 )
 from i18n import Locale, Strings
 from managers.history_service import HistoryService
@@ -72,7 +72,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
 
         self._build_widgets()
         self._build_layout()
-        self.bottom_bar = ft.Container(height=0)    # нижняя панель пуста
+        self.bottom_extra = None                    # в нижней панели — только строка статуса
 
         # Pull-модель остаётся, но открытый экран обновляется вживую при
         # финализации загрузки — без опроса и без знания о других экранах.
@@ -103,7 +103,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             rec = self._history.get(e.task_id)
             name = rec.display_name if rec is not None else e.task_id
             self._bus.emit(StatusMessageEvent(
-                self._s().fmt("seed_failed", name=name, error=e.error), "error"))
+                Msg.of("seed_failed", "error", name=name, error=e.error)))
         self._on_download_finalized(e)
 
     # ── Виджеты ───────────────────────────────────────────────────────────────
@@ -510,17 +510,9 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         """Запустить раздачу фоном (оркестратор). Карточки на главном экране
         нет — статусом управляет эта кнопка, отказ — строкой статуса."""
         outcome = self._downloads.seed(rec)
-        s = self._s()
-        if outcome.status == "proxy_unsupported":
-            self._bus.emit(StatusMessageEvent(
-                s.fmt("err_proxy_unsupported", tool=outcome.tool), "error"))
-        elif outcome.status == "no_exe":
-            self._bus.emit(StatusMessageEvent(
-                s.fmt("status_tool_missing", tool=outcome.tool), "warning"))
-        elif outcome.status == "content_missing":
-            self._bus.emit(StatusMessageEvent(s.seed_content_missing, "warning"))
-        elif outcome.status == "no_seeder":
-            self._bus.emit(StatusMessageEvent(s.seed_no_seeder, "warning"))
+        # Повторный клик по уже раздающейся записи — просто обновить список.
+        if outcome.status != "already_active" and (msg := outcome.msg()) is not None:
+            self._bus.emit(StatusMessageEvent(msg))
         self.refresh()
 
     def _seed_stop(self, rec: DownloadRecord) -> None:

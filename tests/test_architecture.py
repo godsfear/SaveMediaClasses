@@ -82,3 +82,15 @@ def test_checker_catches_violations():
             if _violates(m, FORBIDDEN_IMPORTS["screens"])] == ["managers.download_manager",
                                                                "httpx"]
     assert any(isinstance(n, ast.Attribute) and n.attr == "_dm" for n in ast.walk(tree))
+
+
+def test_managers_do_not_translate():
+    """Перевод — при отрисовке: managers передают ключи (Msg), а не текст.
+    Исключение — config_manager (выбор языка), до шага 9.4."""
+    problems = [
+        f"{path.relative_to(ROOT)}:{line} imports {module}"
+        for path in _modules("managers") if path.name != "config_manager.py"
+        for line, module in _imports(ast.parse(path.read_text(encoding="utf-8")))
+        if _violates(module, ("i18n",))
+    ]
+    assert not problems, "\n".join(problems)

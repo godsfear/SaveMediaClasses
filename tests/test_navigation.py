@@ -14,6 +14,7 @@ import pytest
 from config import severity_color
 from controllers import NavigationController, ThemeController
 from controllers.app_update_controller import AppUpdateController, AppUpdateState
+from events import Msg
 from controllers.language_controller import LanguageController
 from events import (
     DownloadPathChangedEvent, LanguageChangedEvent, SettingsChangedEvent, StatusMessageEvent,
@@ -89,7 +90,8 @@ def test_screens_switch_with_title_and_bottom_bar(ui):
     ui.nav.show_settings()
     assert _visible(ui) == ["settings"]
     assert ui.page.appbar.title.value == en.appbar_settings
-    assert ui.page.bottom_appbar.content is ui.settings.bottom_bar
+    assert ui.settings.bottom_extra in ui.page.bottom_appbar.content.controls
+    assert ui.nav.status_bar.container in ui.page.bottom_appbar.content.controls
 
     ui.nav.show_history()
     assert _visible(ui) == ["history"]
@@ -99,7 +101,7 @@ def test_screens_switch_with_title_and_bottom_bar(ui):
     ui.nav.show_main()
     assert _visible(ui) == ["main"]
     assert ui.page.appbar.title.value == en.appbar_main
-    assert ui.page.bottom_appbar.content is ui.main.bottom_bar
+    assert ui.page.bottom_appbar.content is ui.nav.status_bar.container
     # Уход с настроек — момент записи конфига.
     assert any(isinstance(e, SettingsChangedEvent) for e in ui.events)
 
@@ -147,8 +149,7 @@ def test_proxy_toggle_without_address_warns_and_stays_off(ui):
     ui.nav.toggles.proxy_btn.on_click(None)
     assert ui.svc.state.proxy_enabled is False
     [status] = [e for e in ui.events if isinstance(e, StatusMessageEvent)]
-    assert status.message == Locale.load("en").proxy_required
-    assert status.severity == "warning"
+    assert (status.msg.key, status.msg.severity) == ("proxy_required", "warning")
 
 
 def test_proxy_and_clipboard_toggles_write_state(ui):
@@ -179,9 +180,9 @@ def test_folder_picker_sets_download_path(ui, tmp_path):
 
 
 def test_status_bar_shows_message_and_recolors_with_theme(ui):
-    ui.svc.bus.emit(StatusMessageEvent("Saved", "warning"))
-    text = ui.main.status_bar.text
-    assert text.value == "Saved"
+    ui.svc.bus.emit(StatusMessageEvent(Msg.of("clipboard_added", "warning")))
+    text = ui.nav.status_bar.text
+    assert text.value == Locale.load("en").clipboard_added
     assert text.color == severity_color(ui.svc.state.theme, "warning")
     ui.svc.state.theme_mode = "light"
     ui.svc.bus.emit(ThemeChangedEvent())
@@ -240,3 +241,22 @@ def test_closing_one_about_dialog_keeps_the_other_subscribed(ui):
                                        page_url="https://page"))
     button = second.content.controls[-2].controls[0]
     assert "9.9.9" in button.content            # открытый продолжает обновляться
+
+
+# ── Единый канал сообщений (план 3, шаг 8.1) ─────────────────────────────────
+
+def test_message_from_the_history_screen_is_visible_there(ui):
+    """Отказ «Раздать» на экране истории виден в его же нижней панели (раньше
+    строка статуса была только на главном экране)."""
+    ui.nav.show_history()
+    ui.svc.bus.emit(StatusMessageEvent(Msg.of("seed_content_missing", "warning")))
+    shown = ui.page.bottom_appbar.content
+    assert shown is ui.nav.status_bar.container
+    assert ui.nav.status_bar.text.value == Locale.load("en").seed_content_missing
+
+
+def test_shown_message_is_translated_on_language_change(ui):
+    ui.svc.bus.emit(StatusMessageEvent(Msg.of("clipboard_added")))
+    ui.svc.state.language = "ru"
+    ui.svc.bus.emit(LanguageChangedEvent())
+    assert ui.nav.status_bar.text.value == Locale.load("ru").clipboard_added

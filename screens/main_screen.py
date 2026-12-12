@@ -12,7 +12,6 @@ from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
 from screens.widgets.common import section_card
 from screens.widgets.download_card import DownloadCard
-from screens.widgets.status_bar import StatusBar
 
 if TYPE_CHECKING:
     from events import EventBus
@@ -29,7 +28,7 @@ from events import (
     DownloadParkedEvent,
     ToolsCheckedEvent,
     ToolsRestoredEvent,
-    StatusMessageEvent,
+    StatusMessageEvent, Msg,
     ClipboardUrlEvent,
     CookiesChangedEvent,
     DownloadPathChangedEvent,
@@ -68,10 +67,8 @@ class MainScreen(ThemeTarget, I18nTarget):
         self._subscribe()
         self._build_widgets()
         self._build_layout()
-        # Нижняя панель окна на этом экране — строка статуса.
-        self.status_bar = StatusBar(state, bus, safe_update)
-        self._unsubs.append(self.status_bar.unsubscribe)
-        self.bottom_bar = self.status_bar.container
+        # Нижняя панель окна — только общая строка статуса (её держит навигация).
+        self.bottom_extra = None
 
     def on_show(self) -> None:
         """Экран показан (навигация)."""
@@ -160,12 +157,9 @@ class MainScreen(ThemeTarget, I18nTarget):
         # При ошибке подсказываем проверить выбор загрузчика (ссылка могла уйти
         # не тому инструменту — особенно в auto).
         if not e.success:
-            hint = (
-                self._s().download_error_youtube_auth
-                if e.error_kind == "youtube_auth_required"
-                else self._s().err_check_downloader
-            )
-            self._show_status(hint, "warning")
+            self._show(Msg.of("download_error_youtube_auth"
+                              if e.error_kind == "youtube_auth_required"
+                              else "err_check_downloader", "warning"))
 
     def _on_cancelled(self, e: DownloadCancelledEvent) -> None:
         card = self._cards.get(e.task_id)
@@ -175,11 +169,8 @@ class MainScreen(ThemeTarget, I18nTarget):
             self._page.run_task(self._remove_card_after_delay, e.task_id)
 
     def _on_tools_checked(self, e: ToolsCheckedEvent | ToolsRestoredEvent) -> None:
-        s = self._s()
-        if e.needs_update:
-            self._show_status(s.status_tools_update, "warning")
-        else:
-            self._show_status(s.status_tools_ok, "ok")
+        self._show(Msg.of("status_tools_update", "warning") if e.needs_update
+                   else Msg.of("status_tools_ok", "ok"))
 
     def _on_cookies_changed(self, _e: CookiesChangedEvent) -> None:
         self.update_cookies_ui()
@@ -204,7 +195,7 @@ class MainScreen(ThemeTarget, I18nTarget):
             return
         self.url_input.value = "\n".join(existing + fresh)
         self._on_url_change(None)        # валидация рамки + safe_update
-        self._show_status(self._s().clipboard_added, "info")
+        self._show(Msg.of("clipboard_added"))
 
     # ── Метка папки загрузки: состояние выводится из state ────────────────────
 
@@ -473,7 +464,6 @@ class MainScreen(ThemeTarget, I18nTarget):
         for card in self._cards.values():
             card.apply_theme(t)
         self._refresh_url_border()
-        self.status_bar.apply_theme(t)
 
     # ── Смена языка ───────────────────────────────────────────────────────────
 
@@ -512,11 +502,10 @@ class MainScreen(ThemeTarget, I18nTarget):
     # ── Нажатие «Скачать» ────────────────────────────────────────────────────
 
     def _on_download_click(self, _) -> None:
-        s    = self._s()
         urls = parse_url_lines(safe_str(self.url_input.value))
 
         if not urls:
-            self._show_status(s.err_url_empty, "error")
+            self._show(Msg.of("err_url_empty", "error"))
             return
         if len(urls) == 1:
             self._handle_outcome(self._downloads.submit(urls[0], self._selected_tool()),
@@ -525,46 +514,36 @@ class MainScreen(ThemeTarget, I18nTarget):
             self._submit_batch(urls)
 
     def _handle_outcome(self, outcome: SubmitOutcome, url: str) -> None:
-        """Перевести исход оркестратора в реакцию UI (статус-бар/диалог/поле)."""
-        s = self._s()
+        """Реакция UI на исход оркестратора: поле, диалог повтора; текст отказа —
+        SubmitOutcome.msg() (один перевод исходов на всё приложение)."""
         if outcome.status == "started":
             self.url_input.value        = ""
             self.url_input.border_color = None
             self._safe_update()
-        elif outcome.status == "invalid":
-            self._show_status(s.err_url_invalid, "error")
-            self.url_input.border_color = hex_to_flet(self._state.theme.status_error_color)
-            self._safe_update()
-        elif outcome.status == "at_capacity":
-            self._show_status(s.fmt("err_max_parallel", n=self._downloads.max_parallel), "warning")
-        elif outcome.status == "already_active":
-            self._show_status(s.err_already_active, "warning")
         elif outcome.status == "duplicate":
             # Эта ссылка уже была успешно загружена — спросить подтверждение.
             self._confirm_redownload(url, outcome.prev)
-        elif outcome.status == "no_exe":
-            self._show_status(
-                s.fmt("status_tool_missing", tool=outcome.tool or "yt-dlp"), "warning")
-        elif outcome.status == "proxy_unsupported":
-            self._show_status(s.fmt("err_proxy_unsupported", tool=outcome.tool), "error")
+        elif (msg := outcome.msg()) is not None:
+            self._show(msg)
+            if outcome.status == "invalid":
+                self.url_input.border_color = hex_to_flet(self._state.theme.status_error_color)
+                self._safe_update()
 
     def _submit_batch(self, urls: list) -> None:
         """Пачка ссылок: запущенные строки убираются из поля, проблемные
         (невалидные/не влезшие в лимит) остаются на виду; итог — в статус-баре."""
-        s = self._s()
         outcome = self._downloads.submit_batch(urls, self._selected_tool())
         started, leftover = outcome.started, outcome.leftover
         self.url_input.value = "\n".join(leftover)
         self._on_url_change(None)
         if started and not leftover:
-            self._show_status(s.fmt("batch_started", n=started), "ok")
-        elif outcome.proxy_refused_tool and not started:
-            self._show_status(
-                s.fmt("err_proxy_unsupported", tool=outcome.proxy_refused_tool), "error")
+            self._show(Msg.of("batch_started", "ok", n=started))
         elif started:
-            self._show_status(s.fmt("batch_skipped", n=started, m=len(leftover)), "warning")
+            self._show(Msg.of("batch_skipped", "warning", n=started, m=len(leftover)))
         else:
-            self._show_status(s.err_url_invalid, "error")
+            # Ни одна не пошла — настоящая причина, а не «неверная ссылка».
+            self._show((outcome.refusal and outcome.refusal.msg())
+                       or Msg.of("err_url_invalid", "error"))
         self._safe_update()
 
     # ── Добавление файлов-заданий (.torrent / .metalink) ─────────────────────
@@ -635,5 +614,5 @@ class MainScreen(ThemeTarget, I18nTarget):
 
     # ── Утилиты ───────────────────────────────────────────────────────────────
 
-    def _show_status(self, message: str, severity: str) -> None:
-        self._bus.emit(StatusMessageEvent(message=message, severity=severity))
+    def _show(self, msg: Msg) -> None:
+        self._bus.emit(StatusMessageEvent(msg))
