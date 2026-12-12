@@ -712,3 +712,88 @@ def test_ytdlp_and_aria2c_never_share_a_job_dir(paths):
     yt-dlp в папку загрузки (ревью фазы 8)."""
     s = snap("https://example.com/file.zip", download_path="C:/dl")
     assert YtDlpProvider(paths).temp_dir_for(s) != Aria2cProvider.part_dir_for(s)
+
+
+# ── Характеризация полной попытки (план 3, шаг 9.1: до разбора состояния) ─────
+
+def _fake_spawn(monkeypatch, output: bytes, rc: int = 0, on_spawn=None):
+    """Подменить запуск процесса: вывод — одним куском, затем выход с rc."""
+    chunks = [output]
+
+    async def read(_size):
+        return chunks.pop(0) if chunks else b""
+
+    class FakeProc:
+        pid, returncode = 4242, None
+        stdout = SimpleNamespace(read=read)
+
+        async def wait(self):
+            self.returncode = rc
+
+    async def spawn(argv, env=None):
+        if on_spawn is not None:
+            on_spawn(argv)
+        return FakeProc()
+
+    monkeypatch.setattr(providers_module, "spawn", spawn)
+
+
+def _attempt(provider, snapshot, exe):
+    """Попытка как у DownloadManager: команда → запуск → построчно наблюдение
+    и прогресс → итоговый путь."""
+    progress, codes = [], []
+    cmd = provider.build_command(exe, snapshot)
+
+    def on_line(line):
+        provider.observe_line(line)
+        progress.append(provider.parse_progress(line))
+
+    asyncio.run(provider.run(cmd, on_line, codes.append))
+    return progress, codes, provider.final_path()
+
+
+def test_magnet_attempt_moves_the_result_and_hides_metadata_progress(paths, tmp_path,
+                                                                      monkeypatch):
+    s = snap("magnet:?xt=urn:btih:abc", download_path=str(tmp_path))
+    part = Aria2cProvider.part_dir_for(s)
+
+    def write_result(_argv):
+        os.makedirs(part, exist_ok=True)
+        with open(os.path.join(part, "film.mkv"), "wb") as f:
+            f.write(b"data")
+
+    _fake_spawn(monkeypatch, b"[#aaaa11 15KiB/15KiB(100%)]\r[#bbbb22 1MiB/10MiB(10%)]\n"
+                             b"[#bbbb22 10MiB/10MiB(100%)]\n", on_spawn=write_result)
+    progress, codes, final = _attempt(Aria2cProvider(paths, FakeResolver()), s, "aria2c.exe")
+    assert progress == [None, 0.10, 1.0]          # 100% метаданных magnet подавлен
+    assert codes == [0]
+    assert final == str(tmp_path / "film.mkv") and (tmp_path / "film.mkv").exists()
+    assert not os.path.exists(os.path.dirname(part))   # .part убран
+
+
+def test_aria2_attempt_resumed_twice_suppresses_metadata_each_time(paths, tmp_path,
+                                                                    monkeypatch):
+    """Повтор попытки (пауза → продолжить) снова подавляет фазу метаданных."""
+    s = snap("magnet:?xt=urn:btih:abc", download_path=str(tmp_path))
+    provider = Aria2cProvider(paths, FakeResolver())
+    for _ in range(2):
+        _fake_spawn(monkeypatch, b"[#aaaa11 15KiB/15KiB(100%)]\n", rc=1)
+        progress, codes, final = _attempt(provider, s, "aria2c.exe")
+        assert progress == [None] and codes == [1] and final == ""
+
+
+def test_ytdlp_attempt_takes_the_moved_file_and_drops_its_temp_dir(paths, tmp_path,
+                                                                    monkeypatch):
+    s = snap("https://youtu.be/x", download_path=str(tmp_path))
+    provider = YtDlpProvider(paths, FakeResolver())
+    temp = provider.temp_dir_for(s)
+    os.makedirs(temp)
+    final = tmp_path / "v.mp4"
+    _fake_spawn(monkeypatch, (
+        f"[download] Destination: {temp}\\v.mp4\n"
+        "[download]  50.0% of 10MiB\n"
+        f'[MoveFiles] Moving file "{temp}\\v.mp4" to "{final}"\n').encode())
+    progress, codes, path = _attempt(provider, s, "yt-dlp.exe")
+    assert progress == [None, 0.5, None] and codes == [0]
+    assert path == str(final)
+    assert not os.path.exists(os.path.dirname(temp))   # пустые <id> и .part убраны
