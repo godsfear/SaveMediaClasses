@@ -66,15 +66,19 @@ DEFAULT_DENO_RELEASE_URL    = "https://api.github.com/repos/denoland/deno/releas
 # Для торрент/metalink-ссылок Aria2cProvider.build_command дополнительно
 # добавляет --check-integrity=true (структурно, в коде): докачка брошенной
 # загрузки без контрольного .aria2 идёт по хешам кусков, а не с нуля.
+# --follow-torrent=mem: скачанный по http(s) .torrent aria2 держит в памяти, а не
+# кладёт рядом с результатом (иначе «результат» — два элемента и папка загрузки).
 DEFAULT_ARIA2_ARGS          = ("--summary-interval=0 --console-log-level=warn "
                                "--continue=true --auto-file-renaming=false "
-                               "--allow-overwrite=true --auto-save-interval=1 --seed-time=0")
+                               "--allow-overwrite=true --auto-save-interval=1 --seed-time=0 "
+                               "--follow-torrent=mem")
 DEFAULT_ARIA2_PART_DIRNAME  = ".part"   # подпапка временных загрузок в папке назначения
 # Флаги РАЗДАЧИ (seed): проверить уже скачанные файлы и раздавать без лимита по
 # ratio (0.0 = без лимита), пока пользователь не остановит. --check-integrity нужен,
 # т.к. контрольный .aria2 удаляется после докачки (его перемещаем/чистим).
 DEFAULT_ARIA2_SEED_ARGS     = ("--summary-interval=0 --console-log-level=warn "
-                               "--check-integrity=true --seed-ratio=0.0 --bt-detach-seed-only=false")
+                               "--check-integrity=true --seed-ratio=0.0 --bt-detach-seed-only=false "
+                               "--follow-torrent=mem")
 
 # Браузеры для cookies (--cookies-from-browser): (ключ, i18n-ключ имени).
 # Единый реестр: дропдаун в настройках и переключатель главного экрана строятся

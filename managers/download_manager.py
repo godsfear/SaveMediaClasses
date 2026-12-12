@@ -60,7 +60,7 @@ class DownloadTask:
     # Попытка с устаревшим номером завершается молча — итог решает актуальная.
     attempt:   int   = 0
     _last_pct: float = -1.0   # последний эмитированный прогресс; -1 = ещё не было
-    _last_seed_log: float = -1e9   # monotonic последнего залогированного SEED (троттлинг)
+    _last_readout_log: float = -1e9   # monotonic последней залогированной сводки (троттлинг)
     # Кольцевой буфер последних НЕ-прогрессных строк вывода — диагностика при сбое.
     _tail: deque = field(default_factory=lambda: deque(maxlen=ERROR_TAIL_LINES), repr=False)
     _handle:   Optional[asyncio.Task] = field(default=None, repr=False)
@@ -297,14 +297,15 @@ class DownloadManager:
             provider.observe_line(line)
             pct = provider.parse_progress(line)
             if pct is None:
-                # При раздаче инструмент сыплет строки-сводки (~1/с) — их
-                # логируем редко; остальное (ошибки/notice) — как обычно,
-                # в том числе после паузы/отмены (почему процесс завершился).
-                if task.seed and provider.is_readout(line):
+                # Строки-сводки без процента (~1/с: раздача, фаза метаданных
+                # magnet, торрент без пиров) логируем редко — иначе застрявший
+                # magnet за сутки вытеснил бы из лога всё полезное. Остальное
+                # (ошибки/notice) — как обычно, в том числе после паузы/отмены.
+                if provider.is_readout(line):
                     now = time.monotonic()
-                    if now - task._last_seed_log < SEED_LOG_INTERVAL_SECONDS:
+                    if now - task._last_readout_log < SEED_LOG_INTERVAL_SECONDS:
                         return
-                    task._last_seed_log = now
+                    task._last_readout_log = now
                 task._tail.append(line)   # хвост для диагностики при сбое
                 tool_log.info(line)
             if task.cancelled or task.paused:

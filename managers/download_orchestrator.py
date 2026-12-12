@@ -202,6 +202,7 @@ class DownloadOrchestrator:
         # Та же проверка, что в submit: два процесса на одну ссылку делят .part.
         if self._dm.is_active_url(e.url):
             self._log.info("Resume skipped, URL is already downloading: %s", e.url)
+            self._report("err_already_active")
             return
         tool = e.source if e.source in self._providers else self._providers.default
         provider = self._providers.get(tool)
@@ -222,6 +223,7 @@ class DownloadOrchestrator:
         if self.launch(snapshot, tool, e.title or provider.display_name(e.url)) is None:
             # exe не найден — прежняя запись остаётся в истории.
             self._log.warning("Resume failed, %s executable not found: %s", tool, e.url)
+            self._report("status_tool_missing", tool=tool)
             return
         # Старую запись заменила новая (новый task_id) — не плодим дубли.
         if self._db is not None:
@@ -302,8 +304,13 @@ class DownloadOrchestrator:
         self._dm.cancel(task_id)
 
     def _report_proxy_refusal(self, tool: str) -> None:
+        self._report("err_proxy_unsupported", "error", tool=tool)
+
+    def _report(self, key: str, severity: str = "warning", **params) -> None:
+        """Отказ повтора из истории — строкой статуса: пользователь попадает на
+        главный экран и должен видеть, почему загрузки нет."""
         s = Locale.load(self._state.language)
-        self._bus.emit(StatusMessageEvent(s.fmt("err_proxy_unsupported", tool=tool), "error"))
+        self._bus.emit(StatusMessageEvent(s.fmt(key, **params), severity))
 
     # ── Обслуживание ──────────────────────────────────────────────────────────
 

@@ -3,6 +3,8 @@
 
 import asyncio
 
+import pytest
+
 from events import (
     EventBus, DownloadAcceptedEvent, DownloadParkedEvent, DownloadPausedEvent,
     ResumeDownloadEvent,
@@ -204,3 +206,22 @@ def test_timer_of_an_earlier_pause_does_not_park_a_repaused_task():
     assert dm.dropped == []                         # таймер первой паузы устарел
     asyncio.run(second[0](*second[1:]))
     assert dm.dropped == ["t"]
+
+
+@pytest.mark.parametrize("dm_kwargs,expected_key", [
+    ({"active_url": "https://youtu.be/x"}, "err_already_active"),
+    ({"add_result": None}, "status_tool_missing"),
+])
+def test_failed_resume_from_history_is_reported(dm_kwargs, expected_key):
+    """Повтор не запустился — строка статуса объясняет почему (раньше только лог,
+    а пользователь попадал на главный экран без загрузки)."""
+    from events import StatusMessageEvent
+    from i18n import Locale
+    bus, messages = EventBus(), []
+    bus.on(StatusMessageEvent, messages.append)
+    state = AppState()
+    orch, _ = make_orch(dm=FakeDM(**dm_kwargs), bus=bus, state=state)
+    orch._on_resume_download(ResumeDownloadEvent(
+        task_id="t-old", url="https://youtu.be/x", source="yt-dlp", params={}))
+    s = Locale.load(state.language)
+    assert [m.message for m in messages] == [s.fmt(expected_key, tool="yt-dlp")]

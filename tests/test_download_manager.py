@@ -469,3 +469,27 @@ def test_paused_task_is_not_parked_while_its_process_is_still_exiting():
         assert dm.drop(task_id) is True and not dm.is_active_url(_snap().url)
 
     asyncio.run(scenario())
+
+
+def test_status_readouts_are_throttled_for_downloads_too():
+    """Строки-сводки без процента (застрявший magnet) — в лог и хвост не чаще
+    раза в SEED_LOG_INTERVAL_SECONDS и у обычной загрузки, не только у раздачи."""
+    class Readouts(FakeProvider):
+        @classmethod
+        def is_readout(cls, line):
+            return line.startswith("[#")
+
+    async def scenario():
+        bus = EventBus()
+        done = _collect(bus, DownloadCompletedEvent)
+        provider = Readouts()
+        provider.rc = 1
+        provider.lines = ["[#a1 0B/0B CN:0]"] * 5 + ["ERROR: no peers"]
+        dm = make_live_dm({"fake": provider}, bus)
+        dm.add(_snap("magnet:?xt=urn:btih:abc"))
+        await _tick()
+        provider.release.set()
+        await _tick()
+        assert done[0].output_tail.splitlines() == ["[#a1 0B/0B CN:0]", "ERROR: no peers"]
+
+    asyncio.run(scenario())

@@ -568,3 +568,56 @@ def test_ytdlp_download_url_follows_end_of_options(paths):
     cmd = YtDlpProvider(paths, FakeResolver()).build_command(
         "yt-dlp.exe", snap("https://youtu.be/x"))
     assert cmd[-2:] == ["--", "https://youtu.be/x"]
+
+
+# ── Мелкие ошибки загрузок (план 2, шаг 5.2) ──────────────────────────────────
+
+def test_metadata_request_uses_flat_playlist(paths, monkeypatch):
+    """Без --flat-playlist ссылка на плейлист/канал разбиралась целиком → таймаут."""
+    seen = []
+
+    async def fake_exec(*argv, **kwargs):
+        seen.append(argv)
+        raise OSError("stop after argv")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    asyncio.run(YtDlpProvider(paths, FakeResolver()).fetch_thumbnail(
+        "yt-dlp.exe", snap("https://www.youtube.com/playlist?list=PL1")))
+    assert "--flat-playlist" in seen[0]
+
+
+@pytest.mark.parametrize("status,ctype,body,expected", [
+    (200, "image/jpeg", b"jpeg", b"jpeg"),
+    (404, "image/jpeg", b"not found", b""),           # страница ошибки
+    (200, "text/html", b"<html>", b""),               # не картинка
+    (200, "image/png", "too-big", b""),               # слишком большая
+], ids=["image", "http-404", "html", "too-big"])
+def test_thumbnail_is_stored_only_when_it_is_an_image(status, ctype, body, expected):
+    import httpx
+    from managers.providers import THUMBNAIL_MAX_BYTES, fetch_image
+    if body == "too-big":
+        body = b"x" * (THUMBNAIL_MAX_BYTES + 1)
+
+    async def run():
+        transport = httpx.MockTransport(
+            lambda _req: httpx.Response(status, headers={"content-type": ctype}, content=body))
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await fetch_image(client, "https://i.ytimg.com/vi/x/max.jpg")
+
+    assert asyncio.run(run()) == expected
+
+
+def test_aria2_keeps_downloaded_torrent_file_in_memory(paths):
+    """http(s)-ссылка на .torrent: сам файл .torrent не остаётся рядом с результатом."""
+    for seed in (False, True):
+        cmd = Aria2cProvider(paths).build_command(
+            "aria2c.exe", snap("https://ex.com/movie.torrent", download_path="C:/dl", seed=seed))
+        assert "--follow-torrent=mem" in cmd
+
+
+def test_torrent_helpers_do_not_open_urls(caplog):
+    caplog.set_level("WARNING")
+    assert torrent_name("https://ex.com/movie.torrent") == ""
+    assert torrent_infohash("https://ex.com/movie.torrent") == ""
+    assert content_hash("https://ex.com/movie.torrent") == ""
+    assert caplog.records == []          # раньше — три предупреждения с трассой

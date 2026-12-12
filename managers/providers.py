@@ -516,7 +516,10 @@ class YtDlpProvider(SubprocessProvider):
         try:
             result = await run_process(
                 [exe, *self._common_args(snapshot),
-                 "--dump-single-json", "--no-playlist", "--", self._url_arg(url)],
+                 # --flat-playlist: у ссылки на плейлист/канал --no-playlist не
+                 # действует — без него yt-dlp разбирал бы каждый ролик (таймаут).
+                 "--dump-single-json", "--no-playlist", "--flat-playlist",
+                 "--", self._url_arg(url)],
                 timeout=meta_timeout, env=self._resolver.process_env(),
                 stderr=subprocess.DEVNULL,
             )
@@ -546,14 +549,37 @@ class YtDlpProvider(SubprocessProvider):
                 headers={"User-Agent": "Mozilla/5.0"},
                 follow_redirects=True,
             ) as client:
-                resp = await client.get(thumb_url)
-                raw = resp.content
-
-            return (raw if raw else b""), data
+                raw = await fetch_image(client, thumb_url)
+            return raw, data
 
         except Exception:
             get_logger(self.SOURCE_NAME).warning("Failed to fetch thumbnail metadata", exc_info=True)
             return b"", {}
+
+
+THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024   # превью больше — не превью
+
+
+async def fetch_image(client, url: str) -> bytes:
+    """Картинка превью или b"": страница ошибки (404, HTML), не-картинка и
+    слишком большой ответ превью не становятся — метаданные при этом не
+    теряются (вызывающий отдаёт их отдельно)."""
+    import httpx
+    try:
+        async with client.stream("GET", url) as resp:
+            resp.raise_for_status()
+            if not resp.headers.get("content-type", "").lower().startswith("image/"):
+                return b""
+            raw = bytearray()
+            async for chunk in resp.aiter_bytes():
+                raw += chunk
+                if len(raw) > THUMBNAIL_MAX_BYTES:
+                    return b""
+            return bytes(raw)
+    except httpx.HTTPError:
+        get_logger(YtDlpProvider.SOURCE_NAME).info("Thumbnail not loaded: %s", url,
+                                                   exc_info=True)
+        return b""
 
 
 # ── Реализация: aria2c ────────────────────────────────────────────────────────
@@ -950,6 +976,8 @@ def _bdecode(data: bytes, i: int = 0):
 def torrent_name(path: str) -> str:
     """Настоящее имя содержимого из .torrent (info.name) — оно в метаданных торрента
     и не зависит от того, как назван сам .torrent-файл. '' если прочитать не удалось."""
+    if "://" in path:
+        return ""   # ссылка на .torrent, а не файл: читать нечего (aria2c скачает сам)
     try:
         with open(path, "rb") as f:
             meta, _ = _bdecode(f.read())
@@ -966,6 +994,8 @@ def torrent_infohash(path: str) -> str:
     """btih (v1) из .torrent: SHA-1 от ИСХОДНЫХ байтов словаря info (не перекодируем —
     иначе хеш разойдётся с реальным). Совпадает с btih из magnet того же контента.
     '' если прочитать не удалось. (v2-торренты с SHA-256 не покрываем — редкость.)"""
+    if "://" in path:
+        return ""   # ссылка на .torrent, а не файл
     try:
         with open(path, "rb") as f:
             data = f.read()
