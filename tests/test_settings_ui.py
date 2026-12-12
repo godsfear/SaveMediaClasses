@@ -1,0 +1,188 @@
+"""Редактор тем, строка цвета, очистка временных папок и действия истории —
+характеризация перед изменениями фазы 8 (план 3, шаг 8.0)."""
+
+import asyncio
+from types import SimpleNamespace
+
+import flet as ft
+import pytest
+
+from events import ResumeDownloadEvent, SettingsChangedEvent, StatusMessageEvent, ThemeChangedEvent
+from i18n import Locale
+from managers.download_orchestrator import SubmitOutcome
+from managers.models import DownloadRecord
+from paths import AppPaths
+from screens.history_screen import HistoryScreen
+from screens.settings import SettingsScreen
+from services import Services
+
+
+class Page(SimpleNamespace):
+    def __init__(self):
+        super().__init__(dialogs=[], tasks=[])
+
+    def update(self):
+        pass
+
+    def run_task(self, fn, *args):
+        self.tasks.append((fn, args))
+
+    def show_dialog(self, dialog):
+        self.dialogs.append(dialog)
+
+    def pop_dialog(self):
+        return self.dialogs.pop() if self.dialogs else None
+
+
+@pytest.fixture
+def ui(tmp_path):
+    svc = Services.create(AppPaths(app_dir=tmp_path), safe_update=lambda: None,
+                          task_runner=lambda *a, **k: None)
+    svc.state.language = "en"
+    page = Page()
+    settings = SettingsScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                              history=svc.history, safe_update=svc.safe_update,
+                              tool_binaries=["yt-dlp"])
+    events = []
+    for kind in (SettingsChangedEvent, ThemeChangedEvent, StatusMessageEvent, ResumeDownloadEvent):
+        svc.bus.on(kind, events.append)
+    return SimpleNamespace(svc=svc, page=page, editor=settings.theme_editor,
+                           general=settings.general, events=events)
+
+
+# ── Редактор тем ──────────────────────────────────────────────────────────────
+
+def test_mode_buttons_switch_theme_mode(ui):
+    ui.editor._set_mode("light")
+    assert ui.svc.state.theme_mode == "light"
+    assert ThemeChangedEvent in [type(e) for e in ui.events]
+
+
+def test_save_apply_and_delete_named_theme(ui):
+    st = ui.svc.state
+    st.theme_dark.accent_color = "123456"
+    ui.editor._open_save_dialog(None)
+    dialog = ui.page.dialogs[-1]
+    dialog.content.value = "Mine"
+    dialog.actions[1].on_click(None)                      # «Сохранить»
+    assert st.saved_themes["Mine"].config.accent_color == "123456"
+    assert ui.editor.set_dropdown.value == "Mine"
+
+    st.theme_dark.accent_color = "ABCDEF"
+    ui.editor._apply_saved_theme(None)
+    assert st.theme_dark.accent_color == "123456" and st.theme_mode == "dark"
+
+    ui.editor._delete_saved_theme(None)
+    assert "Mine" not in st.saved_themes and ui.editor.set_dropdown.value is None
+
+
+def test_save_dialog_requires_a_name(ui):
+    ui.editor._open_save_dialog(None)
+    dialog = ui.page.dialogs[-1]
+    dialog.content.value = "   "
+    dialog.content.update = lambda: None                  # поле не на странице
+    dialog.actions[1].on_click(None)
+    assert ui.svc.state.saved_themes == {} and dialog in ui.page.dialogs
+
+
+def test_reset_restores_the_active_palette_defaults(ui):
+    from config import ThemeConfig
+    ui.svc.state.theme_dark.bg_color = "000001"
+    ui.editor._reset_theme(None)
+    assert ui.svc.state.theme_dark == ThemeConfig.dark_default()
+
+
+# ── Строка цвета ──────────────────────────────────────────────────────────────
+
+def _row(ui, key="accent_color"):
+    return next(r for r in ui.editor.color_rows if r.field_key == key)
+
+
+def test_color_row_accepts_hex_with_hash_and_rejects_garbage(ui):
+    row = _row(ui)
+    row._field.value = "#abcdef"
+    row._on_field_change(None)
+    assert ui.svc.state.theme.accent_color == "ABCDEF"
+    row._field.value = "XYZ"
+    row._on_field_change(None)
+    assert ui.svc.state.theme.accent_color == "ABCDEF" and row._field.border_color
+
+
+def test_color_row_palette_sample_sets_the_color(ui):
+    row = _row(ui, "appbar_color")
+    row._apply("0D47A1")
+    assert ui.svc.state.theme.appbar_color.upper() == "0D47A1"
+    assert row._field.value == "0D47A1"
+
+
+# ── Очистка временных папок ───────────────────────────────────────────────────
+
+def test_clean_temp_asks_then_reports(ui, monkeypatch):
+    monkeypatch.setattr(ui.svc.downloads, "clean_temp", lambda: (2, 2048))
+    ui.general._clean_temp(None)
+    confirm = ui.page.dialogs[-1]
+    confirm.actions[1].on_click(None)                     # «Очистить»
+    result = ui.page.dialogs[-1]
+    assert "2" in result.content.value
+
+
+# ── Действия истории ──────────────────────────────────────────────────────────
+
+def _history(ui, rec, monkeypatch, seed_outcome=None):
+    history = SimpleNamespace(search=lambda text, status=None: [rec], stats=lambda: {},
+                              delete_record=lambda tid: deleted.append(tid))
+    deleted = []
+    if seed_outcome is not None:
+        monkeypatch.setattr(ui.svc.downloads, "seed", lambda r: seed_outcome)
+    screen = HistoryScreen(ui.page, state=ui.svc.state, bus=ui.svc.bus,
+                           downloads=ui.svc.downloads, history=history,
+                           safe_update=lambda: None)
+    return screen, deleted
+
+
+def _record(status, **kw):
+    return DownloadRecord(task_id="t1", url="magnet:?xt=urn:btih:a", source="aria2c",
+                          status=status, started_at=1.0, finished_at=2.0,
+                          error_message=None, **kw)
+
+
+def test_history_resume_asks_the_orchestrator(ui, monkeypatch):
+    screen, _ = _history(ui, _record("incomplete"), monkeypatch)
+    screen._resume(_record("incomplete"))
+    [event] = [e for e in ui.events if isinstance(e, ResumeDownloadEvent)]
+    assert event.task_id == "t1"
+
+
+def test_history_delete_removes_the_record(ui, monkeypatch):
+    screen, deleted = _history(ui, _record("failed"), monkeypatch)
+    screen._delete_record("t1")
+    assert deleted == ["t1"]
+
+
+def test_history_seed_refusal_is_reported(ui, monkeypatch):
+    rec = _record("completed", content_hash="a", file_path="C:/x")
+    screen, _ = _history(ui, rec, monkeypatch, SubmitOutcome("content_missing", tool="aria2c"))
+    screen._seed_start(rec)
+    [status] = [e for e in ui.events if isinstance(e, StatusMessageEvent)]
+    assert status.message == Locale.load("en").seed_content_missing
+
+
+def test_history_open_file_checks_the_file_first(ui, monkeypatch, tmp_path):
+    import screens.history_screen as module
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"x")
+    opened = []
+    monkeypatch.setattr(module, "open_path", opened.append)
+    screen, _ = _history(ui, _record("completed", file_path=str(video)), monkeypatch)
+    asyncio.run(screen._open_file(str(video)))
+    assert opened == [str(video)]
+    video.unlink()
+    asyncio.run(screen._open_file(str(video)))
+    assert opened == [str(video)]                         # удалённый не открывается
+
+
+def test_history_screen_controls_are_flet_controls(ui, monkeypatch):
+    screen, _ = _history(ui, _record("completed", file_path="C:/x.mp4"), monkeypatch)
+    screen.layout.visible = True
+    screen.refresh()
+    assert all(isinstance(c, ft.Control) for c in screen._list.controls)

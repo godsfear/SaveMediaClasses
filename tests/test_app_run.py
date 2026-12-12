@@ -1,0 +1,118 @@
+"""Успешный путь запуска приложения на подставной странице (план 3, шаг 8.0).
+
+Страница и окно — заглушки со стражем атрибутов по правилу conftest: поля
+dataclass Flet и свойства класса допустимы, остальное — ошибка (так ловится
+присваивание несуществующего свойства, как было с page.safe_area)."""
+
+import asyncio
+import dataclasses
+import json
+
+import flet as ft
+
+import app as app_module
+from app import SaveMediaApp
+from events import AppClosingEvent, ResumeDownloadEvent, SettingsChangedEvent
+from paths import AppPaths
+
+
+class _Guarded:
+    _spec: type = object
+
+    def __setattr__(self, name, value):
+        if not name.startswith("_"):
+            known = {f.name for f in dataclasses.fields(self._spec)}
+            if name not in known and not hasattr(self._spec, name):
+                raise AttributeError(f"{self._spec.__name__} has no property {name!r}")
+        object.__setattr__(self, name, value)
+
+
+class FakeWindow(_Guarded):
+    _spec = ft.Window
+
+    def __init__(self):
+        for name in ("width", "height", "left", "top", "on_event"):
+            object.__setattr__(self, name, None)
+        object.__setattr__(self, "visible", False)
+        object.__setattr__(self, "maximized", False)
+        object.__setattr__(self, "minimized", False)
+        object.__setattr__(self, "prevent_close", False)
+
+
+class _Done:
+    def done(self):
+        return True
+
+    def cancel(self):
+        pass
+
+
+class FakePage(_Guarded):
+    _spec = ft.Page
+
+    def __init__(self):
+        object.__setattr__(self, "controls", [])
+        object.__setattr__(self, "window", FakeWindow())
+        object.__setattr__(self, "appbar", None)
+        object.__setattr__(self, "bottom_appbar", None)
+        object.__setattr__(self, "platform", ft.PagePlatform.WINDOWS)
+        object.__setattr__(self, "dialogs", [])
+        object.__setattr__(self, "tasks", [])
+
+    def add(self, *controls):
+        self.controls.extend(controls)
+
+    def update(self):
+        pass
+
+    def run_task(self, fn, *args):
+        self.tasks.append((fn, args))
+        return _Done()
+
+    def show_dialog(self, dialog):
+        self.dialogs.append(dialog)
+
+    def pop_dialog(self):
+        return self.dialogs.pop() if self.dialogs else None
+
+
+def _run_app(tmp_path, monkeypatch):
+    created = []
+    real_create = app_module.Services.create
+
+    def create(*args, **kwargs):
+        svc = real_create(*args, **kwargs)
+        created.append(svc)
+        return svc
+
+    monkeypatch.setattr(app_module.Services, "create", staticmethod(create))
+    page = FakePage()
+    paths = AppPaths(app_dir=tmp_path)
+    asyncio.run(SaveMediaApp(paths)._run(page, app_module.get_logger("app")))
+    return page, created[0], paths
+
+
+def test_startup_builds_the_window_without_unknown_flet_properties(tmp_path, monkeypatch):
+    page, svc, _paths = _run_app(tmp_path, monkeypatch)
+    assert page.window.visible is True
+    assert page.appbar is not None and page.bottom_appbar is not None
+    assert len(page.controls) == 3                         # главный, настройки, история
+    assert page.dialogs == []                              # без проблем старта
+
+
+def test_resume_is_started_before_switching_to_the_main_screen(tmp_path, monkeypatch):
+    """Порядок подписчиков ResumeDownloadEvent: оркестратор (запуск, карточка)
+    раньше перехода на главный экран."""
+    _page, svc, _paths = _run_app(tmp_path, monkeypatch)
+    handlers = svc.bus._handlers[ResumeDownloadEvent]
+    owners = [getattr(h, "__self__", None) for h in handlers]
+    assert owners.index(svc.downloads) < len(owners) - 1   # навигация — после
+
+
+def test_settings_change_is_written_on_close(tmp_path, monkeypatch):
+    page, svc, paths = _run_app(tmp_path, monkeypatch)
+    svc.state.download_tool = "aria2c"
+    svc.bus.emit(SettingsChangedEvent())
+    svc.bus.emit(AppClosingEvent())
+    saved = json.loads(paths.config_file.read_text(encoding="utf-8"))
+    assert saved["settings"]["download_tool"] == "aria2c"

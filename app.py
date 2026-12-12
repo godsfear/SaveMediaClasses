@@ -82,7 +82,6 @@ class SaveMediaApp:
         # theme_ctrl.apply() из state до reveal окна.
         page.title      = "SaveMedia"
         page.padding    = 15
-        page.safe_area  = True
 
         # ── safe_update ───────────────────────────────────────────────────────
         def safe_update():
