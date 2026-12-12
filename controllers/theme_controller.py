@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import flet as ft
 
+from app_logging import get_logger
 from config import hex_to_flet
 from events import SettingsChangedEvent, ThemeChangedEvent
 
@@ -42,6 +43,9 @@ def set_theme_mode(state: "AppState", bus: "EventBus", mode: str) -> bool:
 class Themeable(Protocol):
     """Контракт экрана, который умеет применять тему."""
     def apply_theme(self, t: "ThemeConfig") -> None: ...
+
+
+_log = get_logger("app")
 
 
 class ThemeController:
@@ -79,7 +83,10 @@ class ThemeController:
         self._page.theme = ft.Theme(color_scheme_seed=hex_to_flet(t.accent_color))
         self._page.bgcolor = hex_to_flet(t.bg_color)
         for target in self._targets:
-            target.apply_theme(t)
+            try:
+                target.apply_theme(t)
+            except Exception:       # сбой одной части — не повод оставить другие без темы
+                _log.exception("Theme not applied to %s", type(target).__name__)
         self._update_bars(t)
 
     # ── Приватное ─────────────────────────────────────────────────────────────

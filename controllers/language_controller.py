@@ -10,10 +10,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Protocol
 
+from app_logging import get_logger
 from events import LanguageChangedEvent
 
 if TYPE_CHECKING:
     from services import Services
+
+
+_log = get_logger("app")
 
 
 class Localizable(Protocol):
@@ -30,5 +34,8 @@ class LanguageController:
 
     def apply(self) -> None:
         for target in self._targets:
-            target.rebuild_for_language()
+            try:
+                target.rebuild_for_language()
+            except Exception:       # сбой одной части — не повод оставить другие на старом языке
+                _log.exception("Language not applied to %s", type(target).__name__)
         self._svc.safe_update()

@@ -99,6 +99,7 @@
     "url_ffmpeg_download": "FFmpeg zip archive URL",
     "url_aria2_release": "aria2 releases API (version and archive)",
     "downloader_label": "Downloader",
+    "downloader_auto": "Auto",
     "quality_label": "Quality",
     "quality_best": "Best",
     "subs_label": "Subtitles",

@@ -38,7 +38,10 @@ Locale.configure(paths)
 # без явного выхода остался бы невидимый процесс.
 if not single_instance.acquire(single_instance.mutex_name(paths.data_dir)):
     if not single_instance.activate_existing():
-        single_instance.show_message(Locale.load().already_running)
+        # Язык — из config.json (выбранный пользователем, а не язык ОС).
+        from managers.config_manager import ConfigManager
+        single_instance.show_message(
+            Locale.load(ConfigManager.language_of(paths.config_file)).already_running)
     os._exit(0)
 
 # `flet run` исполняет файл как __main__, а production bundle импортирует модуль

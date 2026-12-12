@@ -197,6 +197,7 @@ class Strings:
 
     # Выбор загрузчика на главном экране (yt-dlp / aria2c)
     downloader_label:    str = ""
+    downloader_auto:     str = ""
 
     # Качество видео (пресеты yt-dlp); ключи пресетов (1080p и т.п.) не переводятся
     quality_label:       str = ""

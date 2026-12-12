@@ -6,6 +6,7 @@ Pull-модель: данные читаются из БД при открыти
 """
 
 import asyncio
+import re
 from typing import TYPE_CHECKING, Callable, Optional
 
 import flet as ft
@@ -48,6 +49,21 @@ _STATUS_ICON = {
 # перегружал цикл событий (а с ним и прогресс загрузок).
 _SEARCH_DEBOUNCE_SECONDS = 0.3
 
+
+
+# Технический текст ошибки в БД (DownloadManager): «Exit code N» или
+# «Exit code N (вид сбоя)» — так и у записей прежних версий.
+_EXIT_CODE_RE = re.compile(r"^Exit code (-?\d+)(?: \((\w+)\))?$")
+
+
+def error_text(message: str, s: Strings) -> str:
+    """Строка ошибки записи на языке интерфейса; иной текст — как есть."""
+    m = _EXIT_CODE_RE.match(message)
+    if not m:
+        return message
+    if m.group(2) == "youtube_auth_required":
+        return s.download_error_youtube_auth
+    return s.fmt("download_error_code", code=m.group(1))
 
 class HistoryScreen(ThemeTarget, I18nTarget):
     title_key = "appbar_history"
@@ -481,7 +497,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         внизу карточки — естественная цель клика)."""
         if not rec.error_message:
             return ft.Container(height=0)
-        text = ft.Text(rec.error_message, size=10,
+        text = ft.Text(error_text(rec.error_message, s), size=10,
                        color=hex_to_flet(t.status_error_color))
         if not rec.error_output:
             return text
@@ -503,7 +519,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             bgcolor=hex_to_flet(t.card_color),
             title=ft.Text(s.btn_error_details, size=16, weight=ft.FontWeight.W_600),
             content=ft.Column([
-                ft.Text(rec.error_message or "", size=12,
+                ft.Text(error_text(rec.error_message or "", s), size=12,
                         color=hex_to_flet(t.status_error_color),
                         visible=bool(rec.error_message)),
                 ft.Container(

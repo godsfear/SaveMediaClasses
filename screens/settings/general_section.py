@@ -253,6 +253,8 @@ class GeneralSettings:
         """Пункты дропдаунов: их тексты зависят от значений/реестров."""
         self._s = s
         self.history_keep_dropdown.options = self._history_keep_options(s)
+        if self.proxy_input.error:          # показанная ошибка — на новом языке
+            self._validate_proxy_field(show_error=True)
         for opt, (_code, label_key) in zip(self.cookies_browser_dropdown.options,
                                            COOKIE_BROWSERS):
             opt.text = getattr(s, label_key)

@@ -8,6 +8,7 @@ import flet as ft
 
 from config import hex_to_flet
 from i18n import Locale
+from screens.messages import msg_text
 
 if TYPE_CHECKING:
     from controllers.app_update_controller import AppUpdateController, AppUpdateState
@@ -104,7 +105,7 @@ class AboutDialog:
             btn.content, btn.on_click = s.update_install_now, self._confirm_install_now
         else:
             btn.content, btn.on_click = s.update_check, self._update.check
-        message = s.fmt(v.message.key, **dict(v.message.params)) if v.message else ""
+        message = msg_text(v.message, s) if v.message else ""
         text.value, text.tooltip = message, message or None  # полный текст при обрезке
         bar.visible, bar.value = v.progress_visible, v.progress
         self._safe_update()

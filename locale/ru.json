@@ -99,6 +99,7 @@
     "url_ffmpeg_download": "Ссылка на zip-архив FFmpeg",
     "url_aria2_release": "API релизов aria2 (версия и архив)",
     "downloader_label": "Загрузчик",
+    "downloader_auto": "Авто",
     "quality_label": "Качество",
     "quality_best": "Лучшее",
     "subs_label": "Субтитры",

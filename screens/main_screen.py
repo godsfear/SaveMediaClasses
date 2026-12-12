@@ -236,7 +236,7 @@ class MainScreen(ThemeTarget, I18nTarget):
             name_key     = _COOKIE_LABEL_KEYS.get(browser)
             browser_name = getattr(s, name_key, browser) if name_key else browser
             self.cookies_enabled_switch.disabled = False
-            self.cookies_enabled_switch.label    = s.cookies_switch_on.format(browser=browser_name)
+            self.cookies_enabled_switch.label    = s.fmt("cookies_switch_on", browser=browser_name)
 
     async def _remove_card_after_delay(self, task_id: str) -> None:
         await asyncio.sleep(self._state.timeouts.card_fade)
@@ -288,7 +288,7 @@ class MainScreen(ThemeTarget, I18nTarget):
             label=s.downloader_label,
             border_radius=8, width=130,
             focused_border_color=ft.Colors.BLUE,
-            options=[ft.dropdown.Option(key) for key in self._tool_options],
+            options=self._tool_option_list(s),
             value=self._state.download_tool,
             on_select=self._on_downloader_change,
         ))
@@ -427,6 +427,11 @@ class MainScreen(ThemeTarget, I18nTarget):
             self._state.ytdlp.parameters.quality.value = quality
         self._bus.emit(SettingsChangedEvent())   # выбор запоминается сразу
 
+    def _tool_option_list(self, s: Strings) -> list:
+        """Пункты загрузчика: «авто» — на языке интерфейса, имена программ — как есть."""
+        return [ft.dropdown.Option(key, s.downloader_auto if key == "auto" else None)
+                for key in self._tool_options]
+
     # ── Субтитры ──────────────────────────────────────────────────────────────
 
     def _subs_option_keys(self) -> list:
@@ -481,6 +486,7 @@ class MainScreen(ThemeTarget, I18nTarget):
         self.apply_language(s)
         self.quality_dropdown.options   = self._quality_options(s)
         self.subtitles_dropdown.options = self._subs_options(s)
+        self.downloader_dropdown.options = self._tool_option_list(s)
         self.update_cookies_ui()      # подпись зависит от выбранного браузера
         self._update_download_btn()   # tooltip зависит от занятости слотов
         self.update_folder_ui()       # текст зависит от выбранности папки

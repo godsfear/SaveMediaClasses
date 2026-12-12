@@ -705,3 +705,20 @@ def test_unknown_window_and_timeout_keys_survive_a_save(mgr):
     saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
     assert saved["window"]["future_dock"] == "left" and saved["window"]["width"] == 900
     assert saved["timeouts"]["future_retry"] == 3 and saved["timeouts"]["read"] == 40
+
+
+@pytest.mark.parametrize("content, expected", [
+    ('{"schema": 2, "language": "en"}', "en"),
+    ('{"schema": 2}', None),
+    ("{broken", None),
+    ('["not", "a", "dict"]', None),
+    (None, None),
+], ids=["set", "absent", "broken", "list", "missing"])
+def test_language_is_read_alone_for_the_already_running_message(tmp_path, content, expected):
+    """«SaveMedia уже запущен» — на языке из config.json, без полной загрузки
+    (R70)."""
+    from managers.config_manager import ConfigManager
+    path = tmp_path / "config.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    assert ConfigManager.language_of(path) == expected

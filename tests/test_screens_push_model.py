@@ -433,3 +433,81 @@ def test_reopening_history_rebuilds_no_cards_when_nothing_changed(svc, tmp_path,
     files["b"].unlink()
     open_screen()
     assert made[len(first):] == ["b"]
+
+
+# ── Перевод и тема (план 4, шаг 11.7) ─────────────────────────────────────────
+
+def test_auto_downloader_option_is_translated(svc):
+    """Пункт «auto» загрузчика — на языке интерфейса (R70)."""
+    from i18n import Locale
+    screen = _main(svc)
+    for lang in ("ru", "en"):
+        svc.state.language = lang
+        screen.rebuild_for_language()
+        auto = next(o for o in screen.downloader_dropdown.options if o.key == "auto")
+        assert auto.text == Locale.load(lang).downloader_auto
+
+
+def test_proxy_field_error_follows_the_language(svc):
+    from i18n import Locale
+    settings = _settings(svc)
+    general = settings.general
+    _type(general.proxy_input, "http://bad host:1", "on_blur")
+    svc.state.language = "en"
+    settings.rebuild_for_language()
+    assert general.proxy_input.error == Locale.load("en").proxy_invalid
+    svc.state.language = "ru"
+    settings.rebuild_for_language()
+    assert general.proxy_input.error == Locale.load("ru").proxy_invalid
+
+
+@pytest.mark.parametrize("stored, key, params", [
+    ("Exit code 1 (youtube_auth_required)", "download_error_youtube_auth", {}),
+    ("Exit code 2", "download_error_code", {"code": "2"}),
+    ("Exit code -1073741510", "download_error_code", {"code": "-1073741510"}),
+    ("OS error: [WinError 2]", None, None),
+], ids=["auth", "code", "negative", "other"])
+def test_history_error_line_is_translated(svc, stored, key, params):
+    """Технический текст из БД («Exit code N (kind)», и у старых записей) —
+    на языке интерфейса; иной текст — как есть (R70)."""
+    from i18n import Locale
+    from managers.models import DownloadRecord
+    from screens.history_screen import HistoryScreen
+    svc.state.language = "ru"
+    s = Locale.load("ru")
+    screen = HistoryScreen(_page(), state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                           history=svc.history, safe_update=svc.safe_update)
+    rec = DownloadRecord(task_id="t", url="https://x/t", source="yt-dlp", status="failed",
+                         started_at=1.0, finished_at=2.0, error_message=stored)
+    line = screen._error_line(rec, s, svc.state.theme)
+    expected = s.fmt(key, **params) if key else stored
+    assert line.value == expected
+
+
+def test_one_failing_theme_or_language_target_does_not_stop_the_others(svc):
+    """Сбой одной части интерфейса — в лог; остальные части и итоговая
+    отрисовка выполняются (R84)."""
+    from controllers import ThemeController
+    from controllers.language_controller import LanguageController
+    done, updates = [], []
+    svc.safe_update = lambda: updates.append(1)
+
+    class Broken:
+        def apply_theme(self, t):
+            raise RuntimeError("broken")
+
+        def rebuild_for_language(self):
+            raise RuntimeError("broken")
+
+    class Fine:
+        def apply_theme(self, t):
+            done.append("theme")
+
+        def rebuild_for_language(self):
+            done.append("language")
+
+    page = SimpleNamespace(theme_mode=None, theme=None, bgcolor=None, appbar=None,
+                           bottom_appbar=None)
+    ThemeController(page, svc, targets=[Broken(), Fine()]).apply()
+    LanguageController(svc, targets=[Broken(), Fine()]).apply()
+    assert done == ["theme", "language"] and updates == [1]

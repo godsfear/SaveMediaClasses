@@ -340,6 +340,18 @@ class ConfigManager:
         return self._write_json(self.config_file, {"schema": CONFIG_SCHEMA, **self._unknown,
                                                    **diff, "language": state.language})
 
+    @staticmethod
+    def language_of(config_file) -> str | None:
+        """Язык из config.json без полной загрузки (сообщение «уже запущено»
+        до старта приложения); None — не задан или файл не читается."""
+        try:
+            with open(config_file, "r", encoding="utf-8-sig") as f:
+                raw = json.load(f)
+        except (OSError, ValueError, UnicodeDecodeError):
+            return None
+        lang = raw.get("language") if isinstance(raw, dict) else None
+        return lang if isinstance(lang, str) and lang else None
+
     def load_cache(self) -> RuntimeCache:
         """cache.json → RuntimeCache. Нет файла — кэш из конфига схемы 1 (если
         только что мигрировали) или пустой; битый — пустой: это не настройки,
