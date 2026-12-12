@@ -136,3 +136,20 @@ def test_panel_rows_and_cache_come_from_tools_status():
     assert row.token == "status_warning_color"          # цвет — по статусу из ToolsStatus
     assert svc.cache.tool_versions == tools.status.versions
     assert panels[-1].mode == "update"
+
+
+def test_update_via_package_manager_hint_survives_the_recheck():
+    """Сборка поставщика старее цели winget: подсказка — итог обновления,
+    перепроверка её не затирает и не сменяет на «готово»."""
+    class Tools(FakeTools):
+        async def update_all(self, specs, state, proxy, on_status, on_progress, on_done,
+                             busy=None):
+            self.calls.append("update")
+            on_status("ffmpeg", "package", "winget")
+            on_done(False)
+
+    ctrl, panels, _ = _controller(Tools())
+    asyncio.run(ctrl._update_tools())
+    message = panels[-1].message
+    assert message.key == "tool_name_status" and message.severity == "warning"
+    assert dict(dict(message.params)["status"].params) == {"hint": "winget"}

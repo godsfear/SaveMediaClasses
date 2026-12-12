@@ -14,13 +14,15 @@ def _parse_no_version(output: str, package_id: str) -> str | None:
 
 def _parse_winget_table(output: str, package_id: str) -> str | None:
     """Разобрать локализованную таблицу winget по стабильному package ID.
-    '' — таблица распознана, пакета в ней нет (обновлений нет); None — таблицы
-    нет вовсе (формат winget изменился): «неизвестно», а не «актуален»."""
+    '' — обновлений для пакета нет (его нет в таблице; или таблицы нет вовсе —
+    winget с кодом 0 пишет лишь «Не найдены установленные пакеты…»); None —
+    пакет в выводе есть, а таблицы нет (формат winget изменился): «неизвестно»,
+    а не «актуален»."""
     lines = output.splitlines()
+    expected = package_id.casefold()
     # Строка-разделитель под заголовком — из дефисов на любом языке интерфейса.
     if not any(len(line.strip()) >= 3 and set(line.strip()) == {"-"} for line in lines):
-        return None
-    expected = package_id.casefold()
+        return None if expected in output.casefold() else ""
     for line in lines:
         tokens = line.split()
         folded = [token.casefold() for token in tokens]

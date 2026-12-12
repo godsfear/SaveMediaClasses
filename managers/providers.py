@@ -558,6 +558,8 @@ class YtDlpProvider(SubprocessProvider):
 
 
 THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024   # превью больше — не превью
+# JPEG, PNG, GIF, WebP (RIFF): по ним узнаём картинку, отданную как octet-stream (S3, CDN).
+_IMAGE_SIGNATURES = (b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF")
 
 
 async def fetch_image(client, url: str) -> bytes:
@@ -568,13 +570,17 @@ async def fetch_image(client, url: str) -> bytes:
     try:
         async with client.stream("GET", url) as resp:
             resp.raise_for_status()
-            if not resp.headers.get("content-type", "").lower().startswith("image/"):
-                return b""
+            ctype = resp.headers.get("content-type", "").lower()
+            is_image = ctype.startswith("image/")
+            if not is_image and "octet-stream" not in ctype:
+                return b""          # страница ошибки, HTML
             raw = bytearray()
             async for chunk in resp.aiter_bytes():
                 raw += chunk
                 if len(raw) > THUMBNAIL_MAX_BYTES:
                     return b""
+            if not is_image and not bytes(raw[:4]).startswith(_IMAGE_SIGNATURES):
+                return b""
             return bytes(raw)
     except httpx.HTTPError:
         get_logger(YtDlpProvider.SOURCE_NAME).info("Thumbnail not loaded: %s", url,

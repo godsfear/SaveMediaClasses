@@ -12,6 +12,7 @@ WindowController — управление окном приложения.
 
 from __future__ import annotations
 
+import ctypes
 import os
 from dataclasses import replace
 from typing import TYPE_CHECKING
@@ -69,7 +70,7 @@ def monitor_work_area(geo) -> tuple[int, int, int, int] | None:
             return None
         work = info.rcWork
         return work.left, work.top, work.right - work.left, work.bottom - work.top
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, ctypes.ArgumentError):
         _log.debug("Monitor work area unavailable", exc_info=True)
         return None
 
@@ -101,7 +102,6 @@ def own_window_handle() -> int | None:
     if os.name != "nt":
         return None
     try:
-        import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32
         pid, found = os.getpid(), []
@@ -109,10 +109,12 @@ def own_window_handle() -> int | None:
         @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
         def visit(hwnd, _lparam):
             owner = wintypes.DWORD()
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            # HWND — указатель: без обёртки ctypes передал бы его как int и
+            # уронил большой дескриптор с ArgumentError.
+            user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(owner))
             if owner.value == pid:
                 name = ctypes.create_unicode_buffer(64)
-                user32.GetClassNameW(hwnd, name, 64)
+                user32.GetClassNameW(wintypes.HWND(hwnd), name, 64)
                 if name.value == _FLUTTER_WINDOW_CLASS:
                     found.append(hwnd)
                     return False
@@ -120,7 +122,7 @@ def own_window_handle() -> int | None:
 
         user32.EnumWindows(visit, 0)
         return found[0] if found else None
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, ctypes.ArgumentError):
         _log.debug("Own window handle unavailable", exc_info=True)
         return None
 
@@ -128,17 +130,17 @@ def own_window_handle() -> int | None:
 def get_window_placement(hwnd: int) -> "tuple[tuple[int, int, int, int], bool] | None":
     """(нормальный прямоугольник, развёрнуто) окна; None — не удалось."""
     try:
-        import ctypes
+        from ctypes import wintypes
         wp = _placement_struct()()
         wp.length = ctypes.sizeof(wp)
-        if not ctypes.windll.user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+        if not ctypes.windll.user32.GetWindowPlacement(wintypes.HWND(hwnd), ctypes.byref(wp)):
             return None
         r = wp.rcNormalPosition
         # Свёрнутое окно помнит, во что разворачиваться: WPF_RESTORETOMAXIMIZED.
         maximized = (wp.showCmd == _SW_SHOWMAXIMIZED
                      or bool(wp.flags & _WPF_RESTORETOMAXIMIZED))
         return (r.left, r.top, r.right, r.bottom), maximized
-    except (OSError, AttributeError):
+    except (OSError, AttributeError, ctypes.ArgumentError):
         _log.debug("GetWindowPlacement failed", exc_info=True)
         return None
 
@@ -147,15 +149,15 @@ def set_window_placement(hwnd: int, rect: tuple[int, int, int, int]) -> bool:
     """Поставить нормальный прямоугольник, не показывая скрытое окно. Окно,
     которое оказалось бы вне всех мониторов, Windows сама вернёт на видимый."""
     try:
-        import ctypes
         from ctypes import wintypes
         user32 = ctypes.windll.user32
         wp = _placement_struct()()
         wp.length = ctypes.sizeof(wp)
-        wp.showCmd = _SW_SHOWNORMAL if user32.IsWindowVisible(hwnd) else _SW_HIDE
+        wp.showCmd = (_SW_SHOWNORMAL if user32.IsWindowVisible(wintypes.HWND(hwnd))
+                      else _SW_HIDE)
         wp.rcNormalPosition = wintypes.RECT(*rect)
-        return bool(user32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
-    except (OSError, AttributeError):
+        return bool(user32.SetWindowPlacement(wintypes.HWND(hwnd), ctypes.byref(wp)))
+    except (OSError, AttributeError, ctypes.ArgumentError):
         _log.debug("SetWindowPlacement failed", exc_info=True)
         return False
 

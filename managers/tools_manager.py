@@ -40,6 +40,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
 from dataclasses import dataclass, field
@@ -374,6 +376,9 @@ class ToolsManager:
             # tools_dir может быть в профиле пользователя и ещё не существовать —
             # создаём перед первой записью (stream_to_file пишет в неё напрямую).
             os.makedirs(self._paths.tools_dir, exist_ok=True)
+            # Остатки установки, оборванной падением или снятием процесса.
+            for stale in Path(self._paths.tools_dir).glob(".staging-*"):
+                shutil.rmtree(stale, ignore_errors=True)
             async with httpx.AsyncClient(proxy=proxy_url, timeout=state.timeouts.tool_download,
                                          follow_redirects=True) as client:
                 for spec in specs:

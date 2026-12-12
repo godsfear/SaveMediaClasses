@@ -9,7 +9,7 @@ from typing import Any, Dict
 from config.constants import (
     CARD_LINGER_SECONDS, THUMBNAIL_SOCK_TIMEOUT, THUMBNAIL_TIMEOUT,
 )
-from config.utils import safe_float, safe_int
+from config.utils import safe_bool, safe_float, safe_int
 
 
 @dataclass
@@ -57,7 +57,7 @@ class WindowConfig:
             # Координаты бывают отрицательными: монитор слева/сверху от основного.
             left   = safe_int(d.get("left"), defaults.left),
             top    = safe_int(d.get("top"),  defaults.top),
-            maximized = d.get("maximized") is True,
+            maximized = safe_bool(d.get("maximized"), False),
             placement = WindowConfig._rect(d.get("placement")),
         )
 

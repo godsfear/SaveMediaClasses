@@ -373,8 +373,11 @@ class Locale:
                 raise ValueError("locale is not a JSON object")
         except (OSError, ValueError, UnicodeDecodeError):
             _log.warning("Locale %s could not be read", path, exc_info=True)
-            # Английский — а не пустой интерфейс без единой подписи.
-            return cls.load(cls.DEFAULT_LANG) if lang != cls.DEFAULT_LANG else Strings()
+            # Английский — а не пустой интерфейс без единой подписи. В кэш: load
+            # зовут на каждое событие прогресса, файл не перечитываем.
+            result = cls.load(cls.DEFAULT_LANG) if lang != cls.DEFAULT_LANG else Strings()
+            cls._cache[lang] = result
+            return result
 
         # Заполняем только известные поля — лишние ключи в JSON игнорируются
         known = {f.name for f in fields(Strings)}

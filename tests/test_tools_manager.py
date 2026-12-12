@@ -412,7 +412,7 @@ def test_failed_or_unrecognized_winget_check(tmp_path, monkeypatch):
     _manager, remote = _check_winget(tmp_path, FakeTool(remote="9.9.9"))
     assert remote == {"fake": "9.9.9"}
 
-    _with_winget(monkeypatch, _ok("completely different output"))
+    _with_winget(monkeypatch, _ok("Fake Vendor.Fake 1.0.0 -> 2.0.0"))
     _manager, remote = _check_winget(tmp_path, FakeTool(remote="9.9.9"))
     assert remote == {"fake": VersionError.UNKNOWN}
 
@@ -463,3 +463,14 @@ def test_system_upgrade_falls_back_to_managed_copy_when_vendor_is_new(tmp_path, 
     installed, statuses = _update_winget_tool(tmp_path, monkeypatch, vendor="2.1",
                                               upgrade=upgrade)
     assert installed == [True] and statuses[-1] == "ok"
+
+
+def test_update_removes_staging_left_by_an_interrupted_install(tmp_path):
+    stale = tmp_path / "tools" / ".staging-abc"
+    stale.mkdir(parents=True)
+    (stale / "yt-dlp.exe").write_bytes(b"half")
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), StubResolver(""))
+    asyncio.run(manager.update_all([], AppState(), None, on_status=lambda *a: None,
+                                   on_progress=lambda pct: None,
+                                   on_done=lambda *a, **kw: None))
+    assert not stale.exists()

@@ -591,7 +591,9 @@ def test_metadata_request_uses_flat_playlist(paths, monkeypatch):
     (404, "image/jpeg", b"not found", b""),           # страница ошибки
     (200, "text/html", b"<html>", b""),               # не картинка
     (200, "image/png", "too-big", b""),               # слишком большая
-], ids=["image", "http-404", "html", "too-big"])
+    (200, "application/octet-stream", b"\xff\xd8\xff\xe0jpeg", b"\xff\xd8\xff\xe0jpeg"),  # S3
+    (200, "binary/octet-stream", b"<html>", b""),     # octet-stream, но не картинка
+], ids=["image", "http-404", "html", "too-big", "octet-jpeg", "octet-html"])
 def test_thumbnail_is_stored_only_when_it_is_an_image(status, ctype, body, expected):
     import httpx
     from managers.providers import THUMBNAIL_MAX_BYTES, fetch_image

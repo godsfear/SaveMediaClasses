@@ -176,10 +176,13 @@ class ToolsController:
         self._publish(mode="updating", message=Msg.of("status_prep", "ok"),
                       progress=0.0, progress_visible=True)
 
-        result: dict[str, Any] = {"had_errors": False, "critical": "", "postponed": False}
+        result: dict[str, Any] = {"had_errors": False, "critical": "", "postponed": False,
+                                  "via_manager": None}
 
         def on_status(tool_name: str, code: str, detail: str) -> None:
             result["postponed"] = result["postponed"] or code == "busy"
+            if code == "package":
+                result["via_manager"] = (tool_name, detail)
             key, severity = _INSTALL_STATUS.get(code, _INSTALL_STATUS["error"])
             status = Msg.of(key, severity, hint=detail, detail=detail)
             # Статус — у каждого бинарника инструмента (ffmpeg и ffprobe ставятся
@@ -219,5 +222,12 @@ class ToolsController:
         elif result["postponed"]:
             # Часть инструментов не заменена: начались загрузки.
             self._publish(message=Msg.of("update_busy", "warning"))
+        elif result["via_manager"]:
+            # Перепроверка перерисовала строки — подсказка «обновите через
+            # winget» остаётся итогом, а не «готово».
+            tool, manager = result["via_manager"]
+            self._publish(message=Msg.of(
+                "tool_name_status", "warning", name=tool,
+                status=Msg.of("tool_update_via_manager", "warning", hint=manager)))
         else:
             self._publish(message=Msg.of("status_done_ok", "ok"))

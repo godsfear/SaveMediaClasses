@@ -95,9 +95,14 @@ FFmpeg GPL nightly          BtbN.FFmpeg.GPL.8.1  8.1.1   8.1.2     winget
     assert package_manager_for("winget").parse_available_version(
         output, "Gyan.FFmpeg",
     ) == ""
-    # Таблицы нет (формат изменился) — «неизвестно», а не «актуален».
+    # Обновлений нет совсем: winget (код 0) пишет только сообщение, без таблицы.
     assert package_manager_for("winget").parse_available_version(
-        "Не найдены установленные пакеты", "BtbN.FFmpeg.GPL.8.1",
+        "Не найдены установленные пакеты, соответствующие введенным условиям.",
+        "BtbN.FFmpeg.GPL.8.1",
+    ) == ""
+    # Пакет в выводе есть, а таблицы нет (формат изменился) — «неизвестно».
+    assert package_manager_for("winget").parse_available_version(
+        "FFmpeg | BtbN.FFmpeg.GPL.8.1 | 8.1.1 | 8.1.2", "BtbN.FFmpeg.GPL.8.1",
     ) is None
 
 

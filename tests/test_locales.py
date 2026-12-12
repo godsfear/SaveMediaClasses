@@ -60,3 +60,6 @@ def test_locale_with_bom_loads_and_broken_falls_back_to_english(tmp_path, monkey
 
     expected = json.loads(ru if content is None else (LOCALE_DIR / "en.json").read_bytes())
     assert strings.btn_open_log == expected["btn_open_log"]
+    # Повторный вызов (на каждое событие прогресса) — из кэша, без чтения файла.
+    (tmp_path / "ru.json").unlink()
+    assert Locale.load("ru") is strings

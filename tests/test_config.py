@@ -233,6 +233,11 @@ def test_dict_diff_keeps_only_changes_and_writes_incomplete_dicts_whole():
     assert dict_diff({"a": True}, {"a": 1}) == {"a": True}
 
 
+def test_window_maximized_accepts_bool_strings():
+    assert WindowConfig.from_dict({"maximized": "true"}).maximized is True
+    assert WindowConfig.from_dict({"maximized": 1}).maximized is False
+
+
 def test_timeouts_reject_infinity_and_strings():
     restored = TimeoutsConfig.from_dict({"connect": 1e999, "read": "inf", "version_probe": "nan"})
     assert restored == TimeoutsConfig()
