@@ -148,9 +148,9 @@ class DownloadManager:
 
     def has_running_processes(self) -> bool:
         """Есть живые задачи — качаются, ждут слота или раздают (aria2c держит
-        файлы). Перезапуск/замена бинарников прервали бы их. Паузные — нет:
-        их процесс уже убит."""
-        return any(not t.paused for t in self._active.values())
+        файлы). Перезапуск/замена бинарников прервали бы их. Паузные — нет,
+        если их процесс уже вышел (taskkill бывает не мгновенным)."""
+        return any(not t.paused or t.live for t in self._active.values())
 
     @property
     def at_capacity(self) -> bool:
@@ -238,6 +238,7 @@ class DownloadManager:
             task.paused = False
             task.attempt += 1   # прежняя попытка могла ещё не выйти — она уступит новой
             task._last_pct = -1.0   # первую сводку докачки — сообщить, даже на том же %
+            task._tail.clear()      # «Подробности» сбоя — вывод только новой попытки
             self._bus.emit(DownloadResumedEvent(
                 task_id=task_id))
             task._handle = self._task_runner(self._run, task, task.attempt)
@@ -261,9 +262,10 @@ class DownloadManager:
     # ── Внутренняя логика ─────────────────────────────────────────────────────
 
     async def _run(self, task: DownloadTask, attempt: int = 0) -> None:
-        # Раздача слот не берёт (см. active_count).
-        slot = contextlib.nullcontext() if task.seed else self._slot()
-        async with task._lock, slot:
+        # Блокировка задачи и слот — раздельно: отменённая, пока ждала выхода
+        # прежней попытки, финализируется сразу, а не после чужой загрузки,
+        # занявшей освободившийся слот.
+        async with task._lock:
             # Папка загрузки — в потоке (сетевой диск не замораживает окно) и до
             # проверок ниже: пауза, отмена и закрытие за это время учтены ими.
             if task.snapshot.download_path:
@@ -273,22 +275,31 @@ class DownloadManager:
                 except Exception:
                     self._log.exception("Failed to create download directory: %s",
                                         task.snapshot.download_path)
-            if attempt != task.attempt or self._active.get(task.task_id) is not task:
-                return   # устаревшая попытка или задача уже финализирована
-            if task.cancelled:
-                # Отменили, пока попытка ждала выхода прежней (пауза → «продолжить»
-                # → отмена): процесс не запускаем. Раздачу остановили до старта —
-                # контент цел, это не отмена загрузки (иначе запись 'cancelled').
-                self._finalize(task, SeedStoppedEvent(task_id=task.task_id) if task.seed
-                               else DownloadCancelledEvent(task_id=task.task_id))
+            if not self._still_due(task, attempt):
                 return
-            if task.paused:
-                return   # пауза пришла, пока задача ждала слот — ждём resume()
-            task.live = True
-            try:
-                await self._attempt(task, attempt)
-            finally:
-                task.live = False
+            # Раздача слот не берёт (см. active_count).
+            async with contextlib.nullcontext() if task.seed else self._slot():
+                if not self._still_due(task, attempt):    # пока ждали слот
+                    return
+                task.live = True
+                try:
+                    await self._attempt(task, attempt)
+                finally:
+                    task.live = False
+
+    def _still_due(self, task: DownloadTask, attempt: int) -> bool:
+        """Попытке ещё идти: не устарела, задача не финализирована и не на паузе.
+        Отменённую — финализировать (процесс не запускаем)."""
+        if attempt != task.attempt or self._active.get(task.task_id) is not task:
+            return False   # устаревшая попытка или задача уже финализирована
+        if task.cancelled:
+            # Отменили, пока попытка ждала выхода прежней (пауза → «продолжить»
+            # → отмена) или слота. Раздачу остановили до старта — контент цел,
+            # это не отмена загрузки (иначе запись 'cancelled').
+            self._finalize(task, SeedStoppedEvent(task_id=task.task_id) if task.seed
+                           else DownloadCancelledEvent(task_id=task.task_id))
+            return False
+        return not task.paused   # пауза — ждём resume()
 
     async def _attempt(self, task: DownloadTask, attempt: int) -> None:
         """Одна попытка с процессом: от сборки команды до итога."""

@@ -139,7 +139,9 @@ def test_magnet_download_keeps_its_metadata_out_of_the_result(tmp_path):
         snap = dataclasses.replace(snap, seed=False)
         job = provider.build_command(provider.resolve_exe(), snap)
         codes = []
-        asyncio.run(provider.run(job, lambda line: None, codes.append))
-    assert codes == [0]
+        # Как DownloadManager: каждая строка — в observe_line (итог по отчёту aria2c).
+        asyncio.run(provider.run(job, lambda line: provider.observe_line(job, line),
+                                 codes.append))
+    assert codes == [0] and job.results          # «Download Results» разобран
     assert sorted(os.listdir(dl)) == ["clip.bin"]
     assert os.path.isfile(torrents / f"{t.btih}.torrent")

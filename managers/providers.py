@@ -26,7 +26,7 @@ import shutil
 import subprocess
 import tempfile
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Callable, ClassVar, Iterable
 from urllib.parse import urlsplit
 
@@ -148,6 +148,9 @@ class Attempt:
     keep_torrent: str = ""
     keep_as:      str = ""
     keep_move:    bool = False
+    # Итог по отчёту самого инструмента: aria2c — пути из «Download Results»,
+    # yt-dlp — цели [MoveFiles]. Из .part переносится только он.
+    results:      list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -513,10 +516,26 @@ class YtDlpProvider(SubprocessProvider):
 
     # ── DownloadProvider protocol ─────────────────────────────────────────────
 
+    # Плейлист или канал: «Downloading item N of M» (старые — «video»).
+    _ITEM_RE = re.compile(r"^\[download\] Downloading (?:item|video) \d+ of (\d+)")
+    _MOVED_RE = re.compile(r'^\[MoveFiles\] Moving file "(?:.+)" to "(.+)"$')
+
     def observe_line(self, attempt: Attempt, line: str) -> None:
-        # Плейлист даёт много файлов — «итогового пути» у него нет.
+        # Много файлов — «итогового пути» нет: плейлист включён, или ссылка —
+        # канал/плейлист, на чистую ссылку которого --no-playlist не действует
+        # (несколько элементов или разных итоговых файлов).
         if attempt.playlist:
             return
+        m = self._ITEM_RE.match(line)
+        if m and int(m.group(1)) > 1:
+            attempt.playlist, attempt.final_path = True, ""
+            return
+        m = self._MOVED_RE.match(line)
+        if m and m.group(1).strip() not in attempt.results:
+            attempt.results.append(m.group(1).strip())
+            if len(attempt.results) > 1:
+                attempt.playlist, attempt.final_path = True, ""
+                return
         for rx in self._PATH_RES:
             m = rx.match(line)
             if m:
@@ -844,6 +863,16 @@ class Aria2cProvider(SubprocessProvider):
     def resolve_exe(self) -> str:
         return self._resolver.resolve("aria2c").path
 
+    # Строка «Download Results»: gid|OK|скорость|путь; у торрента — первый файл
+    # и «(N more)», у метаданных и .torrent по ссылке — [MEMORY]… (проверено на
+    # aria2c 1.37.0).
+    _RESULT_RE = re.compile(r"^[0-9a-f]{6}\|OK\s*\|[^|]*\|(.+?)(?: \(\d+more\))?$")
+
+    def observe_line(self, attempt: Attempt, line: str) -> None:
+        m = self._RESULT_RE.match(line)
+        if m and not m.group(1).startswith("[MEMORY]"):
+            attempt.results.append(m.group(1))
+
     def build_command(self, exe: str, snapshot: DownloadSnapshot) -> Attempt:
         s    = snapshot
         o    = self.options_of(s)
@@ -856,10 +885,13 @@ class Aria2cProvider(SubprocessProvider):
         url    = s.seed_torrent if s.seed and s.seed_torrent else s.url
         low    = safe_str(url).strip().lower()
         magnet = low.startswith("magnet:")
+        # Вид ссылки — по её пути: у ссылок со схемой без ?query и #фрагмента
+        # (?passkey= частных трекеров), у локального файла — как есть («#» в имени).
+        target = low if _is_local(low) else low.split("#", 1)[0].split("?", 1)[0]
+        task_file = target.endswith(_TASK_FILE_EXTENSIONS)
         # Двухфазная загрузка — своя GID первой фазы (метаданные / файл-задание).
         two_phase = magnet or (low.startswith(("http://", "https://", "ftp://", "sftp://"))
-                               and low.split("?", 1)[0].endswith((".torrent", ".metalink",
-                                                                  ".meta4")))
+                               and task_file)
         gid = _new_gid() if two_phase else ""
         gid_args = [f"--gid={gid}"] if gid else []
 
@@ -887,8 +919,7 @@ class Aria2cProvider(SubprocessProvider):
         # aria2 хеширует имеющееся и докачивает только недостающие куски.
         # Для http/ftp без контрольных сумм флаг эффекта не имеет — добавляем
         # структурно и только там, где он работает (как --dir/--all-proxy).
-        if (magnet or low.startswith("metalink:")
-                or low.endswith((".torrent", ".metalink"))):
+        if magnet or low.startswith("metalink:") or task_file:
             args.append("--check-integrity=true")
 
         # Качаем во временную подпапку <part_dirname>/<id>; финал — папка загрузки.
@@ -970,6 +1001,12 @@ class Aria2cProvider(SubprocessProvider):
         куски в одноимённый чужой файл. В конце убираем временную подпапку и, если
         опустела, родительский .part."""
         names = [n for n in os.listdir(attempt.temp_dir) if not n.endswith(".aria2")]
+        # Итог — по отчёту aria2c: верхние элементы его путей. Остальное в
+        # .part — от прежних попыток (имя по Content-Disposition сменилось):
+        # остаётся там до ручной очистки. Отчёта нет — переносится всё.
+        reported = _top_items(attempt.temp_dir, attempt.results)
+        if reported:
+            names = [n for n in names if os.path.normcase(n) in reported]
         target = attempt.final_dir
         if any(os.path.exists(os.path.join(target, n)) for n in names):
             first = os.path.join(attempt.temp_dir, names[0])
@@ -983,6 +1020,9 @@ class Aria2cProvider(SubprocessProvider):
             moved.append(dst)
         # Один файл/папка торрента → это и есть результат; несколько — папка.
         attempt.final_path = moved[0] if len(moved) == 1 else (target if moved else "")
+        leftovers = [n for n in os.listdir(attempt.temp_dir) if not n.endswith(".aria2")]
+        if leftovers:
+            return          # остатки прежних попыток — до ручной очистки
         shutil.rmtree(attempt.temp_dir, ignore_errors=True)
         try:
             os.rmdir(os.path.dirname(attempt.temp_dir))   # .part — только если пуста
@@ -1391,6 +1431,8 @@ def content_hash(url: str) -> str:
 
 
 _PART_ID_RE = re.compile(r"[0-9a-f]{16}")   # имя папки задания внутри .part
+# Файлы-задания aria2c с хешами кусков: торрент и metalink (3 и 4).
+_TASK_FILE_EXTENSIONS = (".torrent", ".metalink", ".meta4")
 
 
 def _new_gid() -> str:
@@ -1481,6 +1523,17 @@ def _remove_new_empty(root: str, before: set[str]) -> None:
                 os.rmdir(path)
         except OSError:
             pass
+
+
+def _top_items(root: str, paths: list[str]) -> set[str]:
+    """Верхние элементы путей под root (без учёта регистра) — что переносить."""
+    base = os.path.normcase(os.path.normpath(root))
+    tops: set[str] = set()
+    for path in paths:
+        full = os.path.normcase(os.path.normpath(path))
+        if full.startswith(base + os.sep):
+            tops.add(full[len(base) + 1:].split(os.sep, 1)[0])
+    return tops
 
 
 def _is_local(url: str) -> bool:

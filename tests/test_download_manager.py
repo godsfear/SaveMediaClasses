@@ -637,3 +637,66 @@ def test_queued_tasks_start_in_the_order_they_were_added():
         return order
 
     assert asyncio.run(scenario()) == ["a", "b", "c"]
+
+
+def test_cancel_after_pause_and_resume_does_not_wait_for_a_slot():
+    """Пауза → «продолжить» → отмена, пока процесс паузы ещё выходит, а
+    очередь ждёт слот: отмена финализируется сразу, а не после чужой
+    загрузки (R99)."""
+    async def scenario():
+        bus = EventBus()
+        cancelled = _collect(bus, DownloadCancelledEvent)
+        first, queued = FakeProvider(), FakeProvider()
+        dm = make_live_dm({"first": first, "queued": queued}, bus, limit=1)
+        task_id = dm.add(_snap("https://ex.com/a.zip"), provider_key="first")
+        await _tick()
+        dm.pause(task_id)
+        dm.resume(task_id)                      # новая попытка ждёт прежнюю
+        dm.add(_snap("https://ex.com/b.zip"), provider_key="queued")
+        await _tick()
+        dm.cancel(task_id)
+        first.release.set()                     # процесс паузы вышел
+        await _tick()
+        await _tick()
+        assert [e.task_id for e in cancelled] == [task_id]
+        queued.release.set()
+        await _tick()
+
+    asyncio.run(scenario())
+
+
+def test_paused_task_with_a_live_process_counts_as_running():
+    """Пауза, а убитый процесс ещё не вышел (taskkill не сразу): замена
+    бинарников подождёт (R102)."""
+    async def scenario():
+        provider = FakeProvider()
+        dm = make_live_dm({"fake": provider}, EventBus())
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)
+        assert dm.has_running_processes()
+        provider.release.set()
+        await _tick()
+        assert not dm.has_running_processes()
+
+    asyncio.run(scenario())
+
+
+def test_resumed_attempt_starts_with_an_empty_output_tail():
+    """«Подробности» сбоя после «продолжить» — вывод только новой попытки (R103)."""
+    async def scenario():
+        provider = FakeProvider()
+        provider.rc = 1
+        provider.lines = ["old attempt line"]
+        dm = make_live_dm({"fake": provider}, EventBus())
+        task_id = dm.add(_snap())
+        await _tick()
+        dm.pause(task_id)
+        provider.release.set()
+        await _tick()
+        task = dm._active[task_id]
+        assert list(task._tail) == ["old attempt line"]
+        dm.resume(task_id)
+        assert list(task._tail) == []
+
+    asyncio.run(scenario())

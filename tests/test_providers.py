@@ -1053,3 +1053,76 @@ def test_single_attempt_result_is_moved_whole(paths, tmp_path):
     Aria2cProvider._move_to_final(job)
     assert sorted(os.listdir(tmp_path)) == ["Album"]
     assert job.final_path == os.path.join(str(tmp_path), "Album")
+
+
+# ── Ядро загрузок (план 5, шаг 13.1) ──────────────────────────────────────────
+
+@pytest.mark.parametrize("url", ["https://h/x.torrent?passkey=1", "https://h/x.meta4",
+                                 "https://h/x.torrent#frag", "C:/t/a#1.torrent"])
+def test_hashed_content_links_get_integrity_check(paths, url):
+    """Ссылка на .torrent с ?passkey= (частные трекеры), .meta4 и локальный
+    .torrent с «#» в имени — тоже контент с хешами (R98)."""
+    job = Aria2cProvider(paths).build_command("aria2c.exe", snap(url, download_path="C:/dl"))
+    assert "--check-integrity=true" in job.argv
+
+
+def test_torrent_link_with_a_fragment_is_two_phase(paths):
+    job = Aria2cProvider(paths).build_command(
+        "aria2c.exe", snap("https://h/x.torrent#frag", download_path="C:/dl"))
+    assert job.first_phase_gid
+
+
+def _results_line(path, more=""):
+    return f"e490e0|OK  |    34KiB/s|{path.replace(os.sep, '/')}{more}"
+
+
+def test_only_what_aria2c_reports_is_moved_from_part(paths, tmp_path):
+    """В .part/<id> остался файл прошлой попытки (имя по Content-Disposition
+    сменилось): переносится только итог этой попытки из «Download Results»,
+    остаток лежит в .part до ручной очистки (R100)."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("https://ex.com/get", download_path=str(tmp_path)))
+    os.makedirs(job.temp_dir)
+    for name in ("app-1.2.zip", "app-1.3.zip"):
+        open(os.path.join(job.temp_dir, name), "wb").write(b"x")
+    for line in ("Download Results:", "gid   |stat|avg speed  |path/URI",
+                 _results_line(os.path.join(job.temp_dir, "app-1.3.zip"))):
+        p.observe_line(job, line)
+    Aria2cProvider._move_to_final(job)
+    assert sorted(os.listdir(tmp_path)) == [".part", "app-1.3.zip"]
+    assert os.listdir(job.temp_dir) == ["app-1.2.zip"]
+    assert job.final_path == os.path.join(str(tmp_path), "app-1.3.zip")
+
+
+def test_resumed_torrent_moves_files_finished_by_an_earlier_attempt(paths, tmp_path):
+    """Докачка торрента: файл, готовый с прошлой попытки, не тронут ею, но это
+    часть итога — aria2c сообщает корень «Альбом/a.flac (1more)» (R100)."""
+    p = Aria2cProvider(paths)
+    job = p.build_command("aria2c.exe", snap("C:/t/a.torrent", download_path=str(tmp_path)))
+    os.makedirs(os.path.join(job.temp_dir, "Альбом"))
+    for name in ("a.flac", "b.flac"):
+        open(os.path.join(job.temp_dir, "Альбом", name), "wb").write(b"x")
+    p.observe_line(job, "4b3be1|OK  |       0B/s|[MEMORY][METADATA]44d41f")
+    p.observe_line(job, _results_line(os.path.join(job.temp_dir, "Альбом", "a.flac"), " (1more)"))
+    Aria2cProvider._move_to_final(job)
+    assert sorted(os.listdir(tmp_path / "Альбом")) == ["a.flac", "b.flac"]
+    assert not os.path.exists(job.temp_dir)
+
+
+@pytest.mark.parametrize("lines, final", [
+    ([r"[download] Destination: C:\dl\v.f137.mp4", r'[Merger] Merging formats into "C:\dl\v.mp4"',
+      r'[MoveFiles] Moving file "C:\dl\.part\x\v.mp4" to "C:\dl\v.mp4"'], r"C:\dl\v.mp4"),
+    (["[download] Downloading item 1 of 3", r"[download] Destination: C:\dl\a.mp4",
+      r'[MoveFiles] Moving file "C:\t\a.mp4" to "C:\dl\a.mp4"'], ""),
+    ([r'[MoveFiles] Moving file "C:\t\a.mp4" to "C:\dl\a.mp4"',
+      r'[MoveFiles] Moving file "C:\t\b.mp4" to "C:\dl\b.mp4"'], ""),
+], ids=["watch-with-list", "channel-items", "two-moved-files"])
+def test_ytdlp_result_of_many_videos_has_no_single_file(paths, lines, final):
+    """Канал или плейлист при выключенном «плейлисте» (--no-playlist на чистую
+    ссылку плейлиста не действует): итог — много файлов, «Открыть файл»
+    открыл бы одно видео (R101). Ролик из watch?v=…&list=… — один файл."""
+    p = YtDlpProvider(paths, FakeResolver())
+    job = p.build_command("yt-dlp.exe", snap("https://www.youtube.com/watch?v=x&list=PL1"))
+    for line in lines:
+        p.observe_line(job, line)
+    assert job.final_path == final
