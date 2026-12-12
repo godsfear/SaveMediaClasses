@@ -58,13 +58,25 @@ def test_self_update_needs_windows_build_folder(tmp_path):
     assert can_self_update(paths) is (sys.platform == "win32")
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
-def test_install_script_updates_program_and_keeps_user_data(tmp_path):
-    """Настоящий прогон скрипта: ждёт выхода процесса, копирует поверх, не трогает
-    данные пользователя и лишние файлы, убирает временную папку, запускает exe."""
-    # Кириллица, пробел и [ ] в пути: Start-Process разбирал скобки как шаблон.
-    install = tmp_path / "Мои программы [x]" / "SaveMedia"
-    work = tmp_path / "update"
+def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10):
+    """Прогон установщика той же командой и окружением, что в start_install
+    (prepare_install), но синхронно: тест ждёт конца скрипта."""
+    import managers.app_updater as app_updater
+    monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path / "temp ’x"))
+    (tmp_path / "temp ’x").mkdir(exist_ok=True)
+    marker = tmp_path / "update_failed.json"
+    launch = app_updater.prepare_install(new, install, marker, pid=pid, retries=retries)
+    assert len(subprocess.list2cmdline(launch.argv)) < 32_000      # лимит командной строки
+    assert str(install) not in app_updater.build_install_script()  # путей в тексте нет
+    done = subprocess.run(launch.argv, env=launch.env, cwd=launch.cwd,
+                          capture_output=True, text=True, timeout=180)
+    return done, marker, launch
+
+
+def _prepare_trees(tmp_path):
+    # Апострофы ’ ‘ (PowerShell считает их кавычками), [ ], пробел и кириллица.
+    install = tmp_path / "Mike’s ‘Apps’ [x] Программы" / "SaveMedia"
+    work = tmp_path / "temp ’x" / "SaveMedia-update"
     new = work / "new" / "SaveMedia"
     harmless_exe = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"
     for root in (install, new):
@@ -72,6 +84,14 @@ def test_install_script_updates_program_and_keeps_user_data(tmp_path):
         shutil.copy(harmless_exe, root / EXE_NAME)
     (install / "app" / "main.pyc").write_bytes(b"old")
     (new / "app" / "main.pyc").write_bytes(b"new")
+    return install, work, new
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_install_script_updates_program_and_keeps_user_data(tmp_path, monkeypatch):
+    """Настоящий прогон: ждёт выхода процесса, копирует поверх, не трогает данные
+    пользователя и лишние файлы, убирает временную папку, отмечает старт."""
+    install, work, new = _prepare_trees(tmp_path)
     # Тот же размер и время записи (точно, до наносекунд): robocopy считает такие
     # файлы Same/Modified и пропускает (так падал CI) — установка обязана перезаписать.
     old_stat = (install / "app" / "main.pyc").stat()
@@ -79,74 +99,117 @@ def test_install_script_updates_program_and_keeps_user_data(tmp_path):
     (install / "config.json").write_bytes(b"user config")
     (install / "savemedia.db").write_bytes(b"user db")
     (new / "config.json").write_bytes(b"default config")     # окажись дефолт в архиве
+    (new / "app" / "config.json").write_bytes(b"package data")  # то же имя глубже — копируется
     (install / "tools").mkdir()
     (install / "tools" / "yt-dlp.exe").write_bytes(b"user tool")
     (install / "old-only.dll").write_bytes(b"stale")           # лишнее не удаляется
 
     app = subprocess.Popen(["powershell", "-NoProfile", "-Command", "Start-Sleep -Milliseconds 800"])
-    script = tmp_path / "install.ps1"
-    marker = tmp_path / "update_failed.json"
-    script.write_text(build_install_script(new, install, app.pid, work, tmp_path / "update.log",
-                                           marker),
-                      encoding="utf-8-sig")
-    done = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-         "-File", str(script)],
-        capture_output=True, text=True, timeout=120,
-    )
+    done, marker, launch = _run_installer(tmp_path, monkeypatch, new, install, pid=app.pid)
 
-    assert done.returncode == 0, done.stderr
+    assert done.returncode == 0, done.stdout + done.stderr
     assert app.poll() is not None                              # дождался выхода приложения
-    log_file = tmp_path / "update.log"                         # Out-File в PowerShell 5.1 — UTF-16
-    log = log_file.read_text(encoding="utf-16", errors="replace") if log_file.exists() else ""
-    assert (install / "app" / "main.pyc").read_bytes() == b"new", log
+    assert (install / "app" / "main.pyc").read_bytes() == b"new"
+    assert (install / "app" / "config.json").read_bytes() == b"package data"
     assert (install / "config.json").read_bytes() == b"user config"
     assert (install / "savemedia.db").read_bytes() == b"user db"
     assert (install / "tools" / "yt-dlp.exe").read_bytes() == b"user tool"
     assert (install / "old-only.dll").exists()
-    assert not work.exists()
+    assert not work.exists()                                   # вместе с флагом «started»
     assert not marker.exists()                                 # успех — без метки
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
-def test_failed_copy_leaves_marker_for_next_start(tmp_path):
-    """Код robocopy ≥ 8 — метка с кодом и путём к логу; приложение покажет её
-    при следующем старте (раньше старая версия молча запускалась дальше)."""
-    import managers.app_updater as app_updater
-    install = tmp_path / "SaveMedia"
-    install.mkdir()
-    marker = tmp_path / "update_failed.json"
-    log = tmp_path / "update.log"
-    script = tmp_path / "install.ps1"
-    missing_source = tmp_path / "no-such-folder"               # robocopy: код 16
-    script.write_text(build_install_script(missing_source, install, 999999, tmp_path / "w",
-                                           log, marker), encoding="utf-8-sig")
-    subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
-                    "Bypass", "-File", str(script)], capture_output=True, timeout=120)
+def _hold(path, share):
+    """Открыть файл с заданным режимом общего доступа (как занятая DLL)."""
+    import ctypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = ctypes.c_void_p
+    handle = kernel32.CreateFileW(str(path), 0x80000000, share, None, 3, 0, None)
+    return lambda: kernel32.CloseHandle(ctypes.c_void_p(handle))
 
-    paths = SimpleNamespace(update_marker=marker)
-    failure = app_updater.take_update_failure(paths)
-    assert failure["code"] >= 8 and failure["log"] == str(log)
-    assert not marker.exists()                                 # показывается один раз
-    assert app_updater.take_update_failure(paths) is None
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+@pytest.mark.parametrize("share,expected_code", [
+    (1, "robocopy"),    # чтение разрешено: копия снята, robocopy не смог записать (≥ 8)
+    (0, "error"),       # монопольно: не снять даже копию — установка прервана до копирования
+])
+def test_failed_copy_rolls_back_and_leaves_marker(tmp_path, monkeypatch, share, expected_code):
+    """Сбой установки: прежние файлы возвращены, добавленные удалены, метка с
+    кодом и логом — приложение покажет её при следующем старте."""
+    import managers.app_updater as app_updater
+    install, work, new = _prepare_trees(tmp_path)
+    (new / "app" / "added.pyc").write_bytes(b"added")
+    (install / "app" / "locked.pyd").write_bytes(b"old locked")
+    (new / "app" / "locked.pyd").write_bytes(b"new locked")
+    release = _hold(install / "app" / "locked.pyd", share)
+    try:
+        done, marker, _launch = _run_installer(tmp_path, monkeypatch, new, install,
+                                               pid=999999, retries=0)
+    finally:
+        release()
+
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (install / "app" / "main.pyc").read_bytes() == b"old"    # откат
+    assert (install / "app" / "locked.pyd").read_bytes() == b"old locked"
+    assert not (install / "app" / "added.pyc").exists()             # добавленное убрано
+    failure = app_updater.take_update_failure(SimpleNamespace(update_marker=marker))
+    if expected_code == "robocopy":
+        assert failure["code"] >= 8 and failure["log"].endswith("SaveMedia-update.log")
+    else:
+        assert failure["code"] == "error"
+        assert failure["log"].endswith("SaveMedia-update-transcript.log")
+    assert app_updater.take_update_failure(SimpleNamespace(update_marker=marker)) is None
 
 
 def test_installer_and_relaunched_app_get_clean_environment(tmp_path, monkeypatch):
     """Перезапущенный exe наследует окружение установщика. Хост flet берёт
     FLET_DART_BRIDGE_PORT из унаследованного окружения — с портом закрытого
-    приложения окно новой версии не появлялось."""
+    приложения окно новой версии не появлялось. Пути — только в SAVEMEDIA_UPD_*
+    (скрипт их удаляет перед перезапуском)."""
     import managers.app_updater as app_updater
-    launched = {}
     monkeypatch.setenv("FLET_DART_BRIDGE_PORT", "12345")
     monkeypatch.setenv("FLET_APP_STORAGE_DATA", "C:/old-app-data")
     monkeypatch.setenv("PYTHONHOME", "C:/embedded-python")
     monkeypatch.setenv("SAVEMEDIA_TEST_KEEP", "1")
     monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path))
-    monkeypatch.setattr(app_updater.subprocess, "Popen",
-                        lambda args, **kwargs: launched.update(kwargs))
 
-    app_updater.start_install(tmp_path / "new", tmp_path / "install", tmp_path / "marker.json")
+    launch = app_updater.prepare_install(tmp_path / "new", tmp_path / "install",
+                                         tmp_path / "marker.json")
 
-    names = {name.upper() for name in launched["env"]}
+    names = {name.upper() for name in launch.env}
     assert "SAVEMEDIA_TEST_KEEP" in names and "PATH" in names
     assert not any(name.startswith("FLET_") or name == "PYTHONHOME" for name in names)
+    assert launch.env["SAVEMEDIA_UPD_INSTALL"] == str(tmp_path / "install")
+    assert launch.cwd == str(tmp_path)                         # не папка программы
+
+
+@pytest.mark.parametrize("starts", [True, False])
+def test_app_exits_only_after_installer_reports_start(tmp_path, monkeypatch, starts):
+    """Установщик не стартовал (антивирус, политика) — приложение не закрывается
+    (InstallerNotStarted), а повисший процесс убит."""
+    import asyncio
+    import managers.app_updater as app_updater
+    monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    killed = []
+
+    class FakeProc:
+        def __init__(self, argv, env=None, **kwargs):
+            if starts:
+                Path(env["SAVEMEDIA_UPD_STARTED"]).write_text("started")
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            killed.append(True)
+
+    monkeypatch.setattr(app_updater.subprocess, "Popen", FakeProc)
+    coro = app_updater.start_install(tmp_path / "new", tmp_path / "install",
+                                     tmp_path / "marker.json", timeout=0.3)
+    if starts:
+        asyncio.run(coro)
+        assert killed == []
+    else:
+        with pytest.raises(app_updater.InstallerNotStarted):
+            asyncio.run(coro)
+        assert killed == [True]

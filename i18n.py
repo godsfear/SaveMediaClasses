@@ -247,6 +247,7 @@ class Strings:
     duration_min_sec:     str = ""  # {m}, {s}
     already_running:      str = ""
     close_confirm_title:  str = ""
+    update_installer_blocked: str = ""
     update_failed_title:  str = ""
     update_install_failed: str = ""  # {code}, {log}
     close_confirm_text:   str = ""

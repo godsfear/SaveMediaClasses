@@ -58,6 +58,13 @@ instead: `%LOCALAPPDATA%\savemediaclasses` on Windows,
 
 These files are created on first run and are not part of the repository.
 
+Self-update (About → install) replaces the program files in place and keeps
+your data. It saves a copy of every file it replaces and puts it back if
+copying fails; the app then starts the previous version and shows where the
+logs are (`%TEMP%\SaveMedia-update.log` for robocopy and
+`%TEMP%\SaveMedia-update-transcript.log` for the installer). If the installer
+cannot start at all (for example, blocked by antivirus), the app stays open.
+
 `config.json` stores **only what you changed** (schema 2, since 1.3.0): anything
 you did not override — tool URLs, commands, timeouts, colours — follows the
 defaults of the installed release. Tool versions and the time of the last check

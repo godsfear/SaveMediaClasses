@@ -79,9 +79,11 @@ def test_install_downloads_shows_progress_and_exits(monkeypatch):
     async def exit_app():
         exited.append(True)
 
+    async def start_install(new_dir, app_dir, marker):
+        installed.append(new_dir)
+
     monkeypatch.setattr(module, "download_release", download)
-    monkeypatch.setattr(module, "start_install",
-                        lambda new_dir, app_dir, marker: installed.append(new_dir))
+    monkeypatch.setattr(module, "start_install", start_install)
     ctrl._exit_app = exit_app
     ctrl._paths = SimpleNamespace(app_dir="app", update_marker="marker")
     asyncio.run(ctrl.check())
@@ -101,3 +103,25 @@ def test_failed_install_reports_error_and_hides_progress(monkeypatch):
     asyncio.run(ctrl.install())
     assert views[-1].message.key == "update_failed" and not views[-1].progress_visible
     assert not views[-1].busy
+
+
+def test_blocked_installer_keeps_app_open_with_message(monkeypatch):
+    ctrl, views, _ = _controller(monkeypatch, _release("1.3.0"))
+    exited = []
+
+    async def download(*args):
+        return "new-dir"
+
+    async def blocked(*args):
+        raise module.InstallerNotStarted("did not start")
+
+    async def exit_app():
+        exited.append(True)
+
+    monkeypatch.setattr(module, "download_release", download)
+    monkeypatch.setattr(module, "start_install", blocked)
+    ctrl._exit_app = exit_app
+    ctrl._paths = SimpleNamespace(app_dir="app", update_marker="marker")
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())
+    assert views[-1].message.key == "update_installer_blocked" and exited == []

@@ -15,7 +15,8 @@ from app_logging import get_logger
 from events import Msg, StatusMessageEvent
 from i18n import Locale
 from managers.app_updater import (
-    can_self_update, current_version, download_release, fetch_latest, is_newer, start_install,
+    InstallerNotStarted, can_self_update, current_version, download_release, fetch_latest,
+    is_newer, start_install,
 )
 from ui_utils import ProgressThrottle
 
@@ -116,7 +117,11 @@ class AppUpdateController:
             new_dir = await download_release(self._release, self._state.effective_proxy(),
                                              self._state.timeouts.tool_download,
                                              self._on_progress)
-            start_install(new_dir, self._paths.app_dir, self._paths.update_marker)
+            await start_install(new_dir, self._paths.app_dir, self._paths.update_marker)
+        except InstallerNotStarted:
+            self._log.error("Update installer did not start")
+            self._publish(Msg.of("update_installer_blocked"))
+            return
         except Exception as err:
             self._log.exception("App update failed")
             self._publish(Msg.of("update_failed", detail=str(err)))
