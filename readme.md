@@ -113,6 +113,13 @@ Only allowlisted placeholders are accepted: `{package_id}` for upgrades and
 `{proxy_url}` for optional package checks. Invalid command overrides fall back
 to the built-in manifest.
 
+winget uses its own proxy settings: the app does not pass `--proxy` to it by
+default (winget accepts it only when an administrator enables
+`ProxyCommandLineOptions`, and it does not support SOCKS). If your winget allows
+it, add `"optional_args": {"proxy_url": ["--proxy", "{proxy_url}"]}` to
+`tooling.package_managers.winget.check`; `"optional_args": {}` removes such
+arguments again.
+
 📖 How to use
 
 Paste a link → choose a format → click "Download"

@@ -36,6 +36,9 @@ _LEGACY_DEFAULTS: dict[tuple[str, ...], tuple[Any, ...]] = {
     # До 2026-08: full-сборка ffmpeg (~200 МБ) вместо essentials.
     ("tools", "ffmpeg", "download_url"):
         ("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip",),
+    # До 1.4.0: проверка winget с --proxy (см. config/tooling.py).
+    ("tooling", "package_managers", "winget", "check", "optional_args"):
+        ({"proxy_url": ["--proxy", "{proxy_url}"]},),
 }
 
 

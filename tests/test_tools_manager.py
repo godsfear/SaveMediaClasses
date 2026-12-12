@@ -339,3 +339,127 @@ def test_html_instead_of_binary_is_rejected_and_old_copy_kept(tmp_path):
         asyncio.run(run())
     assert exe.read_bytes() == b"working build"
     assert not list(tools.glob(".staging-*"))
+
+
+# ── Пакетные менеджеры (план 2, шаг 5.4) ──────────────────────────────────────
+
+import managers.tools_manager as tools_module            # noqa: E402
+from managers.infra.process import ProcessResult        # noqa: E402
+
+_WINGET_TABLE = """Name  Id  Version  Available  Source
+-----------------------------------------------------
+Fake  Vendor.Fake  1.0.0  {available}  winget
+"""
+
+
+class WingetResolver(StubResolver):
+    """Системный «fake» установлен через winget (Vendor.Fake)."""
+
+    def system(self, filename: str) -> ToolLocation:
+        return ToolLocation(path=self.path, origin=ToolOrigin.SYSTEM,
+                            manager="winget", package_id="Vendor.Fake")
+
+
+def _with_winget(monkeypatch, check, upgrade=None):
+    """winget — подставной (check/upgrade: ProcessResult или исключение),
+    остальные процессы (version_probe) — настоящие. Возвращает вызовы winget."""
+    real, calls = tools_module.run_process, []
+
+    async def fake(cmd, **kwargs):
+        if cmd and cmd[0] == "winget":
+            calls.append(list(cmd))
+            result = check if cmd[1] == "list" else upgrade
+            if isinstance(result, Exception):
+                raise result
+            return result
+        return await real(cmd, **kwargs)
+
+    monkeypatch.setattr(tools_module, "run_process", fake)
+    return calls
+
+
+def _ok(text):
+    return ProcessResult(0, text.encode(), False)
+
+
+def _check_winget(tmp_path, tool):
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), WingetResolver(sys.executable))
+    remote = {}
+    asyncio.run(manager.check_all(
+        [tool], AppState(tools={"fake": tool.default_config()}), None,
+        on_local_version=lambda *a: None,
+        on_remote_done=lambda b: remote.update({b: manager.status.versions[b].latest})))
+    return manager, remote
+
+
+def test_winget_target_version_is_used_when_table_lists_an_update(tmp_path, monkeypatch):
+    _with_winget(monkeypatch, _ok(_WINGET_TABLE.format(available="2.0.0")))
+    manager, remote = _check_winget(tmp_path, FakeTool(remote="9.9.9"))
+    assert remote == {"fake": "2.0.0"}                       # не HTTP-источник
+    assert manager.status.remote_manager == {"fake": "winget"}
+
+
+def test_package_known_without_update_means_installed_version_is_latest(tmp_path, monkeypatch):
+    _with_winget(monkeypatch, _ok(_WINGET_TABLE.format(available="2.0.0").replace(
+        "Vendor.Fake", "Other.Package")))
+    _manager, remote = _check_winget(tmp_path, FakeTool(remote="9.9.9"))
+    assert remote == {"fake": "1.2.3"}                       # == локальная (FakeTool печатает 1.2.3)
+
+
+def test_failed_or_unrecognized_winget_check(tmp_path, monkeypatch):
+    """Сбой проверки winget — HTTP-источник; нераспознанный вывод — «неизвестно»."""
+    _with_winget(monkeypatch, ProcessResult(1, b"error", False))
+    _manager, remote = _check_winget(tmp_path, FakeTool(remote="9.9.9"))
+    assert remote == {"fake": "9.9.9"}
+
+    _with_winget(monkeypatch, _ok("completely different output"))
+    _manager, remote = _check_winget(tmp_path, FakeTool(remote="9.9.9"))
+    assert remote == {"fake": VersionError.UNKNOWN}
+
+
+def test_system_upgrade_command_choice(tmp_path, monkeypatch):
+    calls = _with_winget(monkeypatch, None, upgrade=_ok(""))
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), StubResolver(sys.executable))
+    tool = FakeTool()
+    state = AppState(tools={"fake": tool.default_config()})
+    assert asyncio.run(manager._try_system_upgrade(
+        tool, state, "C:/x/fake.exe", 5, None, "winget", "Vendor.Fake"))
+    assert calls[-1][:4] == ["winget", "upgrade", "--id", "Vendor.Fake"]
+    # Без менеджера и без self-update — обновлять системную копию нечем.
+    assert not asyncio.run(manager._try_system_upgrade(tool, state, "C:/x/fake.exe", 5, None))
+
+
+def _update_winget_tool(tmp_path, monkeypatch, vendor, upgrade):
+    installed, statuses = [], []
+
+    class Tool(FakeTool):
+        async def install(self, ctx):
+            installed.append(True)
+
+    tool = Tool(remote=vendor)
+    _with_winget(monkeypatch, _ok(_WINGET_TABLE.format(available="2.0.0")), upgrade=upgrade)
+    manager, _remote = _check_winget(tmp_path, tool)
+    asyncio.run(manager.update_all([tool], AppState(tools={"fake": tool.default_config()}),
+                                   None, on_status=lambda n, code, d: statuses.append(code),
+                                   on_progress=lambda pct: None,
+                                   on_done=lambda *a, **kw: None))
+    return installed, statuses
+
+
+def test_vendor_build_older_than_winget_target_is_not_downloaded(tmp_path, monkeypatch):
+    """winget предлагает 2.0.0, upgrade не удался, сборка поставщика — 1.5:
+    перекачка ничего не дала бы — статус «обновите через winget»."""
+    installed, statuses = _update_winget_tool(tmp_path, monkeypatch, vendor="1.5",
+                                              upgrade=ProcessResult(1, b"denied", False))
+    assert installed == [] and statuses[-1] == "package"
+
+
+@pytest.mark.parametrize("upgrade", [ProcessResult(1, b"denied", False), _ok("")],
+                         ids=["upgrade-failed", "upgraded-but-still-old"])
+def test_system_upgrade_falls_back_to_managed_copy_when_vendor_is_new(tmp_path, monkeypatch,
+                                                                      upgrade):
+    """winget не смог обновить или «обновил», а версия та же — управляемая
+    копия от поставщика, раз она дотягивает до цели."""
+    installed, statuses = _update_winget_tool(tmp_path, monkeypatch, vendor="2.1",
+                                              upgrade=upgrade)
+    assert installed == [True] and statuses[-1] == "ok"

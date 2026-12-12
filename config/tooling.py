@@ -197,13 +197,14 @@ def _default_package_managers() -> Dict[str, PackageManagerDef]:
     return {
         "winget": PackageManagerDef(
             executable="winget",
-            check=CommandSpec(
-                args=(
-                    "list", "--upgrade-available", "--include-unknown",
-                    "--accept-source-agreements", "--disable-interactivity",
-                ),
-                optional_args={"proxy_url": ("--proxy", "{proxy_url}")},
-            ),
+            # Без --proxy: winget принимает его, только если администратор
+            # включил ProxyCommandLineOptions, и не понимает SOCKS — проверка
+            # падала при любом прокси. Прокси winget — его собственные настройки
+            # (при желании optional_args с {proxy_url} можно вернуть в config.json).
+            check=CommandSpec(args=(
+                "list", "--upgrade-available", "--include-unknown",
+                "--accept-source-agreements", "--disable-interactivity",
+            )),
             upgrade=CommandSpec(args=(
                 "upgrade", "--id", "{package_id}", "--exact", "--silent",
                 "--accept-package-agreements", "--accept-source-agreements",

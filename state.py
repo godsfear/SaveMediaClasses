@@ -72,7 +72,9 @@ class AppState:
 
     def effective_proxy(self) -> str | None:
         """Адрес прокси для сетевых вызовов; None — без прокси. Единственный
-        источник для httpx, yt-dlp, aria2c, winget и HTTP(S)_PROXY."""
+        источник для httpx, yt-dlp, aria2c и HTTP(S)_PROXY команд обновления.
+        winget им не пользуется: у него свои настройки прокси (--proxy требует
+        разрешения администратора и не понимает SOCKS)."""
         return (self.proxy_address or None) if self.proxy_enabled else None
 
     # ── Активная палитра по режиму (совместимость со всеми чтениями .theme) ───

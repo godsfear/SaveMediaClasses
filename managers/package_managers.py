@@ -8,14 +8,20 @@ from typing import Callable, Mapping
 from config.tooling import PackageManagerDef, ToolingConfig
 
 
-def _parse_no_version(output: str, package_id: str) -> str:
+def _parse_no_version(output: str, package_id: str) -> str | None:
     return ""
 
 
-def _parse_winget_table(output: str, package_id: str) -> str:
-    """Разобрать локализованную таблицу winget по стабильному package ID."""
+def _parse_winget_table(output: str, package_id: str) -> str | None:
+    """Разобрать локализованную таблицу winget по стабильному package ID.
+    '' — таблица распознана, пакета в ней нет (обновлений нет); None — таблицы
+    нет вовсе (формат winget изменился): «неизвестно», а не «актуален»."""
+    lines = output.splitlines()
+    # Строка-разделитель под заголовком — из дефисов на любом языке интерфейса.
+    if not any(len(line.strip()) >= 3 and set(line.strip()) == {"-"} for line in lines):
+        return None
     expected = package_id.casefold()
-    for line in output.splitlines():
+    for line in lines:
         tokens = line.split()
         folded = [token.casefold() for token in tokens]
         if expected not in folded:
@@ -56,7 +62,8 @@ class ManifestPackageManagerAdapter:
             {"package_id": package_id},
         )
 
-    def parse_available_version(self, output: str, package_id: str) -> str:
+    def parse_available_version(self, output: str, package_id: str) -> str | None:
+        """Доступная версия; '' — обновлений нет; None — вывод не распознан."""
         parser = _VERSION_PARSERS.get(self.manifest.version_parser)
         return parser(output, package_id) if parser is not None else ""
 

@@ -62,10 +62,16 @@ def test_winget_upgrade_uses_detected_package_id_without_tool_hardcode():
     ]
 
 
-def test_winget_check_proxy_is_rendered_from_optional_config_args():
-    assert package_manager_for("winget").check_command("http://127.0.0.1:8080")[-2:] == [
-        "--proxy", "http://127.0.0.1:8080",
-    ]
+def test_winget_check_does_not_pass_proxy_by_default_but_config_can_add_it():
+    """--proxy winget принимает только с разрешения администратора и без SOCKS:
+    по умолчанию его нет (прокси — настройки winget); вернуть можно в config.json."""
+    from config import CommandSpec, PackageManagerDef
+    assert "--proxy" not in package_manager_for("winget").check_command("http://127.0.0.1:8080")
+    custom = {"winget": PackageManagerDef(
+        executable="winget", version_parser="winget_table",
+        check=CommandSpec(("list",), {"proxy_url": ("--proxy", "{proxy_url}")}))}
+    assert package_manager_for("winget", custom).check_command(
+        "http://127.0.0.1:8080")[-2:] == ["--proxy", "http://127.0.0.1:8080"]
 
 
 def test_uv_tool_upgrade_uses_detected_package_name():
@@ -85,9 +91,14 @@ FFmpeg GPL nightly          BtbN.FFmpeg.GPL.8.1  8.1.1   8.1.2     winget
     assert package_manager_for("winget").parse_available_version(
         output, "BtbN.FFmpeg.GPL.8.1",
     ) == "8.1.2"
+    # Таблица распознана, пакета нет — обновлений нет.
+    assert package_manager_for("winget").parse_available_version(
+        output, "Gyan.FFmpeg",
+    ) == ""
+    # Таблицы нет (формат изменился) — «неизвестно», а не «актуален».
     assert package_manager_for("winget").parse_available_version(
         "Не найдены установленные пакеты", "BtbN.FFmpeg.GPL.8.1",
-    ) == ""
+    ) is None
 
 
 def _ffmpeg_remote(status: int, body: str) -> str:

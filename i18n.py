@@ -139,6 +139,7 @@ class Strings:
     tool_update_ok:          str = ""  # "updated successfully"
     tool_update_error:       str = ""  # "error: {detail}"
     tool_update_busy:        str = ""  # "waiting for downloads to finish"
+    tool_update_via_manager: str = ""  # "update it with {hint}"
     seed_content_missing:    str = ""
     config_proxy_required:   str = ""
     tool_update_manual:      str = ""  # "install manually: {hint}" (non-Windows ffmpeg)

@@ -40,6 +40,7 @@ _INSTALL_STATUS = {
     "manual":      ("tool_update_manual",      "warning"),
     "error":       ("tool_update_error",       "error"),
     "busy":        ("tool_update_busy",        "warning"),
+    "package":     ("tool_update_via_manager", "warning"),
 }
 
 

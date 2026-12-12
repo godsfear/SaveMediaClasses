@@ -231,6 +231,7 @@
     "tool_update_ok": "updated successfully",
     "tool_update_error": "error: {detail}",
     "tool_update_busy": "waiting for downloads to finish",
+    "tool_update_via_manager": "update it with {hint}: the vendor build is older",
     "seed_content_missing": "The files of this download are no longer in place — nothing to seed (otherwise the torrent would be downloaded again).",
     "tool_update_manual": "install manually: {hint}"
 }

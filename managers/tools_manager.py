@@ -80,6 +80,8 @@ class ToolsStatus:
     versions:     dict[str, VersionState] = field(default_factory=dict)   # по бинарникам
     needs_update: dict[str, bool]         = field(default_factory=dict)   # по инструментам
     remote:       dict[str, Version]      = field(default_factory=dict)   # по инструментам
+    # Инструменты, чья целевая версия — из пакетного менеджера (winget): имя менеджера.
+    remote_manager: dict[str, str]        = field(default_factory=dict)
     locations:    dict[str, ToolLocation] = field(default_factory=dict)   # по бинарникам
     # Проверка завершилась (после перезапуска «нужно обновить» известно только
     # из кэша — ставить по нему нечего, сначала проверка).
@@ -190,7 +192,10 @@ class ToolsManager:
                 proxy_url=proxy_url,
                 package_managers=state.tooling.package_managers,
             )
-            async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout) as client:
+            # Редиректы — как у установки: URL из настроек с http→https или
+            # переименованным репозиторием иначе давал «ошибку» на каждой проверке.
+            async with httpx.AsyncClient(proxy=proxy_url, timeout=timeout,
+                                         follow_redirects=True) as client:
                 for spec in specs:
                     primary = spec.primary_binary(state)
                     primary_location = locations.get(primary.name, ToolLocation())
@@ -203,6 +208,7 @@ class ToolsManager:
                         # latest для данного package/channel (Gyan, BtbN, ...).
                         remote = package_remote or local.get(
                             primary.name, VersionError.MISSING)
+                        status.remote_manager[spec.name] = primary_location.manager
                     else:
                         remote = await self._fetch_remote(spec, state, client)
                     status.remote[spec.name] = remote
@@ -243,6 +249,16 @@ class ToolsManager:
             status.complete = True
         finally:
             self._checking = False
+
+    async def _vendor_reaches_target(self, spec: BaseTool, state: "AppState",
+                                     client: httpx.AsyncClient) -> bool:
+        """Сборка поставщика (HTTP-источник инструмента) не ниже целевой версии
+        из пакетного менеджера? Неизвестно — не мешаем установке."""
+        target = self._status.remote.get(spec.name, VersionError.UNKNOWN)
+        vendor = await self._fetch_remote(spec, state, client)
+        if isinstance(vendor, VersionError) or isinstance(target, VersionError):
+            return True
+        return classify_version(vendor, target) != STATUS_OUTDATED
 
     async def _verify_download(self, spec: BaseTool, binary: BinaryDef, path: str,
                                timeout: float) -> bool:
@@ -298,14 +314,15 @@ class ToolsManager:
     async def _fetch_package_remotes(
         self, locations, timeout: float, proxy_url: str | None,
         package_managers,
-    ) -> dict[tuple[str, str], str]:
-        """Проверить каждый package manager один раз; '' = пакет актуален."""
+    ) -> dict[tuple[str, str], Version]:
+        """Проверить каждый package manager один раз; '' = пакет актуален,
+        VersionError.UNKNOWN — вывод менеджера не распознан."""
         grouped: dict[str, set[str]] = {}
         for location in locations:
             if location.manager and location.package_id:
                 grouped.setdefault(location.manager, set()).add(location.package_id)
 
-        result: dict[tuple[str, str], str] = {}
+        result: dict[tuple[str, str], Version] = {}
         for manager, package_ids in grouped.items():
             adapter = package_manager_for(manager, package_managers)
             if adapter is None:
@@ -328,7 +345,12 @@ class ToolsManager:
                 continue
             text = run.output.decode("utf-8", errors="replace")
             for package_id in package_ids:
-                result[(manager, package_id)] = adapter.parse_available_version(text, package_id)
+                parsed = adapter.parse_available_version(text, package_id)
+                if parsed is None:
+                    self._log.warning("Unrecognized %s output, version of %s unknown",
+                                      manager, package_id)
+                    parsed = VersionError.UNKNOWN
+                result[(manager, package_id)] = parsed
         return result
 
     # ── Установка / обновление ────────────────────────────────────────────────
@@ -396,6 +418,14 @@ class ToolsManager:
                                 ) == STATUS_OK
 
                         if not upgraded:
+                            manager = self._status.remote_manager.get(spec.name, "")
+                            if manager and not await self._vendor_reaches_target(
+                                    spec, state, client):
+                                # Цель — версия из каталога менеджера (BtbN, nightly…),
+                                # сборка поставщика до неё не дотягивает: перекачка
+                                # ~100 МБ ничего бы не дала («устарело» навсегда).
+                                on_status(spec.name, "package", manager)
+                                continue
                             await spec.install(ctx)
                             for binary in spec.binaries(state):
                                 self._resolver.prefer_managed(binary.filename)
