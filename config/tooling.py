@@ -30,12 +30,11 @@ class CommandSpec:
     optional_args: Dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, Any]:
-        result: Dict[str, Any] = {"args": list(self.args)}
-        if self.optional_args:
-            result["optional_args"] = {
-                name: list(args) for name, args in self.optional_args.items()
-            }
-        return result
+        # optional_args — всегда, и пустой: иначе удаление аргументов ручной
+        # правкой не отличить от «не задано» (вернулся бы дефолт).
+        return {"args": list(self.args),
+                "optional_args": {name: list(args)
+                                  for name, args in self.optional_args.items()}}
 
     def clone(self) -> "CommandSpec":
         return CommandSpec(tuple(self.args), _copy_optional_args(self.optional_args))

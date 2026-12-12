@@ -212,7 +212,36 @@ def test_get_fallback_bool():
     assert get_fallback_bool({"k": None}, "k", True) is True
     assert get_fallback_bool({"k": ""}, "k", True) is True
     assert get_fallback_bool({"k": False}, "k", True) is False
-    assert get_fallback_bool({"k": 1}, "k", False) is True
+    assert get_fallback_bool({"k": "true"}, "k", False) is True
+    # Ручная правка: bool("false") и bool("0") — True; такие значения — дефолт.
+    assert get_fallback_bool({"k": "false"}, "k", True) is False
+    assert get_fallback_bool({"k": "0"}, "k", True) is True
+    assert get_fallback_bool({"k": 1}, "k", False) is False
+
+
+def test_dict_diff_keeps_only_changes_and_writes_incomplete_dicts_whole():
+    from config.utils import dict_diff
+    default = {"a": 1, "nested": {"x": 1, "y": 2}, "opt": {"proxy_url": ["--proxy"]}}
+    assert dict_diff({"a": 1, "nested": {"x": 1, "y": 2}, "opt": {"proxy_url": ["--proxy"]}},
+                     default) == {}
+    assert dict_diff({"a": 1, "nested": {"x": 5, "y": 2}, "opt": {"proxy_url": ["--proxy"]}},
+                     default) == {"nested": {"x": 5}}
+    # Удалённый ключ (optional_args: {}) — словарь целиком, иначе дефолт вернётся.
+    assert dict_diff({"a": 1, "nested": {"x": 1, "y": 2}, "opt": {}}, default) == {"opt": {}}
+    # Равенство разных типов: 1.0 == 1 — без изменений; True == 1 — но это изменение.
+    assert dict_diff({"a": 1.0}, {"a": 1}) == {}
+    assert dict_diff({"a": True}, {"a": 1}) == {"a": True}
+
+
+def test_timeouts_reject_infinity_and_strings():
+    restored = TimeoutsConfig.from_dict({"connect": 1e999, "read": "inf", "version_probe": "nan"})
+    assert restored == TimeoutsConfig()
+
+
+def test_theme_hex_is_uppercased_and_defaults_are_uppercase():
+    assert ThemeConfig.from_dict({"bg_color": "abcdef"}).bg_color == "ABCDEF"
+    for theme in (ThemeConfig.dark_default(), ThemeConfig.light_default()):
+        assert all(v == v.upper() for v in theme.to_dict().values())
 
 
 def test_hex_to_flet():

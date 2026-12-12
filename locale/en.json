@@ -146,6 +146,7 @@
     "config_unreadable": "The settings file could not be read:\n{detail}\n\nDefault settings are loaded. Changes will not be saved until the next start, so the file is not overwritten.",
     "config_proxy_invalid": "The saved proxy address is invalid:\n{detail}\n\nThe proxy is turned off. Enter a valid address in Settings.",
     "config_proxy_required": "The proxy was enabled without an address — it has been turned off. Enter the address in Settings.",
+    "config_newer_schema": "Settings were saved by a newer SaveMedia version, so this version will not change them: {detail}",
     "proxy_invalid": "Invalid proxy address. Use socks5://host:port or http://host:port",
     "proxy_required": "Enter the proxy address in Settings",
     "err_proxy_unsupported": "{tool} does not support SOCKS proxies — use an HTTP proxy or turn the proxy off",

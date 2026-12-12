@@ -22,7 +22,7 @@ from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
     ToolingConfig,
     MAX_PARALLEL_CEILING,
-    safe_str, safe_int, safe_float, get_fallback_bool, normalize_proxy, dict_diff,
+    safe_str, safe_int, safe_float, safe_bool, get_fallback_bool, normalize_proxy, dict_diff,
 )
 from i18n import Locale
 from state import AppState, RuntimeCache
@@ -92,8 +92,16 @@ class ConfigManager:
         raw = self._read_raw()
         if raw is None:
             return defaults
-        if raw.get("schema") != CONFIG_SCHEMA:
+        schema = safe_int(raw.get("schema"), 1)
+        if schema < CONFIG_SCHEMA:
             self._migrate_v1(raw)
+        elif schema > CONFIG_SCHEMA:
+            # Файл более новой версии (откат релиза): читаем, что понимаем, но
+            # не перезаписываем — иначе её настройки пропали бы молча.
+            self._log.warning("Config schema %s is newer than %s: saving disabled",
+                              schema, CONFIG_SCHEMA)
+            self._save_blocked = True
+            self.load_issues.append(ConfigLoadIssue("newer_schema", str(self.config_file)))
 
         cfg = raw.get("settings", {}) if isinstance(raw.get("settings"), dict) else {}
 
@@ -239,7 +247,7 @@ class ConfigManager:
     def save(self, state: AppState) -> None:
         """AppState → config.json: только отличия от дефолтов (схема 2)."""
         if self._save_blocked:
-            self._log.warning("Config not saved: %s could not be read at startup",
+            self._log.warning("Config not saved: %s is unreadable or from a newer version",
                               self.config_file)
             return
         diff = dict_diff(self._serialize(state), self._serialize(self.defaults()))
@@ -326,7 +334,7 @@ class ConfigManager:
         self._legacy_cache = RuntimeCache(
             tool_versions={k: v for k, v in versions.items() if k in known},
             last_check_time=safe_float(cfg.get("last_check_time"), 0.0),
-            last_needs_update=bool(cfg.get("last_needs_update", False)),
+            last_needs_update=safe_bool(cfg.get("last_needs_update"), False),
             managed_overrides=[n for n in overrides if isinstance(n, str)]
                               if isinstance(overrides, list) else [],
         )

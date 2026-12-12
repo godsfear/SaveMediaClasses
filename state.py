@@ -19,7 +19,7 @@ from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig,
     ToolConfig, YtDlpConfig, Aria2cConfig, VersionState, ToolingConfig,
     DEFAULT_DOWNLOAD_PATH, DEFAULT_PROXY_ADDRESS, DEFAULT_MAX_PARALLEL,
-    safe_float,
+    safe_bool, safe_float,
 )
 from i18n import Locale
 
@@ -139,7 +139,7 @@ class RuntimeCache:
                            for name, v in (versions or {}).items() if isinstance(v, dict)}
                           if isinstance(versions, dict) else {},
             last_check_time=safe_float(d.get("last_check_time"), 0.0),
-            last_needs_update=bool(d.get("last_needs_update", False)),
+            last_needs_update=safe_bool(d.get("last_needs_update"), False),
             managed_overrides=[n for n in overrides if isinstance(n, str)]
                               if isinstance(overrides, list) else [],
         )

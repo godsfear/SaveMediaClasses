@@ -9,7 +9,7 @@ from typing import Any, Dict
 from config.constants import (
     CARD_LINGER_SECONDS, THUMBNAIL_SOCK_TIMEOUT, THUMBNAIL_TIMEOUT,
 )
-from config.utils import safe_int
+from config.utils import safe_float, safe_int
 
 
 @dataclass
@@ -104,11 +104,8 @@ class TimeoutsConfig:
         r = TimeoutsConfig()
         d = d if isinstance(d, dict) else {}
         def _f(key: str, default: float, allow_zero: bool = False) -> float:
-            try:
-                v = float(d.get(key))
-                return v if (v >= 0 if allow_zero else v > 0) else default
-            except (TypeError, ValueError):
-                return default
+            v = safe_float(d.get(key), -1.0)      # мусор и 1e999 — -1, т.е. дефолт
+            return v if (v >= 0 if allow_zero else v > 0) else default
         return TimeoutsConfig(
             connect           = _f("connect",           r.connect),
             read              = _f("read",              r.read),

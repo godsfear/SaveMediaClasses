@@ -394,3 +394,111 @@ def test_schema_1_legacy_default_url_is_dropped(mgr):
     _write(mgr, {"tools": {"ffmpeg": {
         "download_url": "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip"}}})
     assert mgr.load().ffmpeg.download_url == DEFAULT_FFMPEG_DOWNLOAD_URL
+
+
+# ── Граничные случаи (план 2, шаг 5.7) ────────────────────────────────────────
+
+def _changed(value):
+    """Другое допустимое значение того же типа."""
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int):
+        return value + 7
+    if isinstance(value, float):
+        return value + 1.5
+    if isinstance(value, str):
+        return "ABC123"
+    if value is None:
+        return (10, 20, 810, 620)
+    raise AssertionError(f"нет правила для {value!r}")
+
+
+@pytest.mark.parametrize("section", ["window", "timeouts", "theme_dark", "theme_light"])
+def test_every_field_of_settings_dataclasses_survives_save_and_load(mgr, section):
+    """Перебор ВСЕХ полей: новое поле без сохранения/чтения тест не пропустит."""
+    import dataclasses
+    state = mgr.defaults()
+    target = getattr(state, section)
+    expected = {}
+    for f in dataclasses.fields(target):
+        expected[f.name] = _changed(getattr(target, f.name))
+        setattr(target, f.name, expected[f.name])
+
+    mgr.save(state)
+    restored = getattr(mgr.load(), section)
+
+    assert {name: getattr(restored, name) for name in expected} == expected
+
+
+def test_every_setting_survives_save_and_load(mgr):
+    state = mgr.defaults()
+    changes = {
+        "download_path": "C:/custom", "proxy_address": "http://10.0.0.1:3128",
+        "proxy_enabled": True, "download_tool": "aria2c", "max_parallel": 7,
+        "clipboard_watch": not state.clipboard_watch, "history_keep_days": 7,
+        "notify_on_complete": not state.notify_on_complete,
+    }
+    assert set(changes) == set(ConfigManager._serialize(state)["settings"])
+    for name, value in changes.items():
+        setattr(state, name, value)
+
+    mgr.save(state)
+    restored = mgr.load()
+
+    assert {name: getattr(restored, name) for name in changes} == changes
+
+
+def test_empty_optional_args_are_written_and_restored(mgr):
+    state = mgr.defaults()
+    check = state.tooling.package_managers["winget"].check
+    state.tooling.package_managers["winget"].check = CommandSpec(
+        check.args, {"proxy_url": ("--proxy", "{proxy_url}")})
+    mgr.save(state)
+    assert mgr.load().tooling.package_managers["winget"].check.optional_args == {
+        "proxy_url": ("--proxy", "{proxy_url}")}
+
+    state.tooling.package_managers["winget"].check = CommandSpec(check.args, {})
+    mgr.save(state)
+    assert mgr.load().tooling.package_managers["winget"].check.optional_args == {}
+    assert CommandSpec(("x",)).to_dict() == {"args": ["x"], "optional_args": {}}
+
+
+def test_bool_strings_from_manual_edit(mgr):
+    _write(mgr, {"schema": 2, "settings": {"proxy_enabled": "false",
+                                           "clipboard_watch": "0"}})
+    state = mgr.load()
+    assert state.proxy_enabled is False
+    assert state.clipboard_watch is mgr.defaults().clipboard_watch
+
+
+def test_default_color_typed_in_uppercase_is_not_an_override(mgr):
+    state = mgr.defaults()
+    state.theme_dark.appbar_color = "1C1C1C"
+    mgr.save(state)
+    saved = json.loads(Path(mgr.config_file).read_text(encoding="utf-8"))
+    assert "theme" not in saved
+
+
+@pytest.mark.parametrize("schema, migrated", [(None, True), (1, True), (2, False),
+                                              ("2", False)], ids=["none", "1", "2", "str-2"])
+def test_schema_value_decides_migration(mgr, schema, migrated):
+    data = {"settings": {"download_tool": "aria2c"}}
+    if schema is not None:
+        data["schema"] = schema
+    _write(mgr, data)
+    assert mgr.load().download_tool == "aria2c"
+    assert Path(f"{mgr.config_file}.v1.bak").exists() is migrated
+    assert mgr.load_issues == []
+
+
+def test_newer_schema_is_read_but_never_overwritten(mgr):
+    _write(mgr, {"schema": 3, "settings": {"download_tool": "aria2c"}, "future": {"x": 1}})
+    before = Path(mgr.config_file).read_text(encoding="utf-8")
+
+    state = mgr.load()
+    mgr.save(state)
+
+    assert state.download_tool == "aria2c"
+    assert [issue.kind for issue in mgr.load_issues] == ["newer_schema"]
+    assert Path(mgr.config_file).read_text(encoding="utf-8") == before
+    assert not Path(f"{mgr.config_file}.v1.bak").exists()

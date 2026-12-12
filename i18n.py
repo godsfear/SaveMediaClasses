@@ -142,6 +142,7 @@ class Strings:
     tool_update_via_manager: str = ""  # "update it with {hint}"
     seed_content_missing:    str = ""
     config_proxy_required:   str = ""
+    config_newer_schema:     str = ""  # "{detail}" — путь к config.json
     tool_update_manual:      str = ""  # "install manually: {hint}" (non-Windows ffmpeg)
 
     # Загрузки — финальные сообщения в карточке
@@ -363,10 +364,15 @@ class Locale:
             return Strings()
 
         try:
-            with open(path, encoding="utf-8") as f:
+            # utf-8-sig: BOM оставляют Блокнот и PowerShell 5.1.
+            with open(path, encoding="utf-8-sig") as f:
                 data = json.load(f)
-        except Exception:
-            return Strings()
+            if not isinstance(data, dict):
+                raise ValueError("locale is not a JSON object")
+        except (OSError, ValueError, UnicodeDecodeError):
+            _log.warning("Locale %s could not be read", path, exc_info=True)
+            # Английский — а не пустой интерфейс без единой подписи.
+            return cls.load(cls.DEFAULT_LANG) if lang != cls.DEFAULT_LANG else Strings()
 
         # Заполняем только известные поля — лишние ключи в JSON игнорируются
         known = {f.name for f in fields(Strings)}
@@ -470,7 +476,7 @@ class Locale:
                 if fname.endswith(".json"):
                     code = fname[:-5]
                     try:
-                        with open(os.path.join(locale_dir, fname), encoding="utf-8") as f:
+                        with open(os.path.join(locale_dir, fname), encoding="utf-8-sig") as f:
                             data = json.load(f)
                         name = data.get("_name", code)
                     except Exception:

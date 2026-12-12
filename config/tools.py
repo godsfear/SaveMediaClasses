@@ -23,7 +23,7 @@ from config.constants import (
     DEFAULT_YT_DLP_ARGS, _LEGACY_YT_DLP_ARGS,
 )
 from config.tooling import CommandSpec
-from config.utils import get_fallback_bool, safe_str
+from config.utils import get_fallback_bool, safe_bool, safe_str
 
 
 class VersionError(Enum):
@@ -132,7 +132,7 @@ class BinaryDef:
                 def_.version_probe,
                 allow_empty=False,
             ),
-            is_primary    = def_.is_primary if raw_primary is None else bool(raw_primary),
+            is_primary    = safe_bool(raw_primary, def_.is_primary),
         )
 
 

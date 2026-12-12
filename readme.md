@@ -71,7 +71,10 @@ defaults of the installed release. Tool versions and the time of the last check
 live separately in `cache.json`; deleting it is harmless. When 1.3.0 first opens
 a config written by 1.2.x or earlier, it keeps a copy as `config.json.v1.bak`
 (an older release can read the new file too, but falls back to defaults for
-values it does not find there).
+values it does not find there). To go back to 1.1.x or older, restore
+`config.json.v1.bak` or reset the light theme: those releases fill the missing
+light colours with dark defaults. A config saved by a newer release is read but
+never overwritten.
 
 ## 🛠 Requirements
 

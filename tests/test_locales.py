@@ -39,3 +39,24 @@ def test_placeholders_match_between_languages():
               for k in FIELDS & en.keys() & ru.keys()
               if _placeholders(en[k]) != _placeholders(ru[k])}
     assert not differ, differ
+
+
+@pytest.mark.parametrize("content", [None, b"{broken", b"[]"], ids=["bom", "broken", "not-object"])
+def test_locale_with_bom_loads_and_broken_falls_back_to_english(tmp_path, monkeypatch, content):
+    """Блокнот сохраняет с BOM — локаль читается; битая — английский, а не
+    пустой интерфейс (план 2, шаг 5.7)."""
+    import shutil
+    from types import SimpleNamespace
+
+    from i18n import Locale
+    shutil.copy(LOCALE_DIR / "en.json", tmp_path / "en.json")
+    ru = (LOCALE_DIR / "ru.json").read_bytes()
+    (tmp_path / "ru.json").write_bytes(b"\xef\xbb\xbf" + ru if content is None else content)
+    monkeypatch.setattr(Locale, "_paths", SimpleNamespace(locale_dir=str(tmp_path)))
+    monkeypatch.setattr(Locale, "_cache", {})
+    monkeypatch.setattr(Locale, "_available_cache", None)
+
+    strings = Locale.load("ru")
+
+    expected = json.loads(ru if content is None else (LOCALE_DIR / "en.json").read_bytes())
+    assert strings.btn_open_log == expected["btn_open_log"]

@@ -34,7 +34,7 @@ class ThemeConfig:
 
     # ── Фоны и поверхности ────────────────────────────────────────────────────
     bg_color:         str = "121212"
-    appbar_color:     str = "1c1c1c"
+    appbar_color:     str = "1C1C1C"
     bottom_bar_color: str = "141414"
     card_color:       str = "161616"
     surface_color:    str = "1A1A1A"
@@ -57,7 +57,7 @@ class ThemeConfig:
         defaults = defaults or ThemeConfig()
         d = d if isinstance(d, dict) else {}
         return ThemeConfig(**{
-            f.name: (safe_str(d.get(f.name)) or getattr(defaults, f.name))
+            f.name: (safe_str(d.get(f.name)).upper() or getattr(defaults, f.name))
             for f in fields(ThemeConfig)
         })
 

@@ -88,9 +88,18 @@ def safe_float(value: Any, default: float = 0.0) -> float:
     return result if math.isfinite(result) else default
 
 
+def safe_bool(value: Any, default: bool) -> bool:
+    """true/false из конфига: bool или строка "true"/"false"; иное — default
+    (bool("false") — True, а ручная правка "0" выключать не должна включать)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    return default
+
+
 def get_fallback_bool(source_dict: Dict[str, Any], key: str, default_bool: bool) -> bool:
-    val = source_dict.get(key)
-    return default_bool if val is None or val == "" else bool(val)
+    return safe_bool(source_dict.get(key), default_bool)
 
 
 # Схемы прокси. http/https/socks5/socks5h понимают все (httpx с socksio и
@@ -133,15 +142,21 @@ def dict_diff(current: Dict[str, Any], default: Dict[str, Any]) -> Dict[str, Any
     Ключ, равный дефолту, опускается — так config.json хранит только выбор
     пользователя, а непереопределённое обновляется вместе с релизом (загрузчики
     from_dict дополняют недостающее дефолтами). Списки и прочие значения
-    сравниваются целиком."""
+    сравниваются целиком. Вложенный словарь, где нет какого-то ключа дефолта
+    (удалённый аргумент в optional_args), пишется целиком: diff не умеет
+    выразить удаление, а слияние с дефолтом при чтении вернуло бы ключ."""
     diff: Dict[str, Any] = {}
     for key, value in current.items():
         if key not in default:
             diff[key] = value
         elif isinstance(value, dict) and isinstance(default[key], dict):
+            if default[key].keys() - value.keys():
+                diff[key] = value
+                continue
             nested = dict_diff(value, default[key])
             if nested:
                 diff[key] = nested
-        elif value != default[key]:
-            diff[key] = value
+        elif value != default[key] or (isinstance(value, bool)
+                                       != isinstance(default[key], bool)):
+            diff[key] = value           # True == 1 в Python, но это разные значения
     return diff
