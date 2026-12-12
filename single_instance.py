@@ -16,6 +16,7 @@ MUTEX_PREFIX = "Local\\SaveMedia-"
 # поднять, например, окно Проводника с папкой «SaveMedia».
 _FLUTTER_WINDOW_CLASS = "FLUTTER_RUNNER_WIN32_WINDOW"
 _ERROR_ALREADY_EXISTS = 183
+_ERROR_ACCESS_DENIED  = 5
 
 # Дескриптор держим до конца процесса: закрытый дескриптор освободил бы mutex.
 _handle = None
@@ -39,8 +40,14 @@ def acquire(name: str) -> bool:
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
     handle = kernel32.CreateMutexW(None, False, name)
-    already = ctypes.get_last_error() == _ERROR_ALREADY_EXISTS
-    if already:
+    error = ctypes.get_last_error()
+    if not handle:
+        # NULL: mutex есть, но открыть его нельзя — первый экземпляр запущен
+        # «от имени администратора» (DACL повышенного токена). Это «уже
+        # запущено», а не повод работать вторым экземпляром на той же базе.
+        # Иная ошибка — запуск разрешён (как без защиты).
+        return error not in (_ERROR_ACCESS_DENIED, _ERROR_ALREADY_EXISTS)
+    if error == _ERROR_ALREADY_EXISTS:
         kernel32.CloseHandle(ctypes.c_void_p(handle))
         return False
     _handle = handle

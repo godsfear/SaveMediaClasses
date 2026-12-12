@@ -37,3 +37,28 @@ def test_mutex_is_per_data_folder():
     assert a == single_instance.mutex_name("c:/program files/savemedia")
     assert a != single_instance.mutex_name("D:/src/savemedia")
     assert a.startswith("Local\\SaveMedia-")
+
+
+@pytest.mark.parametrize("error, expected", [(5, False), (183, False), (87, True)],
+                         ids=["access-denied", "already-exists", "other-error"])
+def test_mutex_open_failure(monkeypatch, error, expected):
+    """CreateMutexW вернул NULL: «нет доступа» (первый запущен от имени
+    администратора) — это «уже запущено», а не второй экземпляр на той же
+    базе (план 3, шаг 7.8). Иная ошибка — запуск разрешён, как без mutex."""
+    import ctypes
+
+    class Kernel32:
+        class CreateMutexW:
+            restype = None
+
+            def __new__(cls, *args):
+                return None                       # NULL
+
+        @staticmethod
+        def CloseHandle(handle):
+            raise AssertionError("NULL не закрывают")
+
+    monkeypatch.setattr(single_instance.os, "name", "nt")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: Kernel32, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: error, raising=False)
+    assert single_instance.acquire("x") is expected
