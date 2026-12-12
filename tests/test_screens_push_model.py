@@ -291,3 +291,42 @@ def test_settings_screen_shows_the_proxy_actually_used(svc):
     field.on_blur(None)
     screen.on_show()
     assert field.value == "http://10.0.0.1:3128" and field.error is None
+
+
+def test_history_cards_are_rebuilt_only_when_their_record_changes(svc, tmp_path, monkeypatch):
+    """Повторная перерисовка (поиск, фильтр, завершение другой загрузки) не
+    пересоздаёт карточки с превью; проверка файлов меняет только свою карточку,
+    тема и язык — все (план 3, шаг 8.6)."""
+    import asyncio
+
+    from managers.models import DownloadRecord
+    from screens.history_screen import HistoryScreen
+
+    video = tmp_path / "a.mp4"
+    video.write_bytes(b"x")
+    recs = [DownloadRecord(task_id=t, url=f"https://x/{t}", source="yt-dlp", status="completed",
+                           started_at=1.0, finished_at=2.0, error_message=None,
+                           file_path=str(video) if t == "a" else "", thumbnail=b"\x89PNG")
+            for t in ("a", "b")]
+    history = SimpleNamespace(search=lambda text, status=None: recs, stats=lambda: {})
+    tasks = []
+    page = _page()
+    page.run_task = lambda fn, *args: tasks.append((fn, args))
+    screen = HistoryScreen(page, state=svc.state, bus=svc.bus, downloads=svc.downloads,
+                           history=history, safe_update=svc.safe_update)
+    screen.layout.visible = True
+    made = []
+    real = screen._make_card
+    monkeypatch.setattr(screen, "_make_card", lambda rec: made.append(rec.task_id) or real(rec))
+
+    screen.on_show()
+    screen.refresh()
+    assert made == ["a", "b"]                             # второй refresh — из кеша
+    fn, args = tasks.pop()
+    asyncio.run(fn(*args))                                # нашёлся файл записи «a»
+    assert made == ["a", "b", "a"]
+    screen.apply_theme(svc.state.theme)
+    assert made[3:] == ["a", "b"]
+    svc.state.language = "ru"
+    screen.rebuild_for_language()
+    assert made[5:] == ["a", "b"]                         # подписи — на новом языке

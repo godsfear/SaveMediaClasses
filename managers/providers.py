@@ -564,11 +564,8 @@ class YtDlpProvider(SubprocessProvider):
 
             data = _json.loads(result.output.decode("utf-8", errors="replace"))
 
-            # Берём лучший thumbnail URL
-            thumbnails = data.get("thumbnails") or []
-            thumb_url = thumbnails[-1].get("url", "") if thumbnails else ""
-            if not thumb_url:
-                thumb_url = data.get("thumbnail", "")
+            thumb_url = pick_thumbnail(data.get("thumbnails") or [],
+                                       safe_str(data.get("thumbnail")))
 
             # Добавляем признак плейлиста по URL — _type из --no-playlist не несёт этой инфы
             if is_playlist_url(url):
@@ -594,6 +591,21 @@ class YtDlpProvider(SubprocessProvider):
 
 
 THUMBNAIL_MAX_BYTES = 5 * 1024 * 1024   # превью больше — не превью
+# Ширина превью на карточке — 96 px; ×2 — чётко на HiDPI.
+THUMBNAIL_MIN_WIDTH = 192
+
+
+def pick_thumbnail(thumbnails: list, fallback: str = "") -> str:
+    """URL превью для карточки: наименьшее не уже THUMBNAIL_MIN_WIDTH. Самое
+    крупное (1280×720) гнало бы мегабайты base64 в окно на каждое обновление
+    истории. Все уже — крупнейшее; без размеров — последнее (у yt-dlp — лучшее)."""
+    entries = [t for t in thumbnails if isinstance(t, dict) and t.get("url")]
+    sized = [t for t in entries if isinstance(t.get("width"), int)]
+    if sized:
+        wide = [t for t in sized if t["width"] >= THUMBNAIL_MIN_WIDTH]
+        best = min(wide, key=lambda t: t["width"]) if wide else max(sized, key=lambda t: t["width"])
+        return best["url"]
+    return entries[-1]["url"] if entries else fallback
 # JPEG, PNG, GIF, WebP (RIFF): по ним узнаём картинку, отданную как octet-stream (S3, CDN).
 _IMAGE_SIGNATURES = (b"\xff\xd8\xff", b"\x89PNG", b"GIF8", b"RIFF")
 

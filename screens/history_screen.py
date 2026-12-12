@@ -68,6 +68,11 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         # Есть ли файл результата: проверяется пачкой вне UI-потока и не на
         # каждое нажатие в поиске — заново при каждом открытии экрана.
         self._file_exists: dict[str, str] = {}   # путь → "file" / "dir" / "" (нет)
+        # Карточки по task_id: (ключ изменения, контрол). Перерисовка списка
+        # (поиск, фильтр, чужое завершение) переиспользует неизменившиеся —
+        # их превью (base64) не уходят в окно заново.
+        self._card_cache: dict[str, tuple] = {}
+        self._records: list = []
         self._checking: set[str] = set()      # проверка уже идёт — не дублировать
 
         self._build_widgets()
@@ -208,6 +213,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         (иначе он перерисуется при следующем show_history)."""
         super().apply_theme(t)
         self._rebuild_filter_buttons()
+        self._card_cache.clear()          # цвета карточек — из новой палитры
         if getattr(self, "layout", None) is not None and self.layout.visible:
             self.refresh()
 
@@ -232,6 +238,7 @@ class HistoryScreen(ThemeTarget, I18nTarget):
     def refresh(self) -> None:
         records = self._history.search(self._search_input.value or "",
                                        status=self._current_filter)
+        self._records = records
         self._render_list(records)
         self._render_stats()
         self._safe_update()
@@ -251,7 +258,9 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             self._checking -= paths
         self._file_exists.update({path: found.get(path, "") for path in paths})
         if found and self.layout.visible:
-            self.refresh()
+            # Тот же список — меняются только карточки найденных файлов.
+            self._render_list(self._records)
+            self._safe_update()
 
     async def _open_file(self, path: str) -> None:
         """Файл могли удалить, пока экран открыт: нет — убрать кнопку, а не
@@ -269,6 +278,10 @@ class HistoryScreen(ThemeTarget, I18nTarget):
         self.apply_language(s)
         self._rebuild_filter_buttons()
         self._render_stats()
+        # Подписи карточек (статус, подсказки кнопок) — на новом языке.
+        self._card_cache.clear()
+        if getattr(self, "layout", None) is not None and self.layout.visible:
+            self._render_list(self._records)
 
     # ── Фильтр ────────────────────────────────────────────────────────────────
 
@@ -287,8 +300,21 @@ class HistoryScreen(ThemeTarget, I18nTarget):
             return
         self._empty.visible = False
         self._list.visible  = True
+        cache: dict[str, tuple] = {}
         for rec in records:
-            self._list.controls.append(self._make_card(rec))
+            key = self._card_key(rec)
+            cached = self._card_cache.get(rec.task_id)
+            card = cached[1] if cached and cached[0] == key else self._make_card(rec)
+            cache[rec.task_id] = (key, card)
+            self._list.controls.append(card)
+        self._card_cache = cache
+
+    def _card_key(self, rec: DownloadRecord) -> tuple:
+        """Всё, от чего зависит вид карточки (кроме темы и языка — их смена
+        сбрасывает кеш целиком)."""
+        return (rec.status, rec.file_path, rec.error_message, rec.error_output,
+                rec.finished_at, rec.content_hash, rec.thumbnail is not None,
+                rec.display_name, self._file_exists.get(rec.file_path, ""))
 
     def _make_card(self, rec: DownloadRecord) -> ft.Container:
         s     = self._s()

@@ -664,3 +664,16 @@ def test_extra_args_keep_windows_paths(raw, expected):
     --cookies C:\\Users\\me\\c.txt превращался в C:Usersmec.txt (план 3, 8.2)."""
     from managers.providers import _split_args
     assert _split_args(raw) == expected
+
+
+@pytest.mark.parametrize("thumbnails, expected", [
+    ([{"url": "s", "width": 120}, {"url": "m", "width": 320}, {"url": "l", "width": 1280}], "m"),
+    ([{"url": "a", "width": 168}, {"url": "b", "width": 120}], "a"),      # все меньше 192 — крупнейшее
+    ([{"url": "x"}, {"url": "y"}], "y"),                                  # без размеров — последнее
+    ([], "fallback"),
+], ids=["smallest-enough", "all-small", "no-sizes", "empty"])
+def test_history_thumbnail_is_small_but_sharp(thumbnails, expected):
+    """Карточка рисует превью 96×54: 1280×720 гнало бы десятки МБ base64 на
+    каждое обновление истории (план 3, шаг 8.6)."""
+    from managers.providers import pick_thumbnail
+    assert pick_thumbnail(thumbnails, "fallback") == expected
