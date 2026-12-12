@@ -63,11 +63,18 @@ jobs:
         run: uv run --extra dev flet build windows --yes
 
       # Рядом с архивом — его SHA-256 (формат sha256sum): самообновление
-      # сверяет архив с ним до распаковки и без него не ставит.
+      # сверяет архив с ним до распаковки и без него не ставит. В корне сборки —
+      # SaveMedia.files, список её файлов: установщик следующей версии удаляет
+      # только файлы прежнего релиза, а не чужое в общей папке установки.
       - name: Pack
         shell: pwsh
         run: |
           Rename-Item build/windows SaveMedia
+          $root = (Resolve-Path build/SaveMedia).Path
+          $files = @(Get-ChildItem -LiteralPath $root -Recurse -File -Force |
+              ForEach-Object { $_.FullName.Substring($root.Length).TrimStart('\') })
+          [IO.File]::WriteAllLines("$root/SaveMedia.files", [string[]]$files,
+              (New-Object Text.UTF8Encoding $false))
           Compress-Archive -Path build/SaveMedia -DestinationPath SaveMedia_win64.zip
           $hash = (Get-FileHash SaveMedia_win64.zip -Algorithm SHA256).Hash.ToLower()
           [IO.File]::WriteAllText("$PWD/SaveMedia_win64.zip.sha256", "$hash  SaveMedia_win64.zip`n")
@@ -107,13 +114,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        # Повторный запуск задания по тегу не падает: релиз уже есть — заменяем файлы.
+        # Повторный запуск задания по тегу: файлы заменяются только у черновика —
+        # опубликованный релиз уже ставят пользователи, подмена мимо ручной
+        # публикации недопустима (задание падает).
         # Новый релиз — ЧЕРНОВИК с архивом и хешем: releases/latest черновиков не
         # видит, самообновление предложит релиз только после ручной публикации
         # (gh release edit --draft=false, после заметок) — случайный или чужой
         # тег v* не уходит всем пользователям сам.
         run: |
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            if [ "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" != "true" ]; then
+              echo "::error::$GITHUB_REF_NAME уже опубликован — файлы релиза не заменяются"
+              exit 1
+            fi
             gh release upload "$GITHUB_REF_NAME" SaveMedia_win64.zip SaveMedia_win64.zip.sha256 --clobber
           else
             gh release create "$GITHUB_REF_NAME" SaveMedia_win64.zip SaveMedia_win64.zip.sha256 \

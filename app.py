@@ -15,7 +15,7 @@ from events import (
 from i18n import Locale
 from controllers.app_update_controller import AppUpdateController
 from controllers.language_controller import LanguageController
-from managers.app_updater import take_update_failure
+from managers.app_updater import mark_update_ready, take_update_failure
 from managers.tool_registry import DEFAULT_TOOLS
 from managers.config_persister import wire_persistence
 from paths import AppPaths
@@ -41,8 +41,11 @@ def tools_check_due(last_check: float, now: float) -> bool:
 
 class SaveMediaApp:
 
-    def __init__(self, paths: AppPaths) -> None:
+    def __init__(self, paths: AppPaths, update_ack: str = "") -> None:
         self._paths = paths
+        # Отметка новой версии после самообновления (main.py): вторая,
+        # «готова», ставится после показа окна.
+        self._update_ack = update_ack
 
     async def main(self, page: ft.Page) -> None:
         log = get_logger("app")
@@ -231,6 +234,9 @@ class SaveMediaApp:
         await asyncio.sleep(0.3)
         window_ctrl.reveal()
         page.update()
+        # Окно показано — новая версия после обновления «готова»: установщик
+        # удаляет резервную копию прежней (до этого он откатил бы обновление).
+        mark_update_ready(self._update_ack)
 
         # Проблема с config.json — после показа окна: шина синхронная, а до этого
         # момента сообщить было некому; строку статуса перетёрли бы проверки.

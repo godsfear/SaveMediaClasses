@@ -77,12 +77,13 @@ you moved to another drive (Properties → Location).
 
 Self-update (About → install) replaces the program files in place and keeps
 your data. The download is checked against `SaveMedia_win64.zip.sha256` before
-anything is replaced. The code folders (`app`, `Lib`, `DLLs`, `site-packages`,
-`data`) are mirrored, so files removed in the new release do not linger;
-`tools/` and your data are left alone. It saves a copy of every file it
-replaces and puts it back if copying fails — or if the new version does not
-start within two minutes; the app then starts the previous version and shows
-where the logs are (`%TEMP%\SaveMedia-update.log` for robocopy and
+anything is replaced. Files of the previous release that the new one no longer
+ships are removed — only those named in the release's own file list
+(`SaveMedia.files`), so anything else in the folder, `tools/` and your data are
+left alone. It saves a copy of every file it replaces or removes and puts it
+back if copying fails — or if the new version does not start within two
+minutes or does not show its window; the app then starts the previous version
+and shows where the logs are (`%TEMP%\SaveMedia-update.log` for robocopy and
 `%TEMP%\SaveMedia-update-transcript.log` for the installer). If the installer
 cannot start at all (for example, blocked by antivirus), the app stays open.
 If settings cannot be saved when the app closes (the file is read-only or

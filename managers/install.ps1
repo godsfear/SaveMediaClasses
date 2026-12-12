@@ -5,11 +5,12 @@
 #   1. отметиться «started» — приложение выходит только после этого;
 #   2. дождаться выхода приложения;
 #   3. копия заменяемых и удаляемых файлов — для отката;
-#   4. robocopy: корень — поверх (/E), папки кода — зеркалом (/MIR), лог в
-#      UNILOG (кириллица сохраняется);
-#   5. запустить новую версию и ждать её отметки «стартовала» (main.py ставит
-#      её до окна); нет отметки или копирование не удалось — откат и метка
-#      update_failed.json;
+#   4. robocopy поверх (/E), лог в UNILOG (кириллица сохраняется); удаляются
+#      только файлы из списка прежнего релиза (SaveMedia.files), которых нет в
+#      новом: чужое в папке установки не трогается;
+#   5. запустить новую версию и ждать её отметок «жива» (main.py, до окна) и
+#      «готова» (после показа окна); нет отметки или копирование не удалось —
+#      откат и метка update_failed.json;
 #   6. после отката — запустить прежнюю версию.
 # Ход работы — в транскрипте (отдельный файл: лог robocopy занят им самим).
 $ErrorActionPreference = 'Stop'
@@ -25,10 +26,14 @@ $appId = [int]$env:SAVEMEDIA_UPD_PID
 $ack = $env:SAVEMEDIA_UPD_ACK
 $ackEnv = $env:SAVEMEDIA_UPD_ACK_ENV
 $ackTimeout = [double]$env:SAVEMEDIA_UPD_ACK_TIMEOUT
+$ready = "$ack.ready"
+$readyTimeout = [double]$env:SAVEMEDIA_UPD_READY_TIMEOUT
 $exe = [IO.Path]::Combine($install, $env:SAVEMEDIA_UPD_EXE)
+$fileList = $env:SAVEMEDIA_UPD_FILE_LIST
 $keepFiles = @($env:SAVEMEDIA_UPD_KEEP_FILES -split '\|' | Where-Object { $_ })
 $keepDirs = @($env:SAVEMEDIA_UPD_KEEP_DIRS -split '\|' | Where-Object { $_ })
-$mirrorDirs = @($env:SAVEMEDIA_UPD_MIRROR_DIRS -split '\|' | Where-Object { $_ })
+# robocopy — системный, по полному пути: не одноимённый exe из рабочей папки.
+$robocopy = [IO.Path]::Combine($env:SystemRoot, 'System32', 'robocopy.exe')
 # PSModulePath приложения до запуска PowerShell (Windows PowerShell дописывает
 # свои пути) — запускаемому exe возвращаем исходный.
 $modulePath = $env:SAVEMEDIA_UPD_PSMODULEPATH
@@ -78,6 +83,49 @@ function Restore-Previous([string]$Install, [string]$Backup, [string[]]$Saved,
     }
 }
 
+function Get-FullPath([string]$Path) {
+    # Полный путь без завершающего «\» — кроме корня диска: «C:» без него —
+    # относительный путь (текущая папка диска C:).
+    $full = [IO.Path]::GetFullPath((Get-Item -LiteralPath $Path).FullName)
+    if ($full -ne [IO.Path]::GetPathRoot($full)) { $full = $full.TrimEnd('\') }
+    return $full
+}
+
+function Get-RelativeList([string]$Path) {
+    # Список файлов релиза (SaveMedia.files): относительные пути. Нет файла —
+    # пусто (установка 1.8.0 и раньше, локальная сборка): тогда ничего не удаляется.
+    if (-not [IO.File]::Exists($Path)) { return @() }
+    return @([IO.File]::ReadAllLines($Path) | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+
+function Test-OwnPath([string]$Rel, [string[]]$KeepFiles, [string[]]$KeepDirs) {
+    # Строка списка, которую можно удалить: относительная, без «..», не данные
+    # пользователя (keepFiles в корне, keepDirs).
+    if (-not $Rel -or [IO.Path]::IsPathRooted($Rel) -or $Rel.Contains(':')) { return $false }
+    $parts = $Rel -split '[\\/]'
+    if ($parts -contains '..') { return $false }
+    if ($parts.Count -gt 1) { return -not ($KeepDirs -contains $parts[0]) }
+    return -not ($KeepFiles | Where-Object { $Rel -like $_ })
+}
+
+function Clear-EmptyFolder([string]$Install, [string[]]$Removed) {
+    # Папки, опустевшие после удаления по списку, — тоже прочь (и с одним
+    # __pycache__): пустая папка в site-packages импортировалась бы как пакет.
+    $dirs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach ($rel in $Removed) {
+        $dir = [IO.Path]::GetDirectoryName($rel)
+        while ($dir) { [void]$dirs.Add($dir); $dir = [IO.Path]::GetDirectoryName($dir) }
+    }
+    foreach ($rel in @($dirs | Sort-Object { $_.Length } -Descending)) {
+        $full = [IO.Path]::Combine($Install, $rel)
+        if (-not [IO.Directory]::Exists($full)) { continue }
+        $rest = @(Get-ChildItem -LiteralPath $full -Force | Where-Object { $_.Name -ne '__pycache__' -or -not $_.PSIsContainer })
+        if ($rest.Count -eq 0) {
+            try { Remove-Item -LiteralPath $full -Recurse -Force } catch { Write-Output "cleanup failed: $rel" }
+        }
+    }
+}
+
 function Write-Failure($Code, [string]$Shown, [string]$Marker, [string]$Log,
                        [string]$Transcript) {
     # Метка сбоя — в своём try: занятый файл метки не должен оставить
@@ -114,8 +162,11 @@ try {
             try { $p.Kill() } catch { Write-Output "kill failed: $($_.Exception.Message)" }
             $p.WaitForExit(10000) | Out-Null
         }
-        $newFull = (Get-Item -LiteralPath $new).FullName.TrimEnd('\')
-        $installFull = (Get-Item -LiteralPath $install).FullName.TrimEnd('\')
+        $newFull = Get-FullPath -Path $new
+        $installFull = Get-FullPath -Path $install
+        # Список прежнего релиза — до копирования: /E заменит его новым.
+        $oldList = Get-RelativeList -Path ([IO.Path]::Combine($installFull, $fileList))
+        $newList = Get-RelativeList -Path ([IO.Path]::Combine($newFull, $fileList))
         # Время записи новых файлов — «сейчас»: файл с тем же размером и временем
         # robocopy относит к Same/Modified и пропускает (/IM есть не во всех Windows).
         $now = Get-Date
@@ -137,16 +188,18 @@ try {
                 $replaced.Add($rel)
             } else { $created.Add($rel) }
         }
-        # Папки кода — зеркалом: модули, которых нет в новой версии, удаляются
-        # (иначе копились бы от версии к версии). Удаляемое — тоже в копию.
-        $mirrored = @($mirrorDirs | Where-Object { [IO.Directory]::Exists([IO.Path]::Combine($newFull, $_)) })
-        foreach ($dir in $mirrored) {
-            $old = [IO.Path]::Combine($installFull, $dir)
-            if (-not [IO.Directory]::Exists($old)) { continue }
-            foreach ($f in @(Get-ChildItem -LiteralPath $old -Recurse -File -Force)) {
-                $rel = $f.FullName.Substring($installFull.Length).TrimStart('\')
-                if ($incoming.Contains($rel)) { continue }
-                Save-Backup -Source $f.FullName -Rel $rel -Backup $backup
+        # Файлы прежнего релиза, которых нет в новом дереве, удаляются (иначе
+        # модули копились бы от версии к версии) — только по его списку: чужое
+        # в общей папке не трогается. Сравнение без учёта регистра:
+        # переименование регистром — не удаление. Нет любого из списков —
+        # ничего не удаляем. Удаляемое — в копию для отката.
+        if ($oldList.Count -and $newList.Count) {
+            foreach ($rel in $oldList) {
+                $own = Test-OwnPath -Rel $rel -KeepFiles $keepFiles -KeepDirs $keepDirs
+                if ($incoming.Contains($rel) -or -not $own) { continue }
+                $old = [IO.Path]::Combine($installFull, $rel)
+                if (-not [IO.File]::Exists($old)) { continue }
+                Save-Backup -Source $old -Rel $rel -Backup $backup
                 $removed.Add($rel)
             }
         }
@@ -154,7 +207,7 @@ try {
         # имя без пути совпало бы на любой глубине, путь назначения действует
         # лишь на /PURGE. Маски robocopy с полным путём не принимает —
         # разворачиваем по источнику.
-        $xd = @(@($keepDirs) + @($mirrored) | ForEach-Object { [IO.Path]::Combine($newFull, $_) })
+        $xd = @($keepDirs | ForEach-Object { [IO.Path]::Combine($newFull, $_) })
         $xf = @(foreach ($k in $keepFiles) {
             if ($k.Contains('*')) {
                 Get-ChildItem -LiteralPath $newFull -File -Filter $k | ForEach-Object { $_.FullName }
@@ -162,14 +215,11 @@ try {
         })
         $common = @('/IS', '/IT', "/R:$retries", '/W:1', '/NP', '/NFL', '/NDL')
         $robo = @($newFull, $installFull, '/E') + $common + @("/UNILOG:$log", '/XD') + $xd + @('/XF') + $xf
-        & robocopy @robo | Out-Null
+        & $robocopy @robo | Out-Null
         $rc = $LASTEXITCODE
-        foreach ($dir in $mirrored) {
-            if ($rc -ge 8) { break }
-            $robo = @([IO.Path]::Combine($newFull, $dir), [IO.Path]::Combine($installFull, $dir),
-                      '/MIR') + $common + @("/UNILOG+:$log")
-            & robocopy @robo | Out-Null
-            $rc = [Math]::Max($rc, $LASTEXITCODE)
+        if ($rc -lt 8) {
+            foreach ($rel in $removed) { [IO.File]::Delete([IO.Path]::Combine($installFull, $rel)) }
+            Clear-EmptyFolder -Install $installFull -Removed $removed
         }
     } catch {
         $failure = ($_ | Out-String)
@@ -191,15 +241,26 @@ try {
         $launch = @{ Exe = $exe; Install = $install; AckEnv = $ackEnv; ModulePath = $modulePath }
         try { $app = Open-App @launch -AckPath $ack } catch { Write-Output "new version did not start: $($_.Exception.Message)" }
         $relaunch = $false
+        # «Жива» — сразу после импортов (до 120 с: холодный старт под
+        # антивирусом), «готова» — после показа окна. Вышла раньше «готова»
+        # (упала при инициализации) или не дошла до неё — откат. Второй
+        # экземпляр ставит «готова» перед выходом.
         $deadline = (Get-Date).AddSeconds($ackTimeout)
         while ($app -and -not [IO.File]::Exists($ack) -and -not $app.HasExited -and
                (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 200
         }
         if ([IO.File]::Exists($ack)) {
+            $deadline = (Get-Date).AddSeconds($readyTimeout)
+            while ($app -and -not [IO.File]::Exists($ready) -and -not $app.HasExited -and
+                   (Get-Date) -lt $deadline) {
+                Start-Sleep -Milliseconds 200
+            }
+        }
+        if ([IO.File]::Exists($ready)) {
             Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
         } else {
-            Write-Output 'new version did not report its start: rolling back'
+            Write-Output 'new version did not report it is ready: rolling back'
             # Файлы зависшей версии заняты, пока она жива: снять и дождаться
             # выхода (антивирус может держать процесс) — иначе откат половинчатый.
             if ($app -and -not $app.HasExited) {

@@ -1,5 +1,6 @@
 """Самообновление SaveMedia: разбор релиза, сравнение версий, распаковка, скрипт установки."""
 
+import json
 import os
 import shutil
 import subprocess
@@ -68,19 +69,25 @@ def test_self_update_needs_windows_build_folder(tmp_path, monkeypatch):
     assert can_self_update(paths) is (sys.platform == "win32")
 
 
-def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10, ack=True):
+def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10, ack=True,
+                   ready=True, temp=None, env=None):
     """Прогон установщика той же командой и окружением, что в start_install
-    (prepare_install), но синхронно: тест ждёт конца скрипта. ack — новая
-    версия «отметилась о старте» (в тестах exe — whoami: отметку ставит тест)."""
+    (prepare_install), но синхронно: тест ждёт конца скрипта. ack/ready — новая
+    версия отметилась «жива» и «готова» (в тестах exe — whoami: отметки ставит
+    тест). temp — рабочая папка скрипта (%TEMP%), env — замены окружения."""
     import managers.app_updater as app_updater
-    monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path / "temp ’x"))
-    (tmp_path / "temp ’x").mkdir(exist_ok=True)
+    temp = temp or tmp_path / "temp ’x"
+    monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(temp))
+    Path(temp).mkdir(exist_ok=True)
     marker = tmp_path / "update_failed.json"
     release = app_updater.DownloadedRelease(work=new.parent.parent, app_dir=new)
     launch = app_updater.prepare_install(release, install, marker, pid=pid, retries=retries,
-                                         ack_timeout=30)
+                                         ack_timeout=30, ready_timeout=20)
+    launch.env.update(env or {})
     if ack:
         Path(launch.env["SAVEMEDIA_UPD_ACK"]).write_text("started")
+    if ack and ready:       # «готова» ставит только живая версия
+        Path(launch.env["SAVEMEDIA_UPD_ACK"] + ".ready").write_text("ready")
     assert len(subprocess.list2cmdline(launch.argv)) < 32_000      # лимит командной строки
     assert str(install) not in app_updater.build_install_script()  # путей в тексте нет
     done = subprocess.run(launch.argv, env=launch.env, cwd=launch.cwd,
@@ -117,8 +124,10 @@ def test_install_script_updates_program_and_keeps_user_data(tmp_path, monkeypatc
     (new / "app" / "config.json").write_bytes(b"package data")  # то же имя глубже — копируется
     (install / "tools").mkdir()
     (install / "tools" / "yt-dlp.exe").write_bytes(b"user tool")
-    (install / "old-only.dll").write_bytes(b"stale")           # лишнее в корне не удаляется
-    (install / "app" / "removed.pyc").write_bytes(b"gone")     # в папке кода — удаляется
+    (install / "old-only.dll").write_bytes(b"stale")           # не из списка — не удаляется
+    (install / "app" / "removed.pyc").write_bytes(b"gone")     # из списка прежней — удаляется
+    _file_list(install, ["SaveMedia.exe", "app/main.pyc", "app/removed.pyc"])
+    _file_list(new, ["SaveMedia.exe", "app/main.pyc", "app/config.json", "config.json"])
 
     app = subprocess.Popen(["powershell", "-NoProfile", "-Command", "Start-Sleep -Milliseconds 800"])
     done, marker, launch = _run_installer(tmp_path, monkeypatch, new, install, pid=app.pid)
@@ -131,9 +140,123 @@ def test_install_script_updates_program_and_keeps_user_data(tmp_path, monkeypatc
     assert (install / "savemedia.db").read_bytes() == b"user db"
     assert (install / "tools" / "yt-dlp.exe").read_bytes() == b"user tool"
     assert (install / "old-only.dll").exists()
-    assert not (install / "app" / "removed.pyc").exists()      # зеркало папки кода
+    assert not (install / "app" / "removed.pyc").exists()      # по списку прежней версии
     assert not work.exists()                                   # вместе с флагом «started»
     assert not marker.exists()                                 # успех — без метки
+
+
+def _file_list(root, rels):
+    """SaveMedia.files — список файлов релиза (его пишет CI в архив)."""
+    (root / "SaveMedia.files").write_text(
+        "\n".join(rel.replace("/", "\\") for rel in rels), encoding="utf-8")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_update_removes_only_what_the_previous_release_shipped(tmp_path, monkeypatch):
+    """Чужое в папках data, Lib и т.п. (папка установки общая) — остаётся;
+    файл прежнего релиза, которого нет в новом, удаляется, опустевшие папки
+    (и __pycache__) — тоже; переименование только регистром — не удаление
+    (план 5, шаг 12.2; R89)."""
+    install, work, new = _prepare_trees(tmp_path)
+    for rel, data in {"data/photo.jpg": b"user", "Lib/other_app.py": b"other",
+                      "Lib/oldpkg/__init__.py": b"old", "Lib/oldpkg/__pycache__/x.pyc": b"c",
+                      "app/Foo.py": b"old foo"}.items():
+        (install / rel).parent.mkdir(parents=True, exist_ok=True)
+        (install / rel).write_bytes(data)
+    (new / "app" / "foo.py").write_bytes(b"new foo")
+    _file_list(install, ["SaveMedia.exe", "app/main.pyc", "Lib/oldpkg/__init__.py", "app/Foo.py"])
+    _file_list(new, ["SaveMedia.exe", "app/main.pyc", "app/foo.py"])
+    done, marker, _ = _run_installer(tmp_path, monkeypatch, new, install, pid=999999)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (install / "data" / "photo.jpg").read_bytes() == b"user"
+    assert (install / "Lib" / "other_app.py").read_bytes() == b"other"
+    assert not (install / "Lib" / "oldpkg").exists()
+    assert (install / "app" / "foo.py").read_bytes() == b"new foo"
+    assert not marker.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+@pytest.mark.parametrize("lists", ["no-old-list", "no-new-list"])
+def test_without_both_file_lists_nothing_is_removed(tmp_path, monkeypatch, lists):
+    install, work, new = _prepare_trees(tmp_path)
+    (install / "app" / "removed.pyc").write_bytes(b"stays")
+    if lists == "no-new-list":
+        _file_list(install, ["SaveMedia.exe", "app/main.pyc", "app/removed.pyc"])
+    else:
+        _file_list(new, ["SaveMedia.exe", "app/main.pyc"])
+    done, _marker, _ = _run_installer(tmp_path, monkeypatch, new, install, pid=999999)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (install / "app" / "removed.pyc").read_bytes() == b"stays"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+def test_rollback_restores_files_removed_by_the_list(tmp_path, monkeypatch):
+    """Новая версия не стартовала — удалённое по списку возвращается вместе со
+    старым списком."""
+    install, work, new = _prepare_trees(tmp_path)
+    (install / "app" / "removed.pyc").write_bytes(b"gone")
+    _file_list(install, ["SaveMedia.exe", "app/main.pyc", "app/removed.pyc"])
+    _file_list(new, ["SaveMedia.exe", "app/main.pyc"])
+    old_list = (install / "SaveMedia.files").read_bytes()
+    done, marker, _ = _run_installer(tmp_path, monkeypatch, new, install, pid=999999,
+                                     ack=False, ready=False)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (install / "app" / "removed.pyc").read_bytes() == b"gone"
+    assert (install / "SaveMedia.files").read_bytes() == old_list
+    assert (install / "app" / "main.pyc").read_bytes() == b"old"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
+@pytest.mark.parametrize("case", ["exits-before-ready", "never-ready", "second-instance"])
+def test_new_version_must_report_ready_after_its_window(tmp_path, monkeypatch, case):
+    """Отметка «жива» ставится до инициализации, «готова» — после показа окна:
+    падение между ними и зависание до окна откатываются; второй экземпляр
+    (вышел, отметив «готова») — нет (R120)."""
+    install, work, new = _prepare_trees(tmp_path)
+    env = {}
+    if case == "never-ready":
+        for root in (install, new):          # «приложение» живёт ~5 с и молчит
+            (root / "hang.cmd").write_text("@ping -n 6 127.0.0.1 >nul\r\n", encoding="ascii")
+        env = {"SAVEMEDIA_UPD_EXE": "hang.cmd", "SAVEMEDIA_UPD_READY_TIMEOUT": "2"}
+    done, marker, _ = _run_installer(tmp_path, monkeypatch, new, install, pid=999999,
+                                     ready=(case == "second-instance"), env=env)
+    assert done.returncode == 0, done.stdout + done.stderr
+    if case == "second-instance":
+        assert (install / "app" / "main.pyc").read_bytes() == b"new" and not marker.exists()
+        assert not work.exists()
+    else:
+        assert (install / "app" / "main.pyc").read_bytes() == b"old"
+        assert json.loads(marker.read_text(encoding="utf-8-sig"))["code"] == "not_started"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy + subst")
+def test_install_into_the_root_of_the_temp_drive(tmp_path, monkeypatch):
+    """Корень диска, на котором и рабочая папка скрипта: «X:\\» не должен
+    превратиться в «X:» (текущая папка диска) — R106."""
+    import string
+    letter = next((f"{c}:" for c in reversed(string.ascii_uppercase[3:])
+                   if not os.path.exists(f"{c}:\\")), None)
+    if letter is None:
+        pytest.skip("нет свободной буквы диска")
+    base = tmp_path / "drive"
+    base.mkdir()
+    subprocess.run(["subst", letter, str(base)], check=True)
+    try:
+        root = Path(letter + "\\")
+        harmless_exe = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"
+        new = root / "temp" / "SaveMedia-update-abc" / "new" / "SaveMedia"
+        for folder in (root, new):
+            (folder / "app").mkdir(parents=True, exist_ok=True)
+            shutil.copy(harmless_exe, folder / EXE_NAME)
+        (root / "app" / "main.pyc").write_bytes(b"old")
+        (new / "app" / "main.pyc").write_bytes(b"new")
+        done, marker, _ = _run_installer(tmp_path, monkeypatch, new, root, pid=999999,
+                                         temp=root / "temp")
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert (root / "app" / "main.pyc").read_bytes() == b"new"
+        assert not (root / "temp" / "app").exists()
+    finally:
+        subprocess.run(["subst", letter, "/D"], check=False)
 
 
 def _hold(path, share):
@@ -360,8 +483,8 @@ def test_failed_update_download_leaves_no_work_folder(tmp_path, monkeypatch):
 @pytest.mark.skipif(sys.platform != "win32", reason="PowerShell + robocopy")
 def test_new_version_that_does_not_start_is_rolled_back(tmp_path, monkeypatch):
     """Файлы встали, но новая версия не отметилась о старте (вылетает до окна):
-    прежние файлы — и заменённые, и удалённые зеркалом — возвращены, добавленные
-    убраны, метка not_started, запущена прежняя версия (план 3, шаг 9.5)."""
+    прежние файлы возвращены, добавленные убраны, метка not_started, запущена
+    прежняя версия (план 3, шаг 9.5)."""
     import managers.app_updater as app_updater
     install, work, new = _prepare_trees(tmp_path)
     (install / "app" / "removed.pyc").write_bytes(b"old module")
@@ -380,7 +503,7 @@ def test_new_version_that_does_not_start_is_rolled_back(tmp_path, monkeypatch):
     assert failure["code"] == "not_started"
     transcript = Path(launch.env["SAVEMEDIA_UPD_TRANSCRIPT"]).read_text(encoding="utf-8",
                                                                         errors="replace")
-    assert "did not report its start" in transcript and "relaunch:" in transcript
+    assert "did not report it is ready" in transcript and "relaunch:" in transcript
 
 
 def test_main_reports_its_start_after_imports_and_before_the_window():
@@ -392,6 +515,10 @@ def test_main_reports_its_start_after_imports_and_before_the_window():
     assert f'os.environ.pop("{UPDATE_ACK_ENV}"' in source
     assert (source.index("from app import SaveMediaApp") < source.index(UPDATE_ACK_ENV)
             < source.index("ft.run("))
+    # Второй экземпляр выходит сразу — это не сбой обновления: «готова» до выхода.
+    branch = source[source.index("if not single_instance.acquire"):source.index("os._exit(0)")]
+    assert "mark_update_ready(_update_ack)" in branch
+    assert "update_ack=_update_ack" in source[source.index("ft.run("):]
 
 
 def test_install_script_is_packaged_next_to_the_updater():
@@ -554,3 +681,18 @@ def test_downloaded_release_is_ready_only_while_every_unpacked_file_is_intact(tm
     (app_dir / "Lib" / "os.pyc").write_bytes(b"lib")
     (app_dir / "app" / "main.pyc").unlink()
     assert not release.ready
+
+
+def test_ci_ships_the_file_list_and_never_replaces_a_published_release():
+    """Архив релиза содержит список своих файлов (установщик удаляет только
+    по нему); повторный прогон по тегу не заменяет файлы опубликованного
+    релиза (план 5, шаг 12.2; R89, R119)."""
+    from managers.app_updater import FILE_LIST
+    workflow = (Path(__file__).resolve().parents[1] / ".github" / "workflows"
+                / "build-windows.yml").read_text(encoding="utf-8")
+    pack = workflow[workflow.index("- name: Pack"):workflow.index("- name: Check packaged")]
+    assert FILE_LIST in pack
+    assert pack.index("Rename-Item") < pack.index(FILE_LIST) < pack.index("Compress-Archive")
+    release = workflow[workflow.index("- name: Release"):]
+    assert "isDraft" in release
+    assert release.index("isDraft") < release.index("--clobber")

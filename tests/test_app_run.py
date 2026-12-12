@@ -82,7 +82,7 @@ class FakePage(_Guarded):
         return self.dialogs.pop() if self.dialogs else None
 
 
-def _run_app(tmp_path, monkeypatch):
+def _run_app(tmp_path, monkeypatch, update_ack=""):
     created = []
     real_create = app_module.Services.create
 
@@ -94,7 +94,8 @@ def _run_app(tmp_path, monkeypatch):
     monkeypatch.setattr(app_module.Services, "create", staticmethod(create))
     page = FakePage()
     paths = AppPaths(app_dir=tmp_path)
-    asyncio.run(SaveMediaApp(paths)._run(page, app_module.get_logger("app")))
+    asyncio.run(SaveMediaApp(paths, update_ack=update_ack)._run(
+        page, app_module.get_logger("app")))
     return page, created[0], paths
 
 
@@ -139,3 +140,17 @@ def test_tool_check_is_due_after_the_interval_or_when_the_last_check_is_in_the_f
     (план 4, шаг 11.6; R71)."""
     now = 1_000_000.0
     assert app_module.tools_check_due(now - ago, now) is due
+
+
+@pytest.mark.parametrize("folder_exists", [True, False])
+def test_updated_version_reports_ready_after_its_window_is_shown(tmp_path, monkeypatch,
+                                                                 folder_exists):
+    """Вторая отметка после обновления («готова») — после показа окна; рабочей
+    папки установщика 1.8.0 уже нет — без ошибки (план 5, шаг 12.2; R120)."""
+    work = tmp_path / "work"
+    if folder_exists:
+        work.mkdir()
+    ack = work / "alive"
+    page, _svc, _paths = _run_app(tmp_path, monkeypatch, update_ack=str(ack))
+    assert page.window.visible is True
+    assert (work / "alive.ready").exists() is folder_exists

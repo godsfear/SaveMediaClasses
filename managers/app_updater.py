@@ -47,14 +47,17 @@ EXE_NAME     = "SaveMedia.exe"
 _KEEP_FILES = ("config.json", "savemedia.db", "savemedia.db-wal", "savemedia.db-shm",
                "savemedia.log*", "update_failed.json", "cache.json", "config.json.v1.bak")
 _KEEP_DIRS  = ("tools", "torrents", "backup")
-# Папки кода сборки flet: зеркалируются (лишнее удаляется, с копией для отката).
-_MIRROR_DIRS = ("app", "Lib", "DLLs", "site-packages", "data")
+# Список файлов релиза в его корне (пишет CI): установщик удаляет только файлы
+# прежнего релиза, которых нет в новом, — чужое в папке установки не трогает.
+FILE_LIST = "SaveMedia.files"
 # Новая версия отмечается при старте (main.py пишет файл из этой переменной
 # окружения первым делом, до Flet). Это контракт со скриптом установщика
 # ПРЕЖНЕЙ версии: будущие версии обязаны его сохранять.
 UPDATE_ACK_ENV = "SAVEMEDIA_UPDATE_ACK"
 # Секунд ждём отметки новой версии: холодный старт под антивирусом бывает долгим.
 _ACK_TIMEOUT = 120.0
+# Вторая отметка новой версии («готова», после показа окна) — <отметка>.ready.
+_READY_TIMEOUT = 300.0
 
 
 @dataclass(frozen=True)
@@ -291,7 +294,8 @@ class InstallLaunch:
 
 def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: Path, *,
                     pid: int | None = None, retries: int = 10,
-                    ack_timeout: float = _ACK_TIMEOUT) -> InstallLaunch:
+                    ack_timeout: float = _ACK_TIMEOUT,
+                    ready_timeout: float = _READY_TIMEOUT) -> InstallLaunch:
     """Записать скрипт в рабочую папку релиза и собрать команду запуска.
     Логи — в %TEMP%: SaveMedia-update.log (robocopy) и
     SaveMedia-update-transcript.log."""
@@ -302,6 +306,7 @@ def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: 
     started.unlink(missing_ok=True)
     ack = work / "alive"              # отметка новой версии о старте
     ack.unlink(missing_ok=True)
+    Path(f"{ack}.ready").unlink(missing_ok=True)   # вторая — «готова»
     script = work / "install.ps1"
     script.write_text(build_install_script(), encoding="utf-8-sig")  # BOM: PS 5.1 иначе ANSI
     env = _launch_env()
@@ -312,8 +317,9 @@ def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: 
         "TRANSCRIPT": temp / "SaveMedia-update-transcript.log",
         "MARKER": marker_path, "STARTED": started,
         "EXE": EXE_NAME, "KEEP_FILES": "|".join(_KEEP_FILES),
-        "KEEP_DIRS": "|".join(_KEEP_DIRS), "MIRROR_DIRS": "|".join(_MIRROR_DIRS),
+        "KEEP_DIRS": "|".join(_KEEP_DIRS), "FILE_LIST": FILE_LIST,
         "ACK": ack, "ACK_ENV": UPDATE_ACK_ENV, "ACK_TIMEOUT": ack_timeout,
+        "READY_TIMEOUT": ready_timeout,
         # Исходный PSModulePath (Windows PowerShell дописывает свои пути) —
         # установщик вернёт его запускаемому приложению.
         "PSMODULEPATH": os.environ.get("PSModulePath", ""),
@@ -349,6 +355,20 @@ async def start_install(release: DownloadedRelease, install_dir: Path, marker_pa
                 pass
             raise InstallerNotStarted("the update installer did not start")
         await asyncio.sleep(0.1)
+
+
+def mark_update_ready(ack: str) -> None:
+    """Вторая отметка новой версии после обновления — «готова» (окно
+    показано, или это второй экземпляр): установщик 1.8.1+ ждёт её, прежде
+    чем удалить резервную копию. Установщик 1.8.0 к этому времени уже удалил
+    рабочую папку — сбой записи не ошибка."""
+    if not ack:
+        return
+    try:
+        with open(f"{ack}.ready", "w", encoding="utf-8") as f:
+            f.write("ready")
+    except OSError:
+        pass
 
 
 def take_update_failure(paths) -> dict | None:

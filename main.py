@@ -6,12 +6,14 @@ import single_instance
 from app import SaveMediaApp
 from app_logging import configure_logging
 from i18n import Locale
+from managers.app_updater import mark_update_ready
 from paths import AppPaths
 
 # После самообновления установщик прежней версии ждёт отметки «новая версия
 # стартовала» и без неё откатывает обновление (managers/install.ps1). Отметка —
 # сразу после импортов (сломанный модуль новой версии — откат) и до окна:
-# холодный старт под антивирусом бывает долгим, а ждут её до 120 с. Имя
+# холодный старт под антивирусом бывает долгим, а ждут её до 120 с. Вторая —
+# «готова» (<отметка>.ready) — после показа окна (SaveMediaApp). Имя
 # переменной — контракт (managers.app_updater.UPDATE_ACK_ENV).
 _update_ack = os.environ.pop("SAVEMEDIA_UPDATE_ACK", "")
 if _update_ack:
@@ -37,6 +39,9 @@ Locale.configure(paths)
 # в сборке Python живёт внутри SaveMedia.exe с изначально скрытым окном —
 # без явного выхода остался бы невидимый процесс.
 if not single_instance.acquire(single_instance.mutex_name(paths.data_dir)):
+    # Второй экземпляр после обновления — не сбой новой версии: «готова»,
+    # иначе установщик откатил бы её.
+    mark_update_ready(_update_ack)
     if not single_instance.activate_existing():
         # Язык — из config.json (выбранный пользователем, а не язык ОС).
         from managers.config_manager import ConfigManager
@@ -47,4 +52,4 @@ if not single_instance.acquire(single_instance.mutex_name(paths.data_dir)):
 # `flet run` исполняет файл как __main__, а production bundle импортирует модуль
 # `main`. Поэтому запуск нельзя прятать за `if __name__ == "__main__"`: в сборке
 # Flutter-окно откроется, но Python-приложение не подключится и останется пустым.
-ft.run(SaveMediaApp(paths).main, assets_dir=str(paths.assets_dir))
+ft.run(SaveMediaApp(paths, update_ack=_update_ack).main, assets_dir=str(paths.assets_dir))
