@@ -8,6 +8,7 @@ AppUpdateController — обновление самого SaveMedia: прове�
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Awaitable, Callable
 
@@ -98,6 +99,11 @@ class AppUpdateController:
     async def _fetch(self) -> None:
         self._release = await fetch_latest(self._state.effective_proxy(),
                                            self._state.timeouts.read)
+        # Нашлась другая версия, чем скачанная: «Установить сейчас» показывал
+        # бы новую, а ставил прежнюю — скачанное отбрасывается.
+        if (self._ready is not None and self._release is not None
+                and self._ready.version != self._release.version):
+            self._ready = None
 
     async def check_on_startup(self) -> None:
         """Фоновая проверка при старте: о новой версии сообщает строка статуса,
@@ -185,7 +191,8 @@ class AppUpdateController:
             # оборвал бы его. Релиз скачан — ставится кнопкой «Установить сейчас».
             self._announce(Msg.of("update_wait_tools", "warning"))
             return
-        if not self._ready.ready:
+        ready = self._ready
+        if not await asyncio.to_thread(lambda: ready.ready):
             # Пока ждали загрузок, очистка %TEMP% удалила скачанное: установщик
             # упал бы уже после закрытия приложения — скачать заново.
             self._log.warning("Downloaded update is gone: %s", self._ready.app_dir)

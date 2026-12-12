@@ -72,7 +72,7 @@ def _stub_install(monkeypatch, ctrl, *, hold=None):
         calls["download"] += 1
         if hold is not None:
             await hold.wait()
-        return SimpleNamespace(app_dir="new-dir", ready=True)
+        return SimpleNamespace(app_dir="new-dir", ready=True, version=args[0].version)
 
     async def start_install(release, app_dir, marker):
         calls["installed"].append(str(release.app_dir))
@@ -129,7 +129,7 @@ def test_install_downloads_shows_progress_and_exits(monkeypatch):
 
     async def download(rel, proxy, timeout, on_progress):
         on_progress(0.5)
-        return SimpleNamespace(app_dir="new-dir", ready=True)
+        return SimpleNamespace(app_dir="new-dir", ready=True, version=rel.version)
 
     async def exit_app():
         exited.append(True)
@@ -165,7 +165,7 @@ def test_blocked_installer_keeps_app_open_with_message(monkeypatch):
     exited = []
 
     async def download(*args):
-        return SimpleNamespace(app_dir="new-dir", ready=True)
+        return SimpleNamespace(app_dir="new-dir", ready=True, version=args[0].version)
 
     async def blocked(*args):
         raise module.InstallerNotStarted("did not start")
@@ -309,3 +309,23 @@ def test_app_stays_closing_once_the_installer_has_started(monkeypatch, exit_fail
     asyncio.run(ctrl.install())
     assert ctrl._activity.app_installing is True
     assert statuses[-1].msg.key == "update_closing"
+
+
+def test_install_now_never_installs_an_older_download_than_shown(monkeypatch):
+    """Повторная проверка нашла версию новее скачанной: «Установить сейчас»
+    показывал бы её, а ставил прежнюю — скачанное отбрасывается (план 4, 10.4)."""
+    ctrl, views, _statuses = _controller(monkeypatch, _release("1.3.0"))
+    _stub_install(monkeypatch, ctrl)
+    ctrl._downloads.has_running_processes = lambda: True   # скачано, ждёт загрузок
+    asyncio.run(ctrl.check())
+    asyncio.run(ctrl.install())
+    assert ctrl._ready is not None and views[-1].action == "ready"
+    newer = _release("1.4.0")
+
+    async def fetch(*args):
+        return newer
+
+    monkeypatch.setattr(module, "fetch_latest", fetch)
+    asyncio.run(ctrl.check())
+    assert ctrl._ready is None and views[-1].action == "install"
+    assert views[-1].version == "1.4.0"

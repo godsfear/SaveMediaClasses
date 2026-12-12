@@ -26,9 +26,9 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Mapping, Optional
 
 import httpx
 
@@ -37,7 +37,7 @@ from managers.infra.checksum import ChecksumError, expected_sha256, verify_sha25
 from managers.infra.github import Release, latest_release
 from managers.infra.http import stream_to_file
 from managers.infra.process import without_embedded_python
-from managers.tool_specs import STATUS_OUTDATED, classify_version
+from managers.tool_specs import STATUS_OUTDATED, _version_key, classify_version
 
 RELEASES_API = "https://api.github.com/repos/godsfear/SaveMediaClasses/releases/latest"
 ASSET_NAME   = "SaveMedia_win64.zip"   # имя архива в .github/workflows/build-windows.yml
@@ -97,9 +97,10 @@ def app_release(release: Release | None) -> AppRelease | None:
 
 
 def is_newer(current: str, latest: str) -> bool:
-    """Релиз новее установленной версии. Неизвестная текущая или запуск из
-    исходников — не предлагаем."""
+    """Релиз новее установленной версии. Неизвестная текущая, запуск из
+    исходников и нечисловой тег релиза («vnext», «test») — не предлагаем."""
     return (bool(current) and current != DEV_VERSION
+            and bool(_version_key(current)) and bool(_version_key(latest))
             and classify_version(current, latest) == STATUS_OUTDATED)
 
 
@@ -111,10 +112,43 @@ async def fetch_latest(proxy_url: str | None, timeout: float) -> AppRelease | No
 
 
 def can_self_update(paths) -> bool:
-    """Обновление на месте возможно: Windows-сборка (exe в app_dir), папка записываемая."""
+    """Обновление на месте возможно: Windows-сборка (exe в app_dir), папка
+    записываемая, процесс не повышен. Повышенный ставил бы обновление из
+    %TEMP%, куда пишет любой процесс пользователя, — ему страница релиза."""
     app_dir = Path(paths.app_dir)
     return (sys.platform == "win32" and (app_dir / EXE_NAME).is_file()
-            and paths.dir_writable(app_dir))
+            and paths.dir_writable(app_dir) and not _elevated())
+
+
+def _elevated() -> bool:
+    """Процесс запущен с повышением прав (UAC включён, токен полный).
+    TokenElevationType, а не IsUserAnAdmin: при выключенном UAC токен
+    «по умолчанию», границы прав нет — самообновление остаётся."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+    from ctypes import wintypes
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                          ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                             wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    token_query, token_elevation_type, full = 0x0008, 18, 2
+    token = wintypes.HANDLE()
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), token_query,
+                                     ctypes.byref(token)):
+        return False
+    try:
+        value, size = ctypes.c_int(), wintypes.DWORD()
+        if not advapi32.GetTokenInformation(token, token_elevation_type, ctypes.byref(value),
+                                            ctypes.sizeof(value), ctypes.byref(size)):
+            return False
+        return value.value == full
+    finally:
+        kernel32.CloseHandle(token)
 
 
 _WORK_PREFIX = "SaveMedia-update-"
@@ -126,14 +160,31 @@ _STALE_WORK_SECONDS = 24 * 3600
 @dataclass(frozen=True)
 class DownloadedRelease:
     """Скачанный и распакованный релиз: своя рабочая папка (архив, копия для
-    отката, скрипт) и папка нового SaveMedia.exe внутри неё."""
-    work:    Path
-    app_dir: Path
+    отката, скрипт), папка нового SaveMedia.exe внутри неё, его версия и
+    манифест распакованного ({путь: размер})."""
+    work:     Path
+    app_dir:  Path
+    version:  str = ""
+    manifest: Mapping[str, int] = field(default_factory=dict)
 
     @property
     def ready(self) -> bool:
-        """Папка на месте (её могла удалить очистка %TEMP%, пока ждали загрузок)."""
-        return (self.app_dir / EXE_NAME).is_file()
+        """Распакованное на месте и не изменилось: очистка %TEMP% или антивирус
+        могли удалить часть файлов, пока ждали загрузок, — зеркалирование
+        удалило бы тогда рабочие прежние. Обходит все файлы: вызывать в потоке."""
+        if not (self.app_dir / EXE_NAME).is_file():
+            return False
+        try:
+            return all((self.app_dir / rel).stat().st_size == size
+                       for rel, size in self.manifest.items())
+        except OSError:
+            return False
+
+
+def manifest_of(app_dir: Path) -> dict[str, int]:
+    """{относительный путь: размер} всех файлов распакованного релиза."""
+    return {str(path.relative_to(app_dir)): path.stat().st_size
+            for path in app_dir.rglob("*") if path.is_file()}
 
 
 def remove_stale_work(temp: Path, now: float | None = None) -> None:
@@ -176,11 +227,13 @@ async def download_release(release: AppRelease, proxy_url: str | None, timeout: 
         on_progress(None)   # сверка и распаковка — индетерминированный прогресс
         await asyncio.to_thread(verify_sha256, str(zip_path), expected)
         app_dir = await asyncio.to_thread(extract_app, zip_path, work / "new")
+        manifest = await asyncio.to_thread(manifest_of, app_dir)
     except BaseException:
         # Неудачная попытка не оставляет папку на сутки (до remove_stale_work).
         shutil.rmtree(work, ignore_errors=True)
         raise
-    return DownloadedRelease(work=work, app_dir=app_dir)
+    return DownloadedRelease(work=work, app_dir=app_dir, version=release.version,
+                             manifest=manifest)
 
 
 def extract_app(zip_path: Path, dest: Path) -> Path:

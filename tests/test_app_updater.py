@@ -59,7 +59,9 @@ def test_extract_app_finds_exe_inside_release_folder(tmp_path):
         extract_app(broken, tmp_path / "broken")
 
 
-def test_self_update_needs_windows_build_folder(tmp_path):
+def test_self_update_needs_windows_build_folder(tmp_path, monkeypatch):
+    import managers.app_updater as app_updater
+    monkeypatch.setattr(app_updater, "_elevated", lambda: False)   # CI — без UAC
     paths = SimpleNamespace(app_dir=tmp_path, dir_writable=lambda path: True)
     assert not can_self_update(paths)              # запуск из исходников: exe рядом нет
     (tmp_path / EXE_NAME).write_bytes(b"exe")
@@ -509,3 +511,46 @@ def test_installer_gets_the_original_module_path(tmp_path, monkeypatch):
         app_updater.DownloadedRelease(work=tmp_path / "work", app_dir=tmp_path / "new"),
         tmp_path / "install", tmp_path / "marker.json")
     assert launch.env["SAVEMEDIA_UPD_PSMODULEPATH"] == r"C:\mods"
+
+
+# ── Самообновление: кому и что ставить (план 4, шаг 10.4) ─────────────────────
+
+def test_non_numeric_release_tag_is_never_newer():
+    assert is_newer("1.7.0", "vnext") is False
+    assert is_newer("1.7.0", "garbage") is False
+    assert is_newer("1.7.0", "1.7.1") is True
+
+
+def test_elevated_app_offers_the_release_page_instead_of_installing(tmp_path, monkeypatch):
+    """Повышенный процесс ставил бы обновление из %TEMP%, куда пишет любой
+    процесс пользователя: вместо установки — страница релиза."""
+    import managers.app_updater as app_updater
+    monkeypatch.setattr(app_updater, "_elevated", lambda: True)
+    (tmp_path / EXE_NAME).write_bytes(b"exe")
+    paths = SimpleNamespace(app_dir=tmp_path, dir_writable=lambda path: True)
+    assert can_self_update(paths) is False
+
+
+def test_elevation_probe_answers_on_this_machine():
+    import managers.app_updater as app_updater
+    assert app_updater._elevated() in (True, False)
+
+
+def test_downloaded_release_is_ready_only_while_every_unpacked_file_is_intact(tmp_path):
+    """Очистка %TEMP% или антивирус удалили часть распакованного — зеркало
+    удалило бы рабочие прежние файлы: такое скачанное не ставится."""
+    import managers.app_updater as app_updater
+    archive = tmp_path / ASSET_NAME
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr(f"SaveMedia/{EXE_NAME}", b"exe")
+        zf.writestr("SaveMedia/app/main.pyc", b"code")
+        zf.writestr("SaveMedia/Lib/os.pyc", b"lib")
+    app_dir = app_updater.extract_app(archive, tmp_path / "new")
+    release = app_updater.DownloadedRelease(work=tmp_path, app_dir=app_dir, version="9.9.9",
+                                            manifest=app_updater.manifest_of(app_dir))
+    assert release.ready
+    (app_dir / "Lib" / "os.pyc").write_bytes(b"changed size")
+    assert not release.ready
+    (app_dir / "Lib" / "os.pyc").write_bytes(b"lib")
+    (app_dir / "app" / "main.pyc").unlink()
+    assert not release.ready
