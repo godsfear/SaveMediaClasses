@@ -78,3 +78,81 @@ def test_non_windows_uses_conservative_area(monkeypatch):
     monkeypatch.setattr(wc.os, "name", "posix")
     area = wc.monitor_work_area(WindowConfig(left=2560, top=0))
     assert WindowConfig(left=2560, top=0).clamped_to(area).left == 1920 - 600
+
+
+# ── Геометрия окна (план 2, шаг 5.1) ──────────────────────────────────────────
+
+import controllers.window_controller as window_module   # noqa: E402
+from config import WindowConfig                          # noqa: E402
+
+
+def _geometry_controller(monkeypatch, hwnd=None, placement=None):
+    calls = []
+    monkeypatch.setattr(window_module, "own_window_handle", lambda: hwnd)
+    monkeypatch.setattr(window_module, "get_window_placement", lambda h: placement)
+    monkeypatch.setattr(window_module, "set_window_placement",
+                        lambda h, rect: calls.append((h, rect)) or True)
+    monkeypatch.setattr(window_module, "monitor_work_area", lambda geo: None)
+    ctrl, page, _closing = _controller(running=False)
+    page.window.minimized = page.window.maximized = False
+    return ctrl, page, calls
+
+
+def test_built_app_saves_normal_rect_from_windows_even_when_maximized(monkeypatch):
+    ctrl, page, _ = _geometry_controller(monkeypatch, hwnd=42,
+                                         placement=((100, 50, 900, 750), True))
+    ctrl.save()
+    geo = ctrl._svc.state.window
+    assert geo.placement == (100, 50, 900, 750) and geo.maximized is True
+
+
+def test_minimized_or_maximized_window_does_not_overwrite_normal_geometry(monkeypatch):
+    """Запуск из исходников: Flet отдаёт размеры свёрнутого (-32000) или
+    развёрнутого окна — нормальную геометрию они не затирают."""
+    ctrl, page, _ = _geometry_controller(monkeypatch)
+    before = ctrl._svc.state.window
+    page.window.minimized = True
+    page.window.left, page.window.top, page.window.width = -32000, -32000, 160
+    ctrl.save()
+    assert ctrl._svc.state.window == before
+
+    page.window.minimized, page.window.maximized = False, True
+    page.window.width, page.window.height = 2560, 1400
+    ctrl.save()
+    geo = ctrl._svc.state.window
+    assert geo.maximized is True and (geo.width, geo.height) == (before.width, before.height)
+
+
+def test_saved_placement_is_applied_through_windows_and_maximized_restored(monkeypatch):
+    ctrl, page, calls = _geometry_controller(monkeypatch, hwnd=42)
+    ctrl._svc.state.window = WindowConfig(placement=(100, 50, 900, 750), maximized=True)
+    page.window.left = "untouched"
+    ctrl.apply_geometry()
+    assert calls == [(42, (100, 50, 900, 750))]
+    assert page.window.left == "untouched"     # Flet не двигает окно поверх Windows
+    ctrl.reveal()
+    assert page.window.visible is True and page.window.maximized is True
+
+
+def test_without_placement_logical_geometry_is_used(monkeypatch):
+    """Конфиг ≤ 1.3.1 или запуск из исходников — прежний путь через page.window."""
+    ctrl, page, calls = _geometry_controller(monkeypatch, hwnd=None)
+    ctrl._svc.state.window = WindowConfig(width=700, height=720, left=30, top=40,
+                                          placement=(1, 2, 3, 4))
+    ctrl.apply_geometry()
+    assert calls == []
+    assert (page.window.width, page.window.height, page.window.left, page.window.top) == \
+        (700, 720, 30, 40)
+
+
+def test_window_config_roundtrip_and_bad_placement_ignored():
+    geo = WindowConfig(placement=(-1920, 0, -1000, 900), maximized=True)
+    assert WindowConfig.from_dict(geo.to_dict()) == geo
+    for bad in ([1, 2, 3], [10, 10, 5, 5], "x", [1, "a", 3, 4]):
+        assert WindowConfig.from_dict({"placement": bad}).placement is None
+    assert WindowConfig.from_dict({"maximized": "yes"}).maximized is False
+
+
+def test_win32_helpers_do_not_fail_without_a_flutter_window():
+    """В процессе тестов окна Flutter нет: функции честно отвечают «нет»."""
+    assert window_module.own_window_handle() is None

@@ -13,6 +13,7 @@ WindowController — управление окном приложения.
 from __future__ import annotations
 
 import os
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import flet as ft
@@ -73,6 +74,92 @@ def monitor_work_area(geo) -> tuple[int, int, int, int] | None:
         return None
 
 
+# ── Win32: геометрия окна своего процесса ─────────────────────────────────────
+# В сборке flet build окно Flutter живёт в этом же процессе (Python встроен в
+# SaveMedia.exe). Его нормальный прямоугольник берём у Windows: клиент Flet не
+# синхронизирует resize/move в Python, а у свёрнутого окна отдал бы -32000.
+
+_FLUTTER_WINDOW_CLASS = "FLUTTER_RUNNER_WIN32_WINDOW"
+_SW_HIDE, _SW_SHOWNORMAL, _SW_SHOWMAXIMIZED = 0, 1, 3
+_WPF_RESTORETOMAXIMIZED = 0x0002
+
+
+def _placement_struct():
+    import ctypes
+    from ctypes import wintypes
+
+    class WINDOWPLACEMENT(ctypes.Structure):
+        _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT),
+                    ("showCmd", wintypes.UINT), ("ptMinPosition", wintypes.POINT),
+                    ("ptMaxPosition", wintypes.POINT), ("rcNormalPosition", wintypes.RECT)]
+    return WINDOWPLACEMENT
+
+
+def own_window_handle() -> int | None:
+    """HWND окна Flutter этого процесса; None — окно в другом процессе (запуск
+    из исходников: окно рисует отдельный клиент Flet) или не Windows."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        pid, found = os.getpid(), []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def visit(hwnd, _lparam):
+            owner = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner))
+            if owner.value == pid:
+                name = ctypes.create_unicode_buffer(64)
+                user32.GetClassNameW(hwnd, name, 64)
+                if name.value == _FLUTTER_WINDOW_CLASS:
+                    found.append(hwnd)
+                    return False
+            return True
+
+        user32.EnumWindows(visit, 0)
+        return found[0] if found else None
+    except (OSError, AttributeError):
+        _log.debug("Own window handle unavailable", exc_info=True)
+        return None
+
+
+def get_window_placement(hwnd: int) -> "tuple[tuple[int, int, int, int], bool] | None":
+    """(нормальный прямоугольник, развёрнуто) окна; None — не удалось."""
+    try:
+        import ctypes
+        wp = _placement_struct()()
+        wp.length = ctypes.sizeof(wp)
+        if not ctypes.windll.user32.GetWindowPlacement(hwnd, ctypes.byref(wp)):
+            return None
+        r = wp.rcNormalPosition
+        # Свёрнутое окно помнит, во что разворачиваться: WPF_RESTORETOMAXIMIZED.
+        maximized = (wp.showCmd == _SW_SHOWMAXIMIZED
+                     or bool(wp.flags & _WPF_RESTORETOMAXIMIZED))
+        return (r.left, r.top, r.right, r.bottom), maximized
+    except (OSError, AttributeError):
+        _log.debug("GetWindowPlacement failed", exc_info=True)
+        return None
+
+
+def set_window_placement(hwnd: int, rect: tuple[int, int, int, int]) -> bool:
+    """Поставить нормальный прямоугольник, не показывая скрытое окно. Окно,
+    которое оказалось бы вне всех мониторов, Windows сама вернёт на видимый."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        wp = _placement_struct()()
+        wp.length = ctypes.sizeof(wp)
+        wp.showCmd = _SW_SHOWNORMAL if user32.IsWindowVisible(hwnd) else _SW_HIDE
+        wp.rcNormalPosition = wintypes.RECT(*rect)
+        return bool(user32.SetWindowPlacement(hwnd, ctypes.byref(wp)))
+    except (OSError, AttributeError):
+        _log.debug("SetWindowPlacement failed", exc_info=True)
+        return False
+
+
 class WindowController:
 
     def __init__(
@@ -92,20 +179,23 @@ class WindowController:
     # ── Публичный API ─────────────────────────────────────────────────────────
 
     def apply_geometry(self) -> None:
-        """Применить сохранённую геометрию окна и показать его."""
+        """Применить сохранённую геометрию окна (до показа)."""
         geo = self._svc.state.window
-        area = monitor_work_area(geo)
-        if area is not None:
-            # Окно на втором мониторе (в т.ч. слева/сверху от основного, с
+        page = self._page
+        hwnd = own_window_handle()
+        placed = bool(hwnd and geo.placement and set_window_placement(hwnd, geo.placement))
+        if not placed:
+            # Конфиг без placement (≤ 1.3.1) или запуск из исходников: логическая
+            # геометрия Flet. Окно на втором мониторе (в т.ч. слева/сверху, с
             # отрицательными координатами) остаётся там; вне всех мониторов —
             # возвращается на ближайший.
-            geo = geo.clamped_to(area)
-        page = self._page
-
-        page.window.width  = geo.width
-        page.window.height = geo.height
-        page.window.left   = geo.left
-        page.window.top    = geo.top
+            area = monitor_work_area(geo)
+            if area is not None:
+                geo = geo.clamped_to(area)
+            page.window.width  = geo.width
+            page.window.height = geo.height
+            page.window.left   = geo.left
+            page.window.top    = geo.top
 
         if page.platform in [
             ft.PagePlatform.WINDOWS,
@@ -126,21 +216,36 @@ class WindowController:
             ft.PagePlatform.LINUX,
         ]:
             self._page.window.visible = True
+            if self._svc.state.window.maximized:
+                self._page.window.maximized = True
 
     def register_close_handler(self) -> None:
         """Подписаться на событие закрытия окна."""
         self._page.window.on_event = self._handle_window_event
 
     def save(self) -> None:
-        """Сохранить текущую геометрию окна и state."""
-        page = self._page
-        w, h = page.window.width, page.window.height
-        l, t = page.window.left,  page.window.top
-        state = self._svc.state
-        if w and w > 10:    state.window.width  = int(w)
-        if h and h > 10:    state.window.height = int(h)
-        if l is not None:   state.window.left   = int(l)
-        if t is not None:   state.window.top    = int(t)
+        """Сохранить геометрию окна. В сборке — нормальный прямоугольник от
+        Windows (верен у свёрнутого, развёрнутого и только что изменённого
+        окна); иначе — логическая геометрия Flet, но свёрнутое или развёрнутое
+        окно её не перезаписывает (размеры у них не «нормальные»)."""
+        page, state = self._page, self._svc.state
+        hwnd = own_window_handle()
+        placement = get_window_placement(hwnd) if hwnd else None
+        if placement is not None:
+            rect, maximized = placement
+            state.window = replace(state.window, placement=rect, maximized=maximized)
+        else:
+            minimized = bool(getattr(page.window, "minimized", False))
+            maximized = bool(getattr(page.window, "maximized", False))
+            if not minimized:
+                state.window = replace(state.window, maximized=maximized)
+            if not minimized and not maximized:
+                w, h = page.window.width, page.window.height
+                l, t = page.window.left,  page.window.top
+                if w and w > 10:    state.window.width  = int(w)
+                if h and h > 10:    state.window.height = int(h)
+                if l is not None:   state.window.left   = int(l)
+                if t is not None:   state.window.top    = int(t)
         self._svc.bus.emit(SettingsChangedEvent())
 
     # ── Обработчики ───────────────────────────────────────────────────────────

@@ -15,15 +15,35 @@ from config.utils import safe_int
 @dataclass
 class WindowConfig:
     """Сохранённая геометрия окна. Чистые данные: где мониторы — знает
-    WindowController (ОС), сюда приходит лишь прямоугольник для clamped_to."""
+    WindowController (ОС), сюда приходит лишь прямоугольник для clamped_to.
+
+    placement — нормальный прямоугольник окна (left, top, right, bottom) из
+    Win32 GetWindowPlacement в физических пикселях: верен и у свёрнутого или
+    развёрнутого окна, а SetWindowPlacement сам возвращает его на видимый
+    монитор. width/height/left/top — логическая геометрия Flet: для запуска
+    из исходников и конфигов до появления placement."""
     width:  int = 600
     height: int = 650
     left:   int = 100
     top:    int = 100
+    maximized: bool = False
+    placement: tuple[int, int, int, int] | None = None
 
-    def to_dict(self) -> Dict[str, int]:
+    def to_dict(self) -> Dict[str, Any]:
         return {"width": self.width, "height": self.height,
-                "left": self.left,  "top":    self.top}
+                "left": self.left,  "top":    self.top,
+                "maximized": self.maximized,
+                "placement": list(self.placement) if self.placement else None}
+
+    @staticmethod
+    def _rect(raw: Any) -> "tuple[int, int, int, int] | None":
+        if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+            return None
+        try:
+            left, top, right, bottom = (int(v) for v in raw)
+        except (TypeError, ValueError):
+            return None
+        return (left, top, right, bottom) if right > left and bottom > top else None
 
     @staticmethod
     def from_dict(d: Dict[str, Any]) -> "WindowConfig":
@@ -37,6 +57,8 @@ class WindowConfig:
             # Координаты бывают отрицательными: монитор слева/сверху от основного.
             left   = safe_int(d.get("left"), defaults.left),
             top    = safe_int(d.get("top"),  defaults.top),
+            maximized = d.get("maximized") is True,
+            placement = WindowConfig._rect(d.get("placement")),
         )
 
     def clamped_to(self, area: tuple[int, int, int, int]) -> "WindowConfig":

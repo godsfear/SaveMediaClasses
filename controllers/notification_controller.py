@@ -32,9 +32,8 @@ class NotificationController:
         self._notifier = notifier
         self._log      = get_logger("app")
         # Видимость окна отслеживается по WindowStateEvent (его шлёт
-        # WindowController из window.on_event). Свойства window.focused/
-        # minimized НЕ годятся: Flet не обновляет их с Flutter-стороны —
-        # они вечно показывают начальные True/False, и тосты глушились бы всегда.
+        # WindowController из window.on_event): событие и есть момент смены
+        # видимости, а свойства window.* Flet синхронизирует лишь на событиях.
         # None = состояние ещё неизвестно → уведомляем (лучше лишний тост,
         # чем молча неработающая функция).
         self._in_view: bool | None = None
