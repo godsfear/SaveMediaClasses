@@ -1354,3 +1354,23 @@ def test_failed_move_is_raised_from_the_attempt_not_reported_as_exit_code(paths,
     with pytest.raises(OSError):
         asyncio.run(provider.run(job, lambda line: None, codes.append))
     assert codes == []
+
+
+def test_busy_result_is_waited_for_seconds_not_a_blink(monkeypatch, tmp_path):
+    """Ревью фазы 14: файл в папке торрента ненадолго занят (плеер, антивирус)
+    — перенос ждёт секунды, а не 0,4 с, прежде чем сдаться."""
+    pauses = []
+    monkeypatch.setattr(providers_module.time, "sleep", pauses.append)
+    real_replace = os.replace
+    failures = {"left": 5}
+
+    def replace(src, dst, *args, **kwargs):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise PermissionError(13, "Процесс не может получить доступ к файлу", str(src), 32)
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace)
+    (tmp_path / "a").write_bytes(b"x")
+    providers_module._replace_retrying(str(tmp_path / "a"), str(tmp_path / "b"))
+    assert (tmp_path / "b").exists() and sum(pauses) >= 3

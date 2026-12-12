@@ -157,7 +157,8 @@ def test_updated_version_reports_ready_after_its_window_is_shown(tmp_path, monke
 
 
 @pytest.mark.parametrize("field, key", [("data_conflict_with", "data_conflict"),
-                                        ("data_foreign_from", "data_foreign_profile")])
+                                        ("data_foreign_from", "data_foreign_profile"),
+                                        ("data_copy_failed", "data_copy_failed")])
 def test_data_folder_notices_are_shown_at_startup(tmp_path, monkeypatch, field, key):
     """Конфликт копий данных и чужой профиль — сообщение с путями при старте
     (план 5, шаг 12.3; R91, R94)."""

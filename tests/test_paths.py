@@ -261,6 +261,7 @@ def test_locked_profile_history_is_neither_set_aside_nor_overwritten(tmp_path, m
     monkeypatch.setattr(os, "replace", replace)
     paths = AppPaths.detect().prepare()
     assert paths.data_moved_from is None and paths.data_replaced_to is None
+    assert paths.data_copy_failed == base            # не молча (ревью фазы 14)
     assert (user / "savemedia.db").read_bytes() == b"profile db"
     assert (user / "cache.json").read_bytes() == b"profile cache"
     assert not (user / "config.json").exists()
@@ -547,3 +548,44 @@ def test_tests_never_detect_the_real_data_folder():
     root = Path(__file__).resolve().parent.parent
     assert Locale._paths.app_dir == root
     assert Locale._paths.data_dir is not None and Locale._paths.data_dir != root
+
+
+def test_failed_copy_keeps_the_profile_cache_and_is_reported(tmp_path, monkeypatch):
+    """Ревью фазы 14: в профиле только свой cache.json (истории нет — нечего
+    откладывать): копия его не затирает, а сбой копии не удаляет; о сбое
+    старт сообщает."""
+    import shutil
+    base, user = _profile_without_settings(tmp_path, monkeypatch)
+    for name in ("savemedia.db", "savemedia.db-wal", "savemedia.db-shm"):
+        (user / name).unlink()
+    (base / "cache.json").write_bytes(b"portable cache")
+    real_copy2 = shutil.copy2
+
+    def copy2(src, dst, *args, **kwargs):
+        if Path(src).name == "config.json":
+            raise OSError(28, "No space left on device")
+        return real_copy2(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", copy2)
+    paths = AppPaths.detect().prepare()
+    assert paths.data_copy_failed == base and paths.data_moved_from is None
+    assert (user / "cache.json").read_bytes() == b"profile cache"
+    s = __import__("i18n").Locale.load("ru")
+    assert s.fmt("data_copy_failed", src=base, dst=user)
+
+
+def test_write_probe_left_behind_by_a_busy_file_is_removed(tmp_path, monkeypatch):
+    """Ревью фазы 14: проба, которую не удалось удалить сразу (антивирус
+    держит новый файл), не остаётся мусором с уникальным именем."""
+    real_unlink = Path.unlink
+    calls = {"n": 0}
+
+    def unlink(self, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise PermissionError(13, "busy", str(self))
+        return real_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    AppPaths.dir_writable(tmp_path)
+    assert list(tmp_path.iterdir()) == []

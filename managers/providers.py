@@ -1599,15 +1599,21 @@ def _is_torrent_link(url: str) -> bool:
             or _link_target(url).endswith(".torrent"))
 
 
-def _replace_retrying(src: str, dst: str, attempts: int = 3, pause: float = 0.2) -> None:
+# Паузы между попытками переноса занятого результата: около 6 с в сумме —
+# антивирус проверяет большой файл, плеер дочитывает (ревью фазы 14).
+_BUSY_PAUSES = (0.1, 0.2, 0.4, 0.8, 1.5, 3.0)
+
+
+def _replace_retrying(src: str, dst: str) -> None:
     """os.replace с повторами на «доступ запрещён / файл занят» (WinError 5,
-    32): антивирус или плеер ненадолго держат только что скачанный файл."""
-    for attempt in range(attempts):
+    32): антивирус или плеер ненадолго держат только что скачанный файл, а
+    папку с открытым внутри файлом не переименовать."""
+    for pause in (*_BUSY_PAUSES, None):
         try:
             os.replace(src, dst)
             return
         except PermissionError as err:
-            if attempt + 1 == attempts or getattr(err, "winerror", None) not in (5, 32):
+            if pause is None or getattr(err, "winerror", None) not in (5, 32):
                 raise
             time.sleep(pause)
 

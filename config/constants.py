@@ -104,6 +104,11 @@ DEFAULT_ARIA2_SEED_ARGS     = ("--summary-interval=0 --console-log-level=warn "
 # принимает yt-dlp (README yt-dlp, --cookies-from-browser; safari — только
 # macOS): другой браузер yt-dlp отвергает при разборе опций, и падала бы каждая
 # загрузка (R125 — «yandex»).
+# Браузеры, которые предлагали прежние версии, а yt-dlp не принимает: такой
+# выбор в config.json сбрасывается с сообщением. Неизвестное этой версии
+# (добавлено более новой, ручная правка) — не трогаем: его мог начать
+# принимать обновлённый yt-dlp.
+RETIRED_COOKIE_BROWSERS = frozenset({"yandex"})
 COOKIE_BROWSERS = [
     ("none",     "cookies_none"),
     ("chrome",   "cookies_chrome"),

@@ -858,3 +858,13 @@ def test_supported_cookie_browser_with_profile_is_kept(mgr, browser):
     state = mgr.load()
     assert state.tools["yt-dlp"].parameters.cookies.browser == browser
     assert not [i for i in mgr.load_issues if i.kind == "cookies_browser_unsupported"]
+
+
+def test_cookie_browser_unknown_to_this_release_is_kept(mgr):
+    """Ревью фазы 14: сбрасывается только «yandex», который предлагали прежние
+    версии; браузер, добавленный более новой версией (после отката), остаётся
+    — его мог начать принимать и обновлённый yt-dlp."""
+    _write(mgr, _cookies_config("arc"))
+    state = mgr.load()
+    assert state.tools["yt-dlp"].parameters.cookies.browser == "arc"
+    assert not [i for i in mgr.load_issues if i.kind == "cookies_browser_unsupported"]

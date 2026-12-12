@@ -22,7 +22,7 @@ from app_logging import get_logger
 from managers.infra.backup import aside_path
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig, ToolConfig, VersionState,
-    ToolingConfig, COOKIE_BROWSERS,
+    ToolingConfig, RETIRED_COOKIE_BROWSERS,
     MAX_PARALLEL_CEILING, HISTORY_KEEP_DAYS_MAX, _LEGACY_YT_DLP_ARGS,
     _LEGACY_ARIA2_SEED_ARGS, LEGACY_ARIA2_ARGS_ALL,
     safe_str, safe_int, safe_float, safe_bool, normalize_proxy, dict_diff, redact_proxy,
@@ -293,16 +293,17 @@ class ConfigManager:
         )
 
     def _drop_unsupported_cookie_browser(self, tools: Dict[str, Any]) -> None:
-        """Браузер cookies, которого yt-dlp не знает (прежний «yandex»), ронял
-        каждую загрузку (yt-dlp отвергает его при разборе опций, код 2) —
-        выключаем с сообщением (R125). Проверяется только имя: профиль, связка
-        ключей и контейнер (BROWSER[+KEYRING][:PROFILE][::CONTAINER]) — как есть."""
+        """Браузер cookies, который предлагали прежние версии, а yt-dlp не
+        знает («yandex»), ронял каждую загрузку (yt-dlp отвергает его при
+        разборе опций, код 2) — выключаем с сообщением (R125). Проверяется
+        только имя: профиль, связка ключей и контейнер
+        (BROWSER[+KEYRING][:PROFILE][::CONTAINER]) — как есть."""
         cookies = getattr(getattr(tools.get("yt-dlp"), "parameters", None), "cookies", None)
         browser = safe_str(getattr(cookies, "browser", "")).strip()
         if not browser or browser == "none":
             return
         name = re.split(r"[+:]", browser, maxsplit=1)[0].lower()
-        if name not in {code for code, _key in COOKIE_BROWSERS}:
+        if name in RETIRED_COOKIE_BROWSERS:
             self._log.warning("Unsupported cookie browser in config: %r", browser)
             cookies.browser = "none"
             self.load_issues.append(ConfigLoadIssue("cookies_browser_unsupported", browser))

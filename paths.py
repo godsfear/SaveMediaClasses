@@ -128,6 +128,9 @@ class AppPaths:
     # В профиле была своя история без config.json: перед копией портативной
     # она отложена в эту папку (backup/replaced-<время>) — старт сообщает.
     data_replaced_to: Path | None = None
+    # Копия данных из этой папки (только для чтения) в профиль не удалась:
+    # файлы заняты или нет места — старт сообщает, попытка повторится.
+    data_copy_failed: Path | None = None
 
     # ── Фабрика ───────────────────────────────────────────────────────────────
 
@@ -153,19 +156,20 @@ class AppPaths:
             # в его backup/conflict-<время> (сообщение один раз: профиль больше
             # не копия; станет только для чтения — скопируется заново).
             conflict = self._set_aside(user)
-        moved, replaced = self._copy_data(base, data) if data != base else (False, None)
+        moved, replaced, failed = (self._copy_data(base, data) if data != base
+                                   else (False, None, False))
         copy = data != base and self._copy_of(data, base)
         if copy:
             self._make_writable(data)
         stale = (data != base and not self.dir_writable(base) and copy
                  and self._changed_since_copy(base, data))
-        foreign = (data != base and not self.dir_writable(base) and not moved
+        foreign = (data != base and not self.dir_writable(base) and not moved and not failed
                    and (base / "config.json").is_file() and self._mark_of(data) is not None
                    and not copy)
         return replace(self, data_moved_from=base if moved else None,
                        data_stale_from=base if stale else None, data_conflict_with=conflict,
                        data_foreign_from=base if foreign else None,
-                       data_replaced_to=replaced)
+                       data_replaced_to=replaced, data_copy_failed=base if failed else None)
 
     @classmethod
     def _choose_data_dir(cls, base: Path) -> Path:
@@ -286,27 +290,29 @@ class AppPaths:
     _OWN_HISTORY = ("savemedia.db", "savemedia.db-wal", "savemedia.db-shm")
 
     @classmethod
-    def _copy_data(cls, base: Path, target: Path) -> "tuple[bool, Path | None]":
+    def _copy_data(cls, base: Path, target: Path) -> "tuple[bool, Path | None, bool]":
         """Данные лежат в base, писать туда нельзя, а в target их ещё нет —
         скопировать (один раз: дальше config.json уже в target). Исходные не
         удаляем. Без копии пользователь видел бы пустые настройки и историю.
         Своя история target (без config.json: настройки сбросили удалением,
         сессию убили до первого сохранения) не затирается, а откладывается в
         backup/replaced-<время>: не вышло отложить — не копируем; не вышла
-        копия — отложенное возвращается. → (скопировано, куда отложено)."""
+        копия — отложенное возвращается. Свой cache.json без истории (версии
+        инструментов этой машины) остаётся. → (скопировано, куда отложено,
+        не удалось)."""
         if not (base / "config.json").is_file() or (target / "config.json").exists():
-            return False, None
+            return False, None, False
         import shutil
         try:
             target.mkdir(parents=True, exist_ok=True)
         except OSError:
-            return False, None
+            return False, None, True
         own = [name for name in cls._OWN_HISTORY if (target / name).is_file()]
         if own and (target / "cache.json").is_file():
             own.append("cache.json")
         aside = cls._move_aside(target, own, "replaced") if own else None
         if own and aside is None:
-            return False, None          # базу профиля держит другой процесс
+            return False, None, True    # базу профиля держит другой процесс
         mark = target / cls._COPY_MARK
         copied: list[Path] = []
         try:
@@ -319,7 +325,8 @@ class AppPaths:
             # уже здесь». Атрибут «только чтение» (CD, ISO, attrib +R) не
             # переносится: иначе не сохранялись бы настройки и история (R135).
             for name in sorted(cls._DATA_FILES, key=lambda n: n == "config.json"):
-                if (base / name).is_file():
+                if (base / name).is_file() and not (name == "cache.json"
+                                                    and (target / name).exists()):
                     temp = target / f"{name}.copying"
                     _discard(temp)
                     shutil.copy2(base / name, temp)
@@ -332,8 +339,8 @@ class AppPaths:
                 _discard(path)
             if aside is not None:
                 cls._restore(aside, target, own)
-            return False, None
-        return True, aside
+            return False, None, True
+        return True, aside, False
 
     @classmethod
     def _make_writable(cls, folder: Path) -> None:
@@ -381,15 +388,19 @@ class AppPaths:
     @staticmethod
     def dir_writable(path: Path) -> bool:
         """Можно ли создавать/писать файлы внутри path (создаёт его при необходимости)."""
+        # Своё имя у каждой пробы: общее давало одновременному старту ложное
+        # «только для чтения» (R129).
+        probe = path / f".write_test-{os.getpid()}-{secrets.token_hex(4)}"
         try:
             path.mkdir(parents=True, exist_ok=True)
-            # Своё имя у каждой пробы: общее давало одновременному старту
-            # ложное «только для чтения» (R129).
-            probe = path / f".write_test-{os.getpid()}-{secrets.token_hex(4)}"
             probe.touch()
             probe.unlink()
             return True
         except Exception:
+            try:
+                probe.unlink(missing_ok=True)   # занят был на миг — не оставлять мусор
+            except OSError:
+                pass
             return False
 
     # ── Производные пути ──────────────────────────────────────────────────────

@@ -256,6 +256,13 @@ class SaveMediaApp:
             nav_ctrl.show_notice(s.config_issue_title, s.fmt(
                 key, src=svc.paths.data_moved_from, dst=svc.paths.data_dir,
                 aside=svc.paths.data_replaced_to))
+        # Копия в профиль не удалась (файлы заняты, нет места) — не молча.
+        if svc.paths.data_copy_failed is not None:
+            log.warning("Data copy from %s to %s failed", svc.paths.data_copy_failed,
+                        svc.paths.data_dir)
+            s = Locale.load(svc.state.language)
+            nav_ctrl.show_notice(s.config_issue_title, s.fmt(
+                "data_copy_failed", src=svc.paths.data_copy_failed, dst=svc.paths.data_dir))
         # Свежие данные — в портативной папке, куда нельзя писать: работаем со
         # старой копией в профиле — сказать, где новые.
         if svc.paths.data_stale_from is not None:
