@@ -258,6 +258,16 @@ def test_ytdlp_leaves_tool_lookup_to_path_when_it_matches(paths, resolver):
     assert "--ffmpeg-location" not in cmd and "--js-runtimes" not in cmd
 
 
+@pytest.mark.parametrize("audio_only", [False, True], ids=["video", "mp3"])
+def test_ytdlp_may_fetch_the_youtube_challenge_solver(paths, audio_only):
+    """yt-dlp из pip/uv без [default] не содержит скрипта JS-проверок YouTube:
+    без него загрузка иногда падала с HTTP 403 — в любом режиме."""
+    p = YtDlpProvider(paths, FakeResolver())
+    s = snap("https://youtu.be/x", audio_only=audio_only)
+    for argv in (p.build_command("yt-dlp.exe", s).argv, p._common_args(s)):
+        assert argv[argv.index("--remote-components") + 1] == "ejs:github"
+
+
 def test_ytdlp_metadata_request_uses_download_proxy_and_cookies(paths, monkeypatch):
     seen = []
 

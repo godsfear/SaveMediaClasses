@@ -593,9 +593,17 @@ class YtDlpProvider(SubprocessProvider):
         (это папка загрузки — её наполняют торренты и браузер; строка --exec
         из подброшенного файла выполнялась бы при каждой загрузке) и
         переносной рядом с exe. Общий конфиг пользователя — явным
-        --config-locations: он действует, как раньше, во всех режимах."""
+        --config-locations: он действует, как раньше, во всех режимах.
+
+        --remote-components: в yt-dlp из pip/uv без [default] нет скрипта для
+        JS-проверок YouTube, и он берёт запасные ссылки, на которые YouTube
+        иногда отвечает 403. Скрипт yt-dlp скачает сам (хеш сверяет) и
+        только если его нет: официальный exe содержит свой."""
         user_config = user_ytdlp_config()
         return ["--encoding", "utf-8", *self._network_args(s), *self._tool_args(),
+                # ponytail: yt-dlp до 2025.11.12 флага не знает и не запустится; такую
+                # копию обновляет ToolsManager. Мешает — передавать по версии.
+                "--remote-components", "ejs:github",
                 "--ignore-config", *(["--config-locations", user_config] if user_config else [])]
 
     def build_command(self, exe: str, snapshot: DownloadSnapshot) -> Attempt:
