@@ -20,7 +20,7 @@ from typing import Any, Dict, Union
 
 from config.constants import (
     DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, DEFAULT_ARIA2_SEED_ARGS,
-    DEFAULT_YT_DLP_ARGS,
+    DEFAULT_VIDEO_ARGS,
 )
 from config.tooling import CommandSpec
 from config.utils import get_fallback_bool, safe_bool, safe_str
@@ -333,18 +333,40 @@ class ParamEmbedMetadata:
 
 
 @dataclass
-class ParamExtraArgs:
-    value: str = DEFAULT_YT_DLP_ARGS
+class ParamVideo:
+    """Аргументы загрузки видео (не MP3) — до «Дополнительных аргументов»,
+    поэтому введённое в поле их переопределяет."""
+    args: str = DEFAULT_VIDEO_ARGS
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"value": self.value}
+        return {"args": self.args}
+
+    @staticmethod
+    def from_dict(d: Dict[str, Any], def_: "ParamVideo | None" = None) -> "ParamVideo":
+        r = def_ or ParamVideo()
+        return ParamVideo(args=safe_str(d.get("args")) or r.args)
+
+
+@dataclass
+class ParamExtraArgs:
+    state: bool = False     # выключено — текст хранится, но не передаётся
+    value: str  = '--extractor-args "generic:impersonate"'
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {"state": self.state, "value": self.value}
 
     @staticmethod
     def from_dict(d: Dict[str, Any], def_: "ParamExtraArgs | None" = None) -> "ParamExtraArgs":
         r = def_ or ParamExtraArgs()
-        # Старый дефолт (с -f) снимает миграция конфига схемы 1 (_LEGACY_DEFAULTS
+        # Старые дефолты снимает миграция конфига схемы 1 (_LEGACY_DEFAULTS
         # в ConfigManager); введённое пользователем здесь не переписывается.
-        return ParamExtraArgs(value=safe_str(d["value"]) if "value" in d else r.value)
+        value = safe_str(d["value"]) if "value" in d else r.value
+        # До появления переключателя (≤ 1.10) текст в поле действовал всегда:
+        # без "state" он остаётся включённым. Новые версии пишут оба ключа.
+        return ParamExtraArgs(
+            state = get_fallback_bool(d, "state", bool(value.strip()) if "value" in d else r.state),
+            value = value,
+        )
 
 
 @dataclass
@@ -396,6 +418,7 @@ class YtDlpParameters:
     cookies:        ParamCookies       = field(default_factory=ParamCookies)
     playlist:       ParamPlaylist      = field(default_factory=ParamPlaylist)
     embed_metadata: ParamEmbedMetadata = field(default_factory=ParamEmbedMetadata)
+    video:          ParamVideo         = field(default_factory=ParamVideo)
     extra_args:     ParamExtraArgs     = field(default_factory=ParamExtraArgs)
     clean_titles:   ParamCleanTitles   = field(default_factory=ParamCleanTitles)
     save_to_source: ParamSaveToSource  = field(default_factory=ParamSaveToSource)
@@ -408,6 +431,7 @@ class YtDlpParameters:
             "cookies":        self.cookies.to_dict(),
             "playlist":       self.playlist.to_dict(),
             "embed_metadata": self.embed_metadata.to_dict(),
+            "video":          self.video.to_dict(),
             "extra_args":     self.extra_args.to_dict(),
             "clean_titles":   self.clean_titles.to_dict(),
             "save_to_source": self.save_to_source.to_dict(),
@@ -426,6 +450,7 @@ class YtDlpParameters:
             cookies        = _s("cookies",        ParamCookies,       def_.cookies),
             playlist       = _s("playlist",       ParamPlaylist,      def_.playlist),
             embed_metadata = _s("embed_metadata", ParamEmbedMetadata, def_.embed_metadata),
+            video          = _s("video",          ParamVideo,         def_.video),
             extra_args     = _s("extra_args",     ParamExtraArgs,     def_.extra_args),
             clean_titles   = _s("clean_titles",   ParamCleanTitles,   def_.clean_titles),
             save_to_source = _s("save_to_source", ParamSaveToSource,  def_.save_to_source),

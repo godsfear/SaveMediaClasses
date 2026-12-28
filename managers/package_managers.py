@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass
-from typing import Callable, Mapping
+from typing import Callable, Iterable, Mapping
 
 from config.tooling import PackageManagerDef, ToolingConfig
 
@@ -40,6 +41,26 @@ _VERSION_PARSERS: Mapping[str, Callable[[str, str], str]] = {
     "none": _parse_no_version,
     "winget_table": _parse_winget_table,
 }
+
+
+def uv_requirement_with_extras(receipt: str, package_id: str, extras: Iterable[str]) -> str:
+    """«пакет[extras]» для uv tool install, если в установке не хватает extras.
+
+    '' — хватит обычного uv tool upgrade: всё уже есть, или установка особая —
+    плагины (--with), закреплённая версия, git, свой Python или параметры.
+    install записал бы её заново и молча потерял это. receipt — содержимое
+    uv-receipt.toml этой установки."""
+    try:
+        tool = tomllib.loads(receipt)["tool"]
+        requirement, = tool["requirements"]
+        plain = (set(tool) <= {"requirements", "entrypoints"}
+                 and set(requirement) <= {"name", "extras"}
+                 and requirement["name"] == package_id)
+        present = set(requirement.get("extras", ()))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return ""       # формат uv изменился — обновляем как раньше
+    wanted = present | set(extras)
+    return f"{package_id}[{','.join(sorted(wanted))}]" if plain and wanted != present else ""
 
 
 @dataclass

@@ -5,7 +5,7 @@ import pytest
 from config import (
     ThemeConfig, NamedTheme, WindowConfig, TimeoutsConfig,
     ParamQuality, ParamSubtitles, ParamExtraArgs, DEFAULT_QUALITY_PRESETS,
-    DEFAULT_YT_DLP_ARGS, _LEGACY_YT_DLP_ARGS,
+    DEFAULT_VIDEO_ARGS, _LEGACY_YT_DLP_ARGS, ParamVideo,
     hex_to_flet, is_valid_hex, severity_color, SEVERITY_TOKENS,
     safe_str, safe_int, get_fallback_bool,
     download_display_name, magnet_btih,
@@ -174,16 +174,20 @@ def test_subtitles_roundtrip():
 
 # ── ParamExtraArgs: формат ушёл в пресеты качества ────────────────────────────
 
-def test_extra_args_default_has_no_format():
-    tokens = DEFAULT_YT_DLP_ARGS.split()
-    assert "-f" not in tokens                       # формат задают пресеты качества
-    assert "--merge-output-format" in tokens
+def test_video_args_hold_the_container_and_the_extra_field_is_off():
+    """Контейнер — не в поле пользователя: оттуда его стирали по ошибке."""
+    assert ParamExtraArgs().state is False
+    assert "--merge-output-format" not in ParamExtraArgs().value
+    assert ParamVideo().args.split() == ["--merge-output-format", "mp4"]   # без -f: он у пресетов
+    assert ParamVideo.from_dict({"args": ""}).args == DEFAULT_VIDEO_ARGS   # стёрли и в файле
+    assert ParamVideo.from_dict({"args": "--merge-output-format mkv"}).args.endswith("mkv")
 
 
 def test_extra_args_are_read_as_typed():
     """Старый дефолт снимает только миграция схемы 1 (ConfigManager); то же
     значение, введённое пользователем, читается как есть."""
-    assert ParamExtraArgs.from_dict({"value": _LEGACY_YT_DLP_ARGS}).value == _LEGACY_YT_DLP_ARGS
+    for legacy in _LEGACY_YT_DLP_ARGS:
+        assert ParamExtraArgs.from_dict({"value": legacy}).value == legacy
 
 
 def test_extra_args_user_value_untouched():

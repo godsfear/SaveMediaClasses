@@ -53,6 +53,9 @@ class YtDlpTool(GitHubReleaseTool):
 
     name = "yt-dlp"
     GUARD_ARGS = ("--ignore-config",)
+    # Как в официальном exe: скрипт JS-проверок YouTube и прочие зависимости
+    # (default) и curl_cffi. Голый «uv tool install yt-dlp» их не ставит.
+    UV_EXTRAS = ("default", "curl-cffi")
     _DATE_RE = re.compile(r"^\d{4}\.\d{2}\.\d{2}")
 
     def default_config(self) -> ToolConfig:

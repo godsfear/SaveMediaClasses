@@ -152,6 +152,11 @@ Only allowlisted placeholders are accepted: `{package_id}` for upgrades and
 `{proxy_url}` for optional package checks. Invalid command overrides fall back
 to the built-in manifest.
 
+A yt-dlp installed with `uv tool install yt-dlp` gets the `default` and
+`curl-cffi` extras on its next update, so it has the same dependencies as the
+official executable. Installs with plugins (`--with`), a pinned version or a git
+source, and a custom `upgrade` command, are updated as they are.
+
 winget uses its own proxy settings: the app does not pass `--proxy` to it by
 default (winget accepts it only when an administrator enables
 `ProxyCommandLineOptions`, and it does not support SOCKS). If your winget allows
@@ -164,6 +169,11 @@ arguments again.
 Paste a link → choose a format → click "Download"
 You can add several links at once
 In settings: proxy, save folder, language, default quality, etc.
+
+Videos are merged into mp4. For another container type, for example,
+`--merge-output-format mkv` in the additional yt-dlp arguments (off by default,
+turn them on with the switch next to the field), or change the default
+in `config.json`: `tools.yt-dlp.parameters.video.args`. Neither applies to MP3.
 
 Custom yt-dlp arguments follow the Windows command-line rules (the same ones
 yt-dlp itself uses): backslashes in paths are kept as typed

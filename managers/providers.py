@@ -35,7 +35,8 @@ from app_logging import get_logger
 from events import ProgressDetail
 from config import (
     safe_str, magnet_btih, THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
-    DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, PART_DIRNAME, LEGACY_ARIA2_ARGS_ALL,
+    DEFAULT_VIDEO_ARGS, DEFAULT_ARIA2_ARGS, DEFAULT_ARIA2_PART_DIRNAME, PART_DIRNAME,
+    LEGACY_ARIA2_ARGS_ALL,
     download_display_name, parse_url_lines, redact_url,
 )
 from managers.infra.process import request_kill_tree, run_process, spawn
@@ -407,6 +408,7 @@ class YtDlpOptions(ProviderOptions):
     playlist_flag_off:     str = "--no-playlist"
     metadata_flags:        str = "--embed-metadata --embed-thumbnail"
     audio_flags:           str = "-x --audio-format mp3 --audio-quality 0"
+    video_flags:           str = DEFAULT_VIDEO_ARGS
     quality_args:          str = ""   # '' = best, формат решает extra_args
     subtitles_args:        str = ""   # '' = без субтитров
     clean_title_template:  str = "%(title)s.%(ext)s"
@@ -424,7 +426,7 @@ class YtDlpOptions(ProviderOptions):
             playlist_enabled=p.playlist.state,
             embed_metadata=p.embed_metadata.state,
             audio_only=p.audio_only.state,
-            yt_dlp_args=p.extra_args.value,
+            yt_dlp_args=p.extra_args.value if p.extra_args.state else "",
             clean_titles=p.clean_titles.state,
             save_to_source=p.save_to_source.state,
             cookies_flag=p.cookies.flag,
@@ -432,6 +434,7 @@ class YtDlpOptions(ProviderOptions):
             playlist_flag_off=p.playlist.flag_off,
             metadata_flags=p.embed_metadata.args,
             audio_flags=p.audio_only.args,
+            video_flags=p.video.args,
             quality_args=p.quality.selected_args(),
             subtitles_args=p.subtitles.selected_args(state.language),
             clean_title_template=p.clean_titles.template_on,
@@ -619,6 +622,7 @@ class YtDlpProvider(SubprocessProvider):
         if o.audio_only:
             args.extend(_split_args(o.audio_flags))
         else:
+            args.extend(_split_args(o.video_flags))
             args.extend(_split_args(o.yt_dlp_args))
             # Пресет качества — ПОСЛЕ extra_args: последний -f переопределяет
             # формат, остальные флаги extra_args продолжают действовать.

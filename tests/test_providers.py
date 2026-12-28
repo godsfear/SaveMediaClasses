@@ -165,6 +165,17 @@ def test_ytdlp_default_command_has_single_format_source(paths):
     assert "--merge-output-format" in cmd
 
 
+def test_ytdlp_field_arguments_override_the_video_container(paths):
+    """Последний --merge-output-format действует: поле — после стандартного mp4;
+    пустое поле mp4 не отменяет, в MP3 склеивать нечего."""
+    def containers(**options):
+        cmd = YtDlpProvider(paths).build_command("yt-dlp.exe", snap("https://youtu.be/x", **options)).argv
+        return [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "--merge-output-format"]
+    assert containers(yt_dlp_args="") == ["mp4"]
+    assert containers(yt_dlp_args="--merge-output-format mkv")[-1] == "mkv"
+    assert containers(audio_only=True) == []
+
+
 def test_ytdlp_quality_ignored_in_audio_mode(paths):
     p = YtDlpProvider(paths)
     s = snap("https://youtu.be/x", audio_only=True,

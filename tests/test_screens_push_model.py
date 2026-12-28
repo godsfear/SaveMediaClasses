@@ -11,6 +11,7 @@ from events import (
     DownloadCancelledEvent, DownloadCompletedEvent, DownloadPausedEvent,
     DownloadResumedEvent, SettingsChangedEvent,
 )
+from managers.providers import YtDlpOptions
 from paths import AppPaths
 from screens.main_screen import MainScreen
 from screens.settings import SettingsScreen
@@ -60,6 +61,21 @@ def test_settings_fields_write_state_immediately(svc):
     assert svc.state.deno.release_url == "https://mirror/deno"
     assert svc.state.proxy_address == "http://10.0.0.1:3128"   # нормализован при вводе
     assert len(events) == 4                                      # запись файла — отложенная
+
+
+def test_extra_ytdlp_args_are_off_until_switched_on(svc):
+    """Выключенное поле хранит текст, но в команду он не попадает."""
+    general = _settings(svc).general
+    general.sync_from_state()
+    assert (general.yt_args_switch.value, general.yt_args_input.disabled) == (False, True)
+    svc.state.ytdlp.parameters.extra_args.value = "--limit-rate 1M"
+    assert YtDlpOptions.from_state(svc.state).yt_dlp_args == ""
+    _type(general.yt_args_switch, True)
+    assert general.yt_args_input.disabled is False
+    assert YtDlpOptions.from_state(svc.state).yt_dlp_args == "--limit-rate 1M"
+    _type(general.yt_args_switch, False)
+    assert YtDlpOptions.from_state(svc.state).yt_dlp_args == ""
+    assert svc.state.ytdlp.parameters.extra_args.value == "--limit-rate 1M"
 
 
 def test_invalid_proxy_while_typing_keeps_last_good_value(svc):

@@ -20,7 +20,7 @@ from config.constants import (
     THUMBNAIL_TIMEOUT, THUMBNAIL_SOCK_TIMEOUT,
     PACKAGE_CHECK_TIMEOUT, PACKAGE_UPGRADE_TIMEOUT,
     DEFAULT_PROXY_ADDRESS,
-    DEFAULT_YT_DLP_ARGS, _LEGACY_YT_DLP_ARGS,   # legacy-дефолт нужен тестам миграции
+    DEFAULT_VIDEO_ARGS, _LEGACY_YT_DLP_ARGS,   # legacy-дефолт нужен тестам миграции
     DEFAULT_YT_API_URL, DEFAULT_YT_DOWNLOAD_URL,
     DEFAULT_FFMPEG_VERSION_URL, DEFAULT_FFMPEG_DOWNLOAD_URL,
     DEFAULT_ARIA2_RELEASE_URL, DEFAULT_DENO_RELEASE_URL,
@@ -47,7 +47,7 @@ from config.tools import (
     DEFAULT_QUALITY_PRESETS, DEFAULT_SUBTITLE_PRESETS,
     VersionState, VersionError, Version, BinaryDef,
     ParamQuality, ParamSubtitles, ParamAudioOnly, ParamCookies, ParamPlaylist,
-    ParamEmbedMetadata, ParamExtraArgs, ParamCleanTitles, ParamSaveToSource,
+    ParamEmbedMetadata, ParamVideo, ParamExtraArgs, ParamCleanTitles, ParamSaveToSource,
     YtDlpParameters, ToolConfig, YtDlpConfig, Aria2cParameters, Aria2cConfig,
 )
 
@@ -58,7 +58,7 @@ __all__ = [
     "CARD_LINGER_SECONDS", "SEED_LOG_INTERVAL_SECONDS", "PERSIST_DEBOUNCE_SECONDS",
     "DOWNLOAD_CHUNK_SIZE", "THUMBNAIL_TIMEOUT", "THUMBNAIL_SOCK_TIMEOUT",
     "PACKAGE_CHECK_TIMEOUT", "PACKAGE_UPGRADE_TIMEOUT",
-    "DEFAULT_PROXY_ADDRESS", "DEFAULT_YT_DLP_ARGS", "_LEGACY_YT_DLP_ARGS",
+    "DEFAULT_PROXY_ADDRESS", "DEFAULT_VIDEO_ARGS", "_LEGACY_YT_DLP_ARGS",
     "_LEGACY_ARIA2_ARGS", "_LEGACY_ARIA2_SEED_ARGS", "LEGACY_ARIA2_ARGS_ALL",
     "DEFAULT_YT_API_URL", "DEFAULT_YT_DOWNLOAD_URL", "DEFAULT_FFMPEG_VERSION_URL",
     "DEFAULT_FFMPEG_DOWNLOAD_URL", "DEFAULT_ARIA2_RELEASE_URL",
@@ -73,6 +73,6 @@ __all__ = [
     "DEFAULT_QUALITY_PRESETS", "DEFAULT_SUBTITLE_PRESETS", "VersionState",
     "VersionError", "Version", "BinaryDef", "ParamQuality", "ParamSubtitles",
     "ParamAudioOnly", "ParamCookies", "ParamPlaylist", "ParamEmbedMetadata",
-    "ParamExtraArgs", "ParamCleanTitles", "ParamSaveToSource", "YtDlpParameters",
+    "ParamVideo", "ParamExtraArgs", "ParamCleanTitles", "ParamSaveToSource", "YtDlpParameters",
     "ToolConfig", "YtDlpConfig", "Aria2cParameters", "Aria2cConfig",
 ]

@@ -34,13 +34,14 @@ PACKAGE_CHECK_TIMEOUT   = 120.0  # секунд — winget upgrade (список
 PACKAGE_UPGRADE_TIMEOUT = 900.0  # секунд — обновление системной копии целиком
 
 DEFAULT_PROXY_ADDRESS = "socks5://127.0.0.1:1080"
-# Дополнительные аргументы yt-dlp. Формата (-f) здесь больше НЕТ — выбором
-# формата владеют пресеты качества (DEFAULT_QUALITY_PRESETS): при "best" yt-dlp
-# использует свой встроенный дефолт bestvideo*+bestaudio/best (тот же результат),
-# при явном пресете его -f добавляется после этих аргументов.
-DEFAULT_YT_DLP_ARGS   = "--merge-output-format mp4"
-# Старый дефолт (формат + контейнер) — для мягкой миграции сохранённых конфигов.
-_LEGACY_YT_DLP_ARGS   = "-f bestvideo+bestaudio/best --merge-output-format mp4"
+# Аргументы yt-dlp для видео: контейнер склейки. Отдельно от поля «Дополнительные
+# аргументы»: из поля их легко было стереть по ошибке. Формата (-f)
+# здесь НЕТ — им владеют пресеты качества (DEFAULT_QUALITY_PRESETS): при "best"
+# yt-dlp использует свой встроенный дефолт bestvideo*+bestaudio/best.
+DEFAULT_VIDEO_ARGS    = "--merge-output-format mp4"
+# Прежние дефолты поля (контейнер; формат + контейнер) — для миграции конфигов.
+_LEGACY_YT_DLP_ARGS   = ("--merge-output-format mp4",
+                         "-f bestvideo+bestaudio/best --merge-output-format mp4")
 
 DEFAULT_YT_API_URL          = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
 DEFAULT_YT_DOWNLOAD_URL     = (

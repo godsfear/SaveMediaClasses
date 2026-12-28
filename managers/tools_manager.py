@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
+import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, Optional
 
@@ -59,7 +60,7 @@ from managers.tool_specs import (
 )
 from managers.infra.process import run_process
 from managers.tool_resolver import ToolLocation, ToolOrigin, ToolResolver
-from managers.package_managers import package_manager_for
+from managers.package_managers import package_manager_for, uv_requirement_with_extras
 
 if TYPE_CHECKING:
     from state import AppState
@@ -457,6 +458,22 @@ class ToolsManager:
         executable = self._resolver.executable(command[0]) if command else ""
         return [executable, *command[1:]] if executable else []
 
+    async def _uv_command_with_extras(self, command: list[str], package_id: str,
+                                      extras: tuple[str, ...], env) -> list[str]:
+        """uv tool upgrade обновляет только то, с чем пакет ставили; недостающие
+        extras добавляет uv tool install --upgrade. Без --force: программу не из
+        uv с тем же именем он не перезапишет, а откажет."""
+        if command[1:] != ["tool", "upgrade", package_id]:
+            return command      # своя команда в config.json — выполняем её
+        try:
+            run = await run_process([command[0], "tool", "dir"], timeout=PACKAGE_CHECK_TIMEOUT,
+                                    env=env, stderr=subprocess.DEVNULL)
+            receipt = Path(run.text(), package_id, "uv-receipt.toml").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return command
+        requirement = uv_requirement_with_extras(receipt, package_id, extras)
+        return [command[0], "tool", "install", "--upgrade", requirement] if requirement else command
+
     async def _try_system_upgrade(self, spec: BaseTool, state: "AppState",
                                   executable: str,
                                   timeout: float, proxy_url: str | None,
@@ -473,6 +490,9 @@ class ToolsManager:
         if proxy_url:
             env["HTTP_PROXY"] = proxy_url
             env["HTTPS_PROXY"] = proxy_url
+        if manager == "uv" and spec.UV_EXTRAS:
+            command = await self._uv_command_with_extras(
+                command, package_id, spec.UV_EXTRAS, env)
         try:
             run = await run_process(command, timeout=timeout, env=env)
         except Exception:

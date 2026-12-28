@@ -9,7 +9,7 @@ import pytest
 
 from config import (
     DEFAULT_FFMPEG_DOWNLOAD_URL, CommandSpec, NamedTheme, ThemeConfig, VersionState,
-    WindowConfig,
+    ParamExtraArgs, WindowConfig, _LEGACY_YT_DLP_ARGS,
 )
 from i18n import Locale
 from managers.config_manager import ConfigManager
@@ -514,14 +514,40 @@ def _ytdlp_args(state):
     return state.tools["yt-dlp"].parameters.extra_args.value
 
 
-def test_legacy_ytdlp_args_are_dropped_only_by_schema_1_migration(mgr):
-    from config import DEFAULT_YT_DLP_ARGS, _LEGACY_YT_DLP_ARGS
-    legacy = {"tools": {"yt-dlp": {"parameters": {"extra_args": {
-        "value": _LEGACY_YT_DLP_ARGS}}}}}
+@pytest.mark.parametrize("value", _LEGACY_YT_DLP_ARGS)
+def test_legacy_ytdlp_args_are_dropped_only_by_schema_1_migration(mgr, value):
+    legacy = {"tools": {"yt-dlp": {"parameters": {"extra_args": {"value": value}}}}}
     _write(mgr, legacy)                                   # схема 1
-    assert _ytdlp_args(mgr.load()) == DEFAULT_YT_DLP_ARGS
+    assert _ytdlp_args(mgr.load()) == ParamExtraArgs().value
     _write(mgr, {"schema": 2, **legacy})                  # ввёл пользователь
-    assert _ytdlp_args(mgr.load()) == _LEGACY_YT_DLP_ARGS
+    assert _ytdlp_args(mgr.load()) == value
+
+
+@pytest.mark.parametrize("saved,expected", [
+    ({"value": "--limit-rate 1M"}, (True, "--limit-rate 1M")),     # ≤ 1.10: действовало всегда
+    ({"value": ""}, (False, "")),
+    ({"state": False, "value": "--limit-rate 1M"}, (False, "--limit-rate 1M")),
+    ({"state": True, "value": ""}, (True, "")),
+])
+def test_extra_args_switch_survives_restart_and_keeps_old_arguments_on(mgr, saved, expected):
+    _write(mgr, {"schema": 2, "tools": {"yt-dlp": {"parameters": {"extra_args": saved}}}})
+    for _ in range(2):
+        state = mgr.load()
+        extra = state.ytdlp.parameters.extra_args
+        assert (extra.state, extra.value) == expected
+        mgr.save(state)
+    state.ytdlp.parameters.extra_args = ParamExtraArgs()     # вернули как было из коробки
+    mgr.save(state)
+    assert "extra_args" not in Path(mgr.config_file).read_text(encoding="utf-8")
+
+
+def test_video_container_survives_a_cleared_field_and_can_be_set_in_the_file(mgr):
+    _write(mgr, {"schema": 2, "tools": {"yt-dlp": {"parameters": {"extra_args": {"value": ""}}}}})
+    assert mgr.load().ytdlp.parameters.video.args == "--merge-output-format mp4"
+    _write(mgr, {"schema": 2, "tools": {"yt-dlp": {"parameters": {
+        "video": {"args": "--merge-output-format mkv"}}}}})
+    mgr.save(mgr.load())
+    assert mgr.load().ytdlp.parameters.video.args == "--merge-output-format mkv"
 
 
 def test_languages_are_injected(tmp_path):

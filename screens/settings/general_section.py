@@ -82,6 +82,11 @@ class GeneralSettings:
             return t.register_i18n(t.register_switches(
                 ft.Switch(label=getattr(s, key), active_color=ft.Colors.GREEN)), label=key)
 
+        # Без подписи: она у поля рядом; подсказка — для мыши и экранного диктора.
+        self.yt_args_switch = t.register_i18n(t.register_switches(
+            ft.Switch(tooltip=s.yt_args_label, active_color=ft.Colors.GREEN)),
+            tooltip="yt_args_label")
+        self.yt_args_input.expand = True
         self.clean_titles_switch   = switch("switch_clean")
         self.playlist_switch       = switch("switch_playlist")
         self.embed_metadata_switch = switch("switch_metadata")
@@ -135,7 +140,7 @@ class GeneralSettings:
         ytdlp = subsection(
             t,
             _header(t, s, "section_ytdlp", 13, ft.FontWeight.W_600),
-            self.yt_args_input,
+            ft.Row([self.yt_args_switch, self.yt_args_input]),
             ft.Column([self.clean_titles_switch, self.playlist_switch,
                        self.embed_metadata_switch, self.save_to_source_switch], spacing=10),
             collapsible(_muted_header(t, s, "section_ytdlp_urls"),
@@ -174,7 +179,9 @@ class GeneralSettings:
         self.max_parallel_dropdown.value    = str(s.max_parallel)
         self.history_keep_dropdown.value    = str(s.history_keep_days)
         self.notify_switch.value            = s.notify_on_complete
+        self.yt_args_switch.value           = p.extra_args.state
         self.yt_args_input.value            = p.extra_args.value
+        self.yt_args_input.disabled         = not p.extra_args.state
         self.clean_titles_switch.value      = p.clean_titles.state
         self.playlist_switch.value          = p.playlist.state
         self.embed_metadata_switch.value    = p.embed_metadata.state
@@ -198,6 +205,7 @@ class GeneralSettings:
         self._proxy_enabled_seen = s.proxy_enabled
         self._unsubscribe_proxy = self._bus.on(SettingsChangedEvent, self._on_settings_changed)
         for control, commit in (
+            (self.yt_args_switch,        self._set_yt_args_enabled),
             (self.yt_args_input,         lambda v: setattr(p().extra_args, "value", safe_str(v))),
             (self.clean_titles_switch,   lambda v: setattr(p().clean_titles, "state", bool(v))),
             (self.playlist_switch,       lambda v: setattr(p().playlist, "state", bool(v))),
@@ -212,6 +220,11 @@ class GeneralSettings:
             (self.aria2_release_input,   lambda v: setattr(s.aria2c, "release_url", safe_str(v).strip())),
         ):
             bind_field(control, commit, emit)
+
+    def _set_yt_args_enabled(self, enabled) -> None:
+        self._state.ytdlp.parameters.extra_args.state = bool(enabled)
+        self.yt_args_input.disabled = not enabled
+        self._safe_update()
 
     def _validate_proxy_field(self, show_error: bool = True) -> str | None:
         """Нормализованный адрес из поля или None — не годится. Пустой допустим,

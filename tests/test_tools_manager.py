@@ -451,6 +451,37 @@ def test_system_upgrade_command_choice(tmp_path, monkeypatch):
     assert not asyncio.run(manager._try_system_upgrade(tool, state, "C:/x/fake.exe", 5, None))
 
 
+@pytest.mark.parametrize("receipt,upgrade,expected", [
+    ('requirements = [{ name = "yt-dlp" }]', None,
+     ["tool", "install", "--upgrade", "yt-dlp[curl-cffi,default]"]),
+    ('requirements = [{ name = "yt-dlp" }, { name = "plugin" }]', None,
+     ["tool", "upgrade", "yt-dlp"]),
+    (None, None, ["tool", "upgrade", "yt-dlp"]),                       # записи uv нет
+    ('requirements = [{ name = "yt-dlp" }]', ("tool", "upgrade", "--quiet", "{package_id}"),
+     ["tool", "upgrade", "--quiet", "yt-dlp"]),                        # своя команда
+], ids=["plain", "plugin", "no-receipt", "custom-command"])
+def test_uv_copy_of_ytdlp_is_updated_with_its_extras(tmp_path, monkeypatch, receipt,
+                                                    upgrade, expected):
+    if receipt:
+        (tmp_path / "yt-dlp").mkdir()
+        (tmp_path / "yt-dlp" / "uv-receipt.toml").write_text(f"[tool]\n{receipt}\n")
+    calls = []
+
+    async def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return _ok(str(tmp_path) if cmd[1:] == ["tool", "dir"] else "")
+
+    monkeypatch.setattr("managers.tools_manager.run_process", fake_run)
+    tool = YtDlpTool()
+    state = AppState(tools={"yt-dlp": tool.default_config()})
+    if upgrade:
+        state.tooling.package_managers["uv"].upgrade = CommandSpec(upgrade)
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), StubResolver(sys.executable))
+    assert asyncio.run(manager._try_system_upgrade(
+        tool, state, "C:/x/yt-dlp.exe", 5, None, "uv", "yt-dlp"))
+    assert calls[-1] == ["C:/Windows/managers/uv.exe", *expected]
+
+
 def _update_winget_tool(tmp_path, monkeypatch, vendor, upgrade):
     installed, statuses = [], []
 

@@ -41,8 +41,9 @@ _LEGACY_DEFAULTS: dict[tuple[str, ...], tuple[Any, ...]] = {
     # До 2026-08: full-сборка ffmpeg (~200 МБ) вместо essentials.
     ("tools", "ffmpeg", "download_url"):
         ("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-full.zip",),
-    # До 2026-07: формат в аргументах yt-dlp (теперь его задают пресеты качества).
-    ("tools", "yt-dlp", "parameters", "extra_args", "value"): (_LEGACY_YT_DLP_ARGS,),
+    # Формат (до 2026-07) и контейнер в аргументах yt-dlp: теперь их задают
+    # пресеты качества и parameters.video.
+    ("tools", "yt-dlp", "parameters", "extra_args", "value"): _LEGACY_YT_DLP_ARGS,
     # До 1.4.0: проверка winget с --proxy (см. config/tooling.py).
     ("tooling", "package_managers", "winget", "check", "optional_args"):
         ({"proxy_url": ["--proxy", "{proxy_url}"]},),
@@ -396,7 +397,9 @@ class ConfigManager:
                               self.config_file)
             return True
         diff = dict_diff(self._serialize(state), self._serialize(self.defaults()),
-                         atomic={"optional_args"})
+                         # extra_args — целиком: выключенный текст без "state"
+                         # прочитался бы как включённый (конфиги ≤ 1.10).
+                         atomic={"optional_args", "extra_args"})
         diff = _merge_unknown(diff, self._unknown)
         # Язык — всегда: его дефолт зависит от языка ОС, и выбор, совпавший с
         # ним, иначе не сохранился бы (смена языка Windows меняла бы и наш).

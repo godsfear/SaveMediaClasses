@@ -10,7 +10,7 @@ import pytest
 
 from config import DEFAULT_FFMPEG_DOWNLOAD_URL, VersionError
 from managers.tool_registry import DEFAULT_TOOLS, Aria2cTool, DenoTool, FfmpegTool, YtDlpTool
-from managers.package_managers import package_manager_for
+from managers.package_managers import package_manager_for, uv_requirement_with_extras
 
 
 def test_default_registry_contains_deno():
@@ -80,6 +80,31 @@ def test_uv_tool_upgrade_uses_detected_package_name():
     assert adapter.upgrade_command("yt-dlp") == [
         "uv", "tool", "upgrade", "yt-dlp",
     ]
+
+
+_ENTRY = 'entrypoints = [{ name = "yt-dlp", install-path = "C:/bin/yt-dlp.exe" }]\n'
+
+
+@pytest.mark.parametrize("receipt,expected", [
+    ('requirements = [{ name = "yt-dlp" }]', "yt-dlp[curl-cffi,default]"),
+    ('requirements = [{ name = "yt-dlp", extras = ["default"] }]', "yt-dlp[curl-cffi,default]"),
+    ('requirements = [{ name = "yt-dlp", extras = ["secretstorage"] }]',
+     "yt-dlp[curl-cffi,default,secretstorage]"),
+    # Всё на месте — обычный upgrade.
+    ('requirements = [{ name = "yt-dlp", extras = ["default", "curl-cffi"] }]', ""),
+    # Особые установки: uv tool install молча потерял бы плагин, версию, источник, Python.
+    ('requirements = [{ name = "yt-dlp" }, { name = "yt-dlp-get-pot" }]', ""),
+    ('requirements = [{ name = "yt-dlp", specifier = "==2026.7.4" }]', ""),
+    ('requirements = [{ name = "yt-dlp", git = "https://github.com/yt-dlp/yt-dlp" }]', ""),
+    ('requirements = [{ name = "yt-dlp" }]\npython = "3.13"', ""),
+    ('requirements = [{ name = "yt-dlp" }]\noptions = { prerelease = "allow" }', ""),
+    # Незнакомый формат — как раньше.
+    ('requirements = ["yt-dlp"]', ""),
+    ('requirements = [', ""),
+])
+def test_uv_extras_are_added_only_to_a_plain_install(receipt, expected):
+    assert uv_requirement_with_extras(f"[tool]\n{receipt}\n{_ENTRY}", "yt-dlp",
+                                      YtDlpTool.UV_EXTRAS) == expected
 
 
 def test_winget_available_version_parser_is_locale_independent():

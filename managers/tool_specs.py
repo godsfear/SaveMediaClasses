@@ -145,6 +145,8 @@ class BaseTool(abc.ABC):
     так что добавление инструмента не требует правок в пакете config.
     """
     name: str
+    # Дополнительные наборы зависимостей (extras) для копии, стоящей через uv.
+    UV_EXTRAS: tuple[str, ...] = ()
 
     @abc.abstractmethod
     def default_config(self) -> ToolConfig:
