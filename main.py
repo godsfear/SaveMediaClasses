@@ -22,7 +22,7 @@ if _update_ack:
             _f.write("started")
     except OSError:
         pass   # установщик откатит обновление — это лучше, чем не запуститься
-# Установщик (powershell -ExecutionPolicy Bypass) оставляет политику в окружении —
+# Установщик (powershell -ExecutionPolicy) оставляет политику в окружении —
 # ни приложению, ни его дочерним процессам она не нужна.
 os.environ.pop("PSExecutionPolicyPreference", None)
 

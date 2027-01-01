@@ -1,7 +1,6 @@
-﻿# Установщик обновления SaveMedia. Его запускает прежняя версия (скрипт
-# читается из файла и выполняется как scriptblock). Все параметры — переменные
-# окружения SAVEMEDIA_UPD_*: путей в тексте нет, апострофы и [ ] в именах
-# папок не становятся кодом.
+﻿# Установщик обновления SaveMedia. Его запускает прежняя версия
+# (powershell -File). Все параметры — переменные окружения SAVEMEDIA_UPD_*:
+# путей в тексте нет, апострофы и [ ] в именах папок не становятся кодом.
 #   1. отметиться «started» — приложение выходит только после этого;
 #   2. дождаться выхода приложения;
 #   3. копия заменяемых и удаляемых файлов — для отката;
@@ -160,7 +159,7 @@ function Open-App([string]$Exe, [string]$Install, [string]$AckEnv, [string]$AckP
     $psi.FileName = $Exe
     $psi.WorkingDirectory = $Install
     $psi.UseShellExecute = $false
-    # -ExecutionPolicy Bypass этого скрипта PowerShell держит в окружении —
+    # -ExecutionPolicy этого скрипта PowerShell держит в окружении —
     # приложению и его дочерним процессам он не достаётся.
     $psi.EnvironmentVariables.Remove('PSExecutionPolicyPreference')
     if ($ModulePath) { $psi.EnvironmentVariables['PSModulePath'] = $ModulePath }

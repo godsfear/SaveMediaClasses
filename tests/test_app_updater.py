@@ -76,7 +76,7 @@ def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10, ack=
     версия отметилась «жива» и «готова» (в тестах exe — whoami: отметки ставит
     тест). temp — рабочая папка скрипта (%TEMP%), env — замены окружения."""
     import managers.app_updater as app_updater
-    temp = temp or tmp_path / "temp ’x"
+    temp = temp or tmp_path / "temp ’x [1] & $a"
     monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(temp))
     Path(temp).mkdir(exist_ok=True)
     marker = tmp_path / "update_failed.json"
@@ -98,7 +98,7 @@ def _run_installer(tmp_path, monkeypatch, new, install, *, pid, retries=10, ack=
 def _prepare_trees(tmp_path):
     # Апострофы ’ ‘ (PowerShell считает их кавычками), [ ], пробел и кириллица.
     install = tmp_path / "Mike’s ‘Apps’ [x] Программы" / "SaveMedia"
-    work = tmp_path / "temp ’x" / "SaveMedia-update-abc"
+    work = tmp_path / "temp ’x [1] & $a" / "SaveMedia-update-abc"
     new = work / "new" / "SaveMedia"
     harmless_exe = Path(os.environ["SystemRoot"]) / "System32" / "whoami.exe"
     for root in (install, new):
@@ -643,7 +643,7 @@ def test_new_exe_that_cannot_start_at_all_is_rolled_back(tmp_path, monkeypatch):
 
 
 def test_relaunched_app_does_not_inherit_the_installer_execution_policy():
-    """-ExecutionPolicy Bypass установщика PowerShell кладёт в окружение
+    """-ExecutionPolicy установщика PowerShell кладёт в окружение
     (PSExecutionPolicyPreference) — запускаемое приложение и его дочерние
     процессы её не наследуют; PSModulePath — исходный (план 4, шаг 10.3)."""
     script = build_install_script()
@@ -651,6 +651,18 @@ def test_relaunched_app_does_not_inherit_the_installer_execution_policy():
     assert "$env:SAVEMEDIA_UPD_PSMODULEPATH" in script
     source = (Path(__file__).resolve().parents[1] / "main.py").read_text(encoding="utf-8")
     assert 'os.environ.pop("PSExecutionPolicyPreference", None)' in source
+
+
+def test_installer_is_a_plain_script_file_without_policy_bypass(tmp_path, monkeypatch):
+    """Скрытый PowerShell с Bypass и кодом из переменной Касперский принял за
+    вредоносный и остановил обновление 1.10.0 → 1.11.0."""
+    import managers.app_updater as app_updater
+    monkeypatch.setattr(app_updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    launch = app_updater.prepare_install(
+        app_updater.DownloadedRelease(work=tmp_path / "work", app_dir=tmp_path / "new"),
+        tmp_path / "install", tmp_path / "marker.json")
+    assert launch.argv[-2:] == ["-File", str(tmp_path / "work" / "install.ps1")]
+    assert not {"Bypass", "-Command", "-EncodedCommand"} & set(launch.argv)
 
 
 def test_installer_gets_the_original_module_path(tmp_path, monkeypatch):

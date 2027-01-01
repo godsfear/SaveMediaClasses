@@ -313,7 +313,7 @@ def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: 
     script.write_text(build_install_script(), encoding="utf-8-sig")  # BOM: PS 5.1 иначе ANSI
     env = _launch_env()
     env.update({f"{_ENV_PREFIX}{key}": str(value) for key, value in {
-        "SCRIPT": script, "NEW": new_dir, "INSTALL": install_dir, "WORK": work,
+        "NEW": new_dir, "INSTALL": install_dir, "WORK": work,
         "PID": os.getpid() if pid is None else pid, "RETRIES": retries,
         "LOG": temp / "SaveMedia-update.log",
         "TRANSCRIPT": temp / "SaveMedia-update-transcript.log",
@@ -326,11 +326,13 @@ def prepare_install(release: DownloadedRelease, install_dir: Path, marker_path: 
         # установщик вернёт его запускаемому приложению.
         "PSMODULEPATH": os.environ.get("PSModulePath", ""),
     }.items()})
-    # Код читается из файла внутри -Command: политика выполнения (в т.ч. заданная
-    # групповой политикой) действует на -File, но не на scriptblock.
-    argv = [powershell_exe(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-            "-Command",
-            f"& ([scriptblock]::Create([IO.File]::ReadAllText($env:{_ENV_PREFIX}SCRIPT)))"]
+    # Обычный файл скрипта, без Bypass и [scriptblock]::Create(ReadAllText):
+    # на такой запуск скрытого PowerShell антивирусы реагируют как на вредоносный
+    # (Касперский остановил обновление 1.10.0 → 1.11.0). RemoteSigned нужен:
+    # в Windows по умолчанию скрипты запрещены. Запрет групповой политикой он не
+    # отменяет — тогда InstallerNotStarted и совет поставить вручную.
+    argv = [powershell_exe(), "-NoProfile", "-NonInteractive",
+            "-ExecutionPolicy", "RemoteSigned", "-File", str(script)]
     return InstallLaunch(argv, env, str(temp), started)
 
 
