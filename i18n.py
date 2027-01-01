@@ -319,6 +319,7 @@ class Strings:
     config_proxy_invalid: str = ""  # {detail}
     proxy_invalid:        str = ""
     proxy_required:       str = ""
+    err_proxy_unreachable: str = ""
     err_proxy_unsupported: str = ""  # {tool}
     err_proxy_unsupported_torrent: str = ""  # {tool}
     proxy_trackers_only:   str = ""

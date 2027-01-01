@@ -120,6 +120,16 @@ def test_network_error_is_reported_not_raised(tmp_path):
     assert manager.needs_update is False      # без удалённой версии обновлять нечем
 
 
+@pytest.mark.parametrize("enabled", [True, False])
+def test_failed_check_remembers_that_the_proxy_did_not_answer(tmp_path, enabled):
+    manager = ToolsManager(AppPaths(app_dir=tmp_path), StubResolver(sys.executable))
+    state = AppState(proxy_enabled=enabled, proxy_address="http://127.0.0.1:1")
+    asyncio.run(manager.check_all([FakeTool(remote=httpx.ConnectError("refused"))], state,
+                                  state.effective_proxy(), on_local_version=lambda *a: None,
+                                  on_remote_done=lambda *a: None))
+    assert manager.status.proxy_failed is enabled
+
+
 def test_missing_binary_needs_install(tmp_path):
     manager, local, remote = _check(FakeTool(), binary_path="", tmp_path=tmp_path)
     assert local == {"fake": VersionError.MISSING}

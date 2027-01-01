@@ -539,6 +539,8 @@ def test_main_status_says_when_tools_could_not_be_checked(svc):
     svc.bus.on(StatusMessageEvent, shown.append)
     svc.bus.emit(ToolsCheckedEvent(needs_update=False, unchecked=("ffmpeg",)))
     assert shown[-1].msg.key == "status_tools_unchecked"
+    svc.bus.emit(ToolsCheckedEvent(needs_update=False, unchecked=("ffmpeg",), proxy_failed=True))
+    assert shown[-1].msg.key == "err_proxy_unreachable"
 
 
 def test_download_anyway_keeps_links_added_while_the_dialog_was_open(svc, monkeypatch):

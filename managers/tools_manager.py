@@ -58,6 +58,7 @@ from managers.tool_specs import (
     BaseTool, InstallContext, ManualInstallRequired,
     STATUS_OK, STATUS_OUTDATED, classify_version, status_needs_update,
 )
+from managers.infra.http import proxy_failed
 from managers.infra.process import run_process
 from managers.tool_resolver import ToolLocation, ToolOrigin, ToolResolver
 from managers.package_managers import package_manager_for, uv_requirement_with_extras
@@ -89,6 +90,8 @@ class ToolsStatus:
     # Проверка завершилась (после перезапуска «нужно обновить» известно только
     # из кэша — ставить по нему нечего, сначала проверка).
     complete:     bool = False
+    # Хоть один запрос версии не прошёл через включённый прокси.
+    proxy_failed: bool = False
 
 
 def prefer_managed_copy(system_ver: Version, managed_ver: Version) -> bool:
@@ -310,8 +313,10 @@ class ToolsManager:
             url = spec.version_url(state)
             return await asyncio.wait_for(
                 spec.fetch_remote_version(client, url), timeout=state.timeouts.read)
-        except Exception:
+        except Exception as err:
             self._log.warning("Failed to get remote version for %s", spec.name, exc_info=True)
+            if proxy_failed(err, state.effective_proxy()):
+                self._status.proxy_failed = True
             return VersionError.REMOTE_ERROR
 
     async def _fetch_package_remotes(

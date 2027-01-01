@@ -46,12 +46,19 @@ _EXIT_CODE_RE = re.compile(r"^Exit code (-?\d+)(?: \((\w+)\))?$")
 _OS_ERROR_RE = re.compile(r"^OS error: (.*)$", re.DOTALL)
 
 
+# Вид сбоя (error_kind события и «Exit code N (вид)» в БД) → ключ перевода.
+ERROR_KIND_KEYS = {
+    "youtube_auth_required": "download_error_youtube_auth",
+    "proxy_unreachable":     "err_proxy_unreachable",
+}
+
+
 def error_msg(message: str) -> Msg | None:
     """Технический текст ошибки → сообщение для перевода; None — иной текст."""
     m = _EXIT_CODE_RE.match(message)
     if m:
-        if m.group(2) == "youtube_auth_required":
-            return Msg.of("download_error_youtube_auth")
+        if m.group(2) in ERROR_KIND_KEYS:
+            return Msg.of(ERROR_KIND_KEYS[m.group(2)])
         return Msg.of("download_error_code", code=m.group(1))
     m = _OS_ERROR_RE.match(message)
     if m:

@@ -168,7 +168,9 @@ class ToolsController:
         unchecked = tuple(sorted(tool for tool, remote in self._tools.status.remote.items()
                                  if remote is VersionError.REMOTE_ERROR))
         if unchecked:
-            message = Msg.of("status_tools_unchecked", "warning", names=", ".join(unchecked))
+            message = (Msg.of("err_proxy_unreachable", "warning")
+                       if self._tools.status.proxy_failed else
+                       Msg.of("status_tools_unchecked", "warning", names=", ".join(unchecked)))
         else:
             message = (Msg.of("status_updates", "warning") if needs
                        else Msg.of("status_ok", "ok"))
@@ -183,7 +185,8 @@ class ToolsController:
                    and remote_is_known(known[name].latest) else vs)
             for name, vs in self._tools.status.versions.items()}
         self._cache.managed_overrides = self._tools.managed_overrides
-        self._bus.emit(ToolsCheckedEvent(needs_update=needs, unchecked=unchecked))
+        self._bus.emit(ToolsCheckedEvent(needs_update=needs, unchecked=unchecked,
+                                         proxy_failed=self._tools.status.proxy_failed))
 
     # ── Обновление ────────────────────────────────────────────────────────────
 
@@ -248,7 +251,9 @@ class ToolsController:
             # Итог установки важнее итога перепроверки — не даём его затереть.
             self._publish(message=Msg.of("status_critical", "error", err=result["critical"]))
         elif result["had_errors"]:
-            self._publish(message=Msg.of("status_done_errors", "error"))
+            self._publish(message=Msg.of("err_proxy_unreachable"
+                                         if self._tools.status.proxy_failed
+                                         else "status_done_errors", "error"))
         elif result["postponed"]:
             # Часть инструментов не заменена: начались загрузки.
             self._publish(message=Msg.of("update_busy", "warning"))

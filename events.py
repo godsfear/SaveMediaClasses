@@ -149,6 +149,7 @@ class ToolsCheckedEvent:
     тогда время проверки не сдвигается."""
     needs_update: bool
     unchecked: tuple[str, ...] = ()
+    proxy_failed: bool = False      # не удалось из-за неотвечающего прокси
 
 @dataclass(frozen=True)
 class StatusMessageEvent:

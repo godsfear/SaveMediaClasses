@@ -228,6 +228,20 @@ def test_check_without_network_says_so_and_keeps_the_known_versions(remote):
     assert svc.cache.tool_versions["yt-dlp"].latest == "2026.1.5"
 
 
+def test_dead_proxy_is_named_when_tools_cannot_be_checked():
+    from config import VersionError
+    from events import ToolsCheckedEvent
+    tools = FakeTools()
+    tools.status.remote = {"yt-dlp": VersionError.REMOTE_ERROR}
+    tools.status.proxy_failed = True
+    ctrl, panels, svc = _controller(tools)
+    checked = []
+    svc.bus.on(ToolsCheckedEvent, checked.append)
+    asyncio.run(ctrl.check_tools())
+    assert panels[-1].message.key == "err_proxy_unreachable"
+    assert checked[-1].unchecked == ("yt-dlp",) and checked[-1].proxy_failed
+
+
 def test_remote_version_without_a_version_is_not_a_failed_check():
     """UNKNOWN — ответ есть, но без версии (вывод winget не разобран, своя
     ссылка): это не временный сбой сети — время проверки сдвигается, иначе

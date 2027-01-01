@@ -3,6 +3,7 @@
 import asyncio
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 import controllers.app_update_controller as module
@@ -55,6 +56,26 @@ def test_check_reports_latest_or_failure(monkeypatch):
     ctrl, views, _ = _controller(monkeypatch, OSError("offline"))
     asyncio.run(ctrl.check())
     assert views[-1].message.key == "update_check_failed" and not views[-1].busy
+
+
+@pytest.mark.parametrize("enabled, check_key, install_key", [
+    (True, "err_proxy_unreachable", "err_proxy_unreachable"),
+    (False, "update_check_failed", "update_failed"),
+])
+def test_dead_proxy_is_named_in_the_update_messages(monkeypatch, enabled, check_key, install_key):
+    """Прокси забыли выключить: «не удалось проверить» причины не называло."""
+    error = httpx.ConnectError("All connection attempts failed")
+    ctrl, views, _ = _controller(monkeypatch, error)
+    ctrl._state.proxy_enabled, ctrl._state.proxy_address = enabled, "socks5://127.0.0.1:1080"
+    asyncio.run(ctrl.check())
+    assert views[-1].message.key == check_key and not views[-1].busy
+
+    async def download(*args):
+        raise error
+
+    monkeypatch.setattr(module, "download_release", download)
+    asyncio.run(ctrl.install())
+    assert views[-1].message.key == install_key and not views[-1].progress_visible
 
 
 def test_source_run_offers_release_page_instead_of_install(monkeypatch):

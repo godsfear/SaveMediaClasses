@@ -75,7 +75,7 @@ class AboutDialog:
         в них AppUpdateState (он же — подписка, которую снимает закрытие)."""
         t = self._state.theme
         btn  = ft.TextButton()
-        text = ft.Text("", size=12, no_wrap=True, overflow=ft.TextOverflow.ELLIPSIS,
+        text = ft.Text("", size=12, max_lines=2, overflow=ft.TextOverflow.ELLIPSIS,
                        color=hex_to_flet(t.text_muted_color))
         bar  = ft.ProgressBar(value=0.0, visible=False)
 
@@ -85,9 +85,9 @@ class AboutDialog:
         self._update.on_change = render
         render(self._update.view)
         # Строка статуса и прогресс — в контейнерах фиксированной высоты: иначе окно
-        # «прыгает», когда текст появляется, исчезает или переносится на новую строку.
+        # «прыгает», когда текст появляется, исчезает или переносится на вторую строку.
         return ft.Column([btn,
-                          ft.Container(content=text, height=18),
+                          ft.Container(content=text, height=36),
                           ft.Container(content=bar, height=4)],
                          spacing=2, tight=True), render
 

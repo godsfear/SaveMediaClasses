@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Callable, Optional
 
@@ -15,10 +16,22 @@ async def get_ok(client: httpx.AsyncClient, url: str, **kwargs) -> httpx.Respons
     """GET, который считает ответ 4xx/5xx ошибкой (HTTPStatusError).
 
     Без проверки статуса страница ошибки сервера (например, 503 от gyan.dev)
-    принималась бы за данные — так HTML показывался как «версия ffmpeg»."""
-    response = await client.get(url, **kwargs)
+    принималась бы за данные — так HTML показывался как «версия ffmpeg».
+
+    Общий предел времени — свой: рукопожатие SOCKS5 httpx ведёт без таймаута, и
+    прокси, принявший соединение и замолчавший, держал бы запрос вечно."""
+    limits = (client.timeout.connect, client.timeout.read)
+    async with asyncio.timeout(None if None in limits else sum(limits)):
+        response = await client.get(url, **kwargs)
     response.raise_for_status()
     return response
+
+
+def proxy_failed(err: BaseException, proxy_url: str | None) -> bool:
+    """Запрос через включённый прокси не дошёл до ответа: прокси выключен,
+    недоступен, молчит или отказал. Ответ сервера (4xx/5xx) — не о прокси."""
+    return bool(proxy_url) and isinstance(
+        err, (httpx.ConnectError, httpx.ProxyError, httpx.TimeoutException, TimeoutError))
 
 
 async def stream_to_file(

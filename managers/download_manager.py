@@ -406,7 +406,8 @@ class DownloadManager:
 
         success = returncode == 0
         output_tail = "" if success else "\n".join(task._tail)
-        error_kind = "" if success else provider.failure_reason(output_tail)
+        error_kind = "" if success else provider.failure_reason(
+            output_tail, proxied=bool(task.snapshot.proxy_url))
         # Технический текст для БД; перевод для UI строится в main_screen по
         # error_kind — семантику сбоя знает провайдер, а не менеджер.
         message = "" if success else (

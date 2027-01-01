@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -529,3 +530,70 @@ def test_resumed_torrent_through_a_proxy_warns_about_peers():
         bus.emit(ResumeDownloadEvent(task_id="old", url="magnet:?xt=urn:btih:a",
                                      source="aria2c", params={}, title="Film"))
         assert [m.msg.key for m in messages] == [key]
+
+
+# ── Прокси включён, но не отвечает ────────────────────────────────────────────
+
+def test_silent_socks_proxy_does_not_hang_the_request():
+    """Прокси принял соединение и молчит: httpx ждал бы рукопожатия SOCKS5
+    вечно — «Проверить обновления» навсегда оставалась в «Проверка…»."""
+    import httpx
+    from managers.infra.http import get_ok, proxy_failed
+
+    async def run():
+        async def silent(reader, writer):
+            await reader.read()
+            writer.close()
+        server = await asyncio.start_server(silent, "127.0.0.1", 0)
+        proxy = f"socks5://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        try:
+            async with httpx.AsyncClient(proxy=proxy, timeout=0.2) as client:
+                await asyncio.wait_for(get_ok(client, "https://example.com"), 10)
+        except Exception as err:
+            return err, proxy
+        finally:
+            server.close()
+
+    started = time.monotonic()
+    err, proxy = asyncio.run(run())
+    assert time.monotonic() - started < 5
+    assert proxy_failed(err, proxy) and not proxy_failed(err, None)
+
+
+def test_server_answer_is_not_a_proxy_failure():
+    import httpx
+    from managers.infra.http import proxy_failed
+    request = httpx.Request("GET", "https://h")
+    limited = httpx.HTTPStatusError("403", request=request, response=httpx.Response(403))
+    assert proxy_failed(httpx.ConnectError("refused"), "http://h:1")
+    assert not proxy_failed(limited, "http://h:1")      # лимит GitHub через живой прокси
+
+
+_REFUSED = "Failed to establish a new connection: [WinError 10061]"
+
+
+@pytest.mark.parametrize("provider, output, proxied, reason", [
+    (YtDlpProvider, "ERROR: [generic] v: Unable to download webpage: ('Unable to connect to proxy', "
+                    "NewConnectionError()) (caused by ProxyError())", True, "proxy_unreachable"),
+    (YtDlpProvider, f"ERROR: [youtube] x: SocksHTTPSConnection(host='h', port=443): {_REFUSED}",
+     True, "proxy_unreachable"),
+    (YtDlpProvider, f"WARNING: SocksHTTPSConnection(host='h', port=443): {_REFUSED}. Retrying\n"
+                    "ERROR: [youtube] x: Video unavailable", True, ""),
+    (YtDlpProvider, f"ERROR: HTTPSConnection(host='h', port=443): {_REFUSED}", False, ""),
+    (Aria2cProvider, "errorCode=1 Network problem has occurred. cause:refused", True,
+     "proxy_unreachable"),
+    (Aria2cProvider, "errorCode=1 Network problem has occurred. cause:refused", False, ""),
+    (Aria2cProvider, "errorCode=3 Resource not found", True, ""),
+], ids=["http", "socks", "retried", "direct", "aria2", "aria2-direct", "aria2-404"])
+def test_download_error_names_the_dead_proxy(tmp_path, provider, output, proxied, reason):
+    from paths import AppPaths
+    got = provider(AppPaths(app_dir=tmp_path)).failure_reason(output, proxied=proxied)
+    assert got == reason
+
+
+def test_dead_proxy_has_a_message_in_both_languages():
+    from screens.messages import error_text
+    for language in ("ru", "en"):
+        s = Locale.load(language)
+        assert s.err_proxy_unreachable
+        assert error_text("Exit code 1 (proxy_unreachable)", s) == s.err_proxy_unreachable

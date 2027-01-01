@@ -19,6 +19,7 @@ from managers.app_updater import (
     DEV_VERSION, DownloadedRelease, InstallerNotStarted, can_self_update, current_version,
     download_release, fetch_latest, is_newer, start_install,
 )
+from managers.infra.http import proxy_failed
 from ui_utils import ProgressThrottle
 
 if TYPE_CHECKING:
@@ -141,9 +142,11 @@ class AppUpdateController:
             self._publish(Msg.of("update_checking"), busy=True)
             try:
                 await self._fetch()
-            except Exception:
+            except Exception as err:
                 self._log.warning("App update check failed", exc_info=True)
-                self._publish(Msg.of("update_check_failed"))
+                self._publish(Msg.of("err_proxy_unreachable"
+                                     if proxy_failed(err, self._state.effective_proxy())
+                                     else "update_check_failed"))
                 return
             newer = self._release is not None and is_newer(self.version, self._release.version)
             if self.version == DEV_VERSION and self._release is not None:
@@ -180,7 +183,9 @@ class AppUpdateController:
                                                     self._on_progress)
             except Exception as err:
                 self._log.exception("App update download failed")
-                self._announce(Msg.of("update_failed", "error", detail=str(err)))
+                self._announce(Msg.of("err_proxy_unreachable", "error")
+                               if proxy_failed(err, self._state.effective_proxy())
+                               else Msg.of("update_failed", "error", detail=str(err)))
                 return
             self._ready = downloaded
             if self._downloads.has_running_processes():

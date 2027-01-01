@@ -10,6 +10,7 @@ from config import (
 from ui_utils import bind_field, fmt_ts, open_path
 from controllers.i18n_target import I18nTarget
 from controllers.theme_target import ThemeTarget
+from screens.messages import ERROR_KIND_KEYS
 from screens.widgets.common import section_card
 from screens.widgets.download_card import DownloadCard
 
@@ -147,8 +148,8 @@ class MainScreen(ThemeTarget, I18nTarget):
             s = self._s()
             if e.success:
                 msg = s.download_completed
-            elif e.error_kind == "youtube_auth_required":
-                msg = s.download_error_youtube_auth
+            elif e.error_kind in ERROR_KIND_KEYS:
+                msg = s.fmt(ERROR_KIND_KEYS[e.error_kind])
             elif e.error_detail:
                 msg = s.fmt("download_error_os", detail=e.error_detail)
             else:
@@ -161,9 +162,8 @@ class MainScreen(ThemeTarget, I18nTarget):
         # При ошибке подсказываем проверить выбор загрузчика (ссылка могла уйти
         # не тому инструменту — особенно в auto).
         if not e.success:
-            self._show(Msg.of("download_error_youtube_auth"
-                              if e.error_kind == "youtube_auth_required"
-                              else "err_check_downloader", "warning"))
+            self._show(Msg.of(ERROR_KIND_KEYS.get(e.error_kind, "err_check_downloader"),
+                              "warning"))
 
     def _on_cancelled(self, e: DownloadCancelledEvent) -> None:
         card = self._cards.get(e.task_id)
@@ -176,7 +176,8 @@ class MainScreen(ThemeTarget, I18nTarget):
     def _on_tools_checked(self, e: ToolsCheckedEvent | ToolsRestoredEvent) -> None:
         unchecked = getattr(e, "unchecked", ())
         if unchecked:
-            self._show(Msg.of("status_tools_unchecked", "warning", names=", ".join(unchecked)))
+            self._show(Msg.of("err_proxy_unreachable", "warning") if e.proxy_failed else
+                       Msg.of("status_tools_unchecked", "warning", names=", ".join(unchecked)))
             return
         self._show(Msg.of("status_tools_update", "warning") if e.needs_update
                    else Msg.of("status_tools_ok", "ok"))

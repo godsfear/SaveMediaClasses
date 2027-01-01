@@ -240,8 +240,9 @@ class DownloadProvider(ABC):
     def observe_line(self, attempt: Attempt, line: str) -> None:
         """Собрать своё из КАЖДОЙ строки вывода (например, итоговый путь)."""
 
-    def failure_reason(self, output: str) -> str:
-        """Семантическая причина сбоя или '' для общего случая."""
+    def failure_reason(self, output: str, proxied: bool = False) -> str:
+        """Семантическая причина сбоя или '' для общего случая. proxied —
+        загрузка шла через прокси."""
         return ""
 
     def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
@@ -475,6 +476,9 @@ class YtDlpProvider(SubprocessProvider):
         "sign in to confirm you",
         "use --cookies-from-browser or --cookies for the authentication",
     )
+    # Прокси не отвечает: HTTP — ProxyError, SOCKS — соединение SocksHTTP(S)Connection.
+    _PROXY_ERROR_MARKERS = ("unable to connect to proxy", "sockshttpconnection(",
+                            "sockshttpsconnection(")
 
     # Строки вывода, из которых извлекается путь итогового файла. Порядок фаз
     # yt-dlp: download → merge → extract/convert → move; последнее совпадение
@@ -688,10 +692,15 @@ class YtDlpProvider(SubprocessProvider):
                               eta=seconds,
                               fragment=(int(frag.group(1)), int(frag.group(2))) if frag else None)
 
-    def failure_reason(self, output: str) -> str:
+    def failure_reason(self, output: str, proxied: bool = False) -> str:
         normalized = output.casefold().replace("�", "'")
         if any(marker in normalized for marker in self._AUTH_ERROR_MARKERS):
             return "youtube_auth_required"
+        # Только строки ERROR: предупреждение о повторе — ещё не причина сбоя.
+        if proxied and any(marker in line for line in normalized.splitlines()
+                           if line.startswith("error:")
+                           for marker in self._PROXY_ERROR_MARKERS):
+            return "proxy_unreachable"
         return ""
 
     @classmethod
@@ -894,7 +903,18 @@ class Aria2cProvider(SubprocessProvider):
     # <download>/.part/<id> (Attempt.temp_dir), а по успеху переносим
     # содержимое в саму папку загрузки (Attempt.final_dir).
 
+    # Не соединиться, таймаут, имя не найдено. С --all-proxy aria2c соединяется
+    # только с прокси, но в тексте ошибки его не называет.
+    _CONNECT_ERROR_MARKERS = ("network problem has occurred", "failed to establish connection",
+                              "errorcode=2 timeout", "errorcode=19")
+
     # ── DownloadProvider protocol ─────────────────────────────────────────────
+
+    def failure_reason(self, output: str, proxied: bool = False) -> str:
+        normalized = output.casefold()
+        if proxied and any(marker in normalized for marker in self._CONNECT_ERROR_MARKERS):
+            return "proxy_unreachable"
+        return ""
 
     def temp_dir_for(self, snapshot: DownloadSnapshot) -> str:
         return self.part_dir_for(snapshot)
